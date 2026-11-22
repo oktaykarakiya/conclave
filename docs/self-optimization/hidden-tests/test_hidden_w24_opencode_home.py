@@ -537,6 +537,33 @@ def _alive(pid: int) -> bool:
     return state != "Z"
 
 
+def _host_pid(inner: int, env_entry: str) -> int:
+    """The host pid of the `sleep 300` child a fake started and saw as pid `inner`.
+
+    In a sandbox with its own PID namespace (W24b) a process sees its pid as the sandbox's number,
+    not the host's. The test finds it on the host by what it inherited (`env_entry`, a
+    `KEY=value` unique to the test) and by `NSpid`, whose last entry is the pid it sees itself.
+    """
+    found = []
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        proc = Path("/proc") / name
+        try:
+            if (proc / "cmdline").read_bytes() != b"sleep\x00300\x00":
+                continue
+            if env_entry.encode() not in (proc / "environ").read_bytes().split(b"\x00"):
+                continue
+            status = (proc / "status").read_text().splitlines()
+            nspid = next(line for line in status if line.startswith("NSpid:"))
+        except (OSError, StopIteration):
+            continue
+        if int(nspid.split()[-1]) == inner:
+            found.append(int(name))
+    assert len(found) == 1, f"expected one host process for pid {inner}, found {found}"
+    return found[0]
+
+
 @needs_sandbox
 async def test_cancel_leaves_no_process_of_a_sandboxed_dispatch_behind(
     owner: dict[str, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -552,7 +579,7 @@ async def test_cancel_leaves_no_process_of_a_sandboxed_dispatch_behind(
         assert time.monotonic() < deadline, "the fake never started its child"
         assert not running.done(), running.result()
         await asyncio.sleep(0.05)
-    child = int(pid_file.read_text())
+    child = _host_pid(int(pid_file.read_text()), f"W24_CHILD_PID_FILE={pid_file}")
     cancel.set()
     result = await asyncio.wait_for(running, timeout=60)
     assert not result.ok

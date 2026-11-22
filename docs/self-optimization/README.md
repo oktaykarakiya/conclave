@@ -80,6 +80,11 @@ full gate is green.
     provider: none of the operator's sessions, global config, instructions or other credentials,
     while their commands see every path as before (`specs/w24_opencode_home_sandbox.md`,
     end-to-end check with the real CLI in `e2e/w24_opencode_e2e.py`).
+- Run 3, part 5 (2026-11-21/23), the sandbox hardened (`RESULTS.md`, run 3 part 5):
+  - W24b: other providers' credential copies are hidden, and the sandbox has its own PID
+    namespace. Every stop of a worker or a gate command ends every process it started,
+    detached and daemonized ones included. The docs say what the sandbox does not cover
+    (`specs/w24b_sandbox_hardening.md`).
 
 ## Remaining work, in order (one task at a time, pilot review before each merge)
 
@@ -116,6 +121,7 @@ then merges; deploy between waves when the daemon's other project is idle):
 | E | W22 live runs never approved (`specs/w22_live_run_never_approved.md`) | found by W20: completing another node, or an approval between two waits, wrote `approved` for a live run |
 | E | W23 event stream completeness (`specs/w23_event_stream_completeness.md`) | backlog's WebSocket item, checked: the SPA handled only the last event of a burst, a reconnect lost what was emitted meanwhile, an overflow went unannounced |
 | F | W24 sandboxed opencode workers (`specs/w24_opencode_home_sandbox.md`) | found while checking the owner's isolation requirement: opencode workers filed their sessions in the operator's own opencode history (1,507 of 3,560 sessions), loaded the operator's global config and instructions, and could read every stored credential |
+| F | W24b sandbox hardening (`specs/w24b_sandbox_hardening.md`) | an automated security review of W24, checked by the pilot: other providers' credential copies readable, host processes visible, the daemon's opencode config passed through; found while checking: a stopped worker's or gate command's detached and SIGTERM-ignoring processes survived |
 
 Deferred with reasons: persona-first prompt order (it only helps prefix-cached engines; Claude Code
 sends the prompt as one block, so there is nothing to gain there, and a DeepSeek A/B needs a funded

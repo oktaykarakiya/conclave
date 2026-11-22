@@ -267,7 +267,9 @@ that gets only what its task needs, and never attaches to the operator's own ses
   Conclave workers;
 - they loaded the operator's global opencode config (default model, permission rules, every
   provider) and global instructions;
-- they and the commands they ran could read every credential the operator had stored.
+- they and the commands they ran could read every credential the operator had stored (W24 hid
+  only the operator's opencode credentials from opencode itself; see part 5 for what the
+  commands could still read).
 
 Moving opencode's folders through `XDG_*` or `HOME` would not do: opencode's bash tool runs every
 command with opencode's own environment, so the worker's commands would lose their tools and
@@ -313,4 +315,69 @@ The pilot's checks:
 - Live after deploy: the daemon finds bubblewrap, and reads the operator's real opencode config (six
   providers and the default model) without writing to it.
 
-No usage limit was hit. Run 3 in all: 20 tasks, 533.81 reported.
+No usage limit was hit. Run 3 to here: 20 tasks, 533.81 reported.
+
+## Run 3, part 5 (2026-11-21/23) — the sandbox, hardened (W24b)
+
+After W24 was pushed, an automated security review of it raised two findings. The pilot
+checked both and found a third defect while doing so:
+- **Credential copies.** Conclave's copies of the other providers' credentials
+  (`$CONCLAVE_HOME/opencode-homes/<provider>/data/auth.json`) were readable by a worker's
+  commands: `--dev-bind / /` showed the whole folder. Confirmed.
+- **Host processes.** The sandbox shared the host's PID namespace. A worker's command saw 591
+  host processes and read their command lines. On this host, unprivileged bubblewrap denied
+  their environments and root folders; where bubblewrap is setuid, those are readable too.
+- **The daemon's config.** Its `OPENCODE_CONFIG_CONTENT` reached sandboxed workers. W24
+  already dropped the other operator-config variables.
+- **Found by the pilot: a stop left processes running.** Live with the real opencode CLI,
+  sandboxed and not, a cancelled dispatch left its bash tool's command (`sleep 397`) running.
+  opencode starts each command in a session of its own, beyond the process group Conclave
+  killed. The gate's `run_shell` had the same gap, plus one more: it skipped SIGKILL once the
+  shell had exited, so a child that ignored SIGTERM survived.
+- **The docs overstated W24.** They said a sandboxed worker got none of the operator's other
+  credentials. Its commands still run as the operator and can read any file the operator can:
+  SSH keys, cloud logins, other repositories and Conclave's own database.
+
+| Task | Attempts | Fixed | Tests after | Reported cost (planner / developer / reviewers) |
+|---|---|---|---|---|
+| W24b sandbox hardening | 1 | 6 | 1621 (+1 skipped), 15 SPA | – / 17.00 / 7.87 |
+
+What changed:
+- **Sandbox.** An empty tmpfs over `opencode-homes` comes before the provider's own binds.
+  bubblewrap resolves a bind's source on the host, so those binds still work.
+- **Own PID namespace.** The sandbox gets `--unshare-pid --proc /proc`, and the probe now
+  tests those options too.
+- **No daemon config.** A sandboxed worker and its MCP discovery run without the daemon's
+  `OPENCODE_CONFIG_CONTENT`.
+- **Every stop ends every process** (`procs.py`, used by both kill helpers). Every process
+  Conclave may stop early gets a fresh `CONCLAVE_RUN_TOKEN`, set last. A stop records the
+  process's descendants with their start times before the first signal, then sends SIGTERM.
+  After the grace period it always sends SIGKILL to the group and to the same descendants. On
+  Linux it also kills every process of the user whose environment holds the token, which
+  catches a daemonized server. It never signals a process with another token, or none.
+- **Docs.** AGENTS.md, the pilot guide, the field texts and the Settings text now state what
+  the sandbox guarantees and what it does not cover. Per-agent scoped access is planned.
+
+The pilot's checks:
+- **Hidden tests** (`hidden-tests/test_hidden_w24b_sandbox_hardening.py`, 17 tests): on master,
+  15 failed for the intended reasons and 2 guards passed.
+  - Two failed at first on W24b because of a flaw in the hidden tests: inside the new PID
+    namespace, a child's own pid is the sandbox's number.
+  - The W24b tests, and W24's cancel test, now find the child on the host by an inherited
+    variable and its `NSpid`. All 31 W24 and W24b hidden tests then passed, and on master the
+    leak tests still failed with "process survived".
+- **Full gate** on a snapshot: 1621 passed, 1 skipped. The SPA bundle rebuilt byte-identical.
+- **End to end** with the real opencode CLI after deploy (`e2e/w24_opencode_e2e.py`, now 16
+  checks in 3 dispatches):
+  - On W24, three checks failed: another provider's copy was readable, 591 host processes were
+    visible, and a cancel left the tool's command running.
+  - On W24b, all checks pass sandboxed: the command sees 5 processes and nothing survives.
+    Without the sandbox, the cancel also leaves nothing.
+
+The Claude Code engine hit its weekly usage limit during the review. Conclave waited for the
+reset, about 45 hours, then resumed the four unfinished reviewers in their own sessions. All 8
+reviewers passed, with nothing failed or retried. Run 3 in all: 21 tasks, 558.68 reported.
+
+On 2026-11-23 the owner decided to remove the opencode engine and use Hermes Agent instead. W24
+and W24b's opencode parts go with it. `procs.py` and the bubblewrap probe are engine-agnostic
+and stay.
