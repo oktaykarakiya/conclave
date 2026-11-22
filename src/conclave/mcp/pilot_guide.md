@@ -132,8 +132,9 @@ lands. This guide is model-agnostic usage knowledge; read it once per session be
      there (about a second; the names are kept for that worktree until the daemon restarts) and
      disables every server the resolved config names through `OPENCODE_CONFIG_CONTENT`
      (`{"mcp": {"<name>": {"enabled": false}}}`, merged into the daemon's own value when that
-     is a JSON object). It loads no skills from `.claude/skills` or `.agents/skills`, the
-     user's or the repository's (`OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1`,
+     is a JSON object; in the worker sandbox that object alone, next bullet). It loads no
+     skills from `.claude/skills` or `.agents/skills`, the user's or the repository's
+     (`OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1`,
      `OPENCODE_DISABLE_EXTERNAL_SKILLS=1`): only opencode's built-in skill and those in
      opencode's own folders (`~/.config/opencode/skills`, the repository's `.opencode/skills`).
      The repository's opencode config still applies; of your global opencode config (providers,
@@ -144,37 +145,50 @@ lands. This guide is model-agnostic usage knowledge; read it once per session be
      (an MCP server such as Playwright for UI tests, a skill), another tool or background tasks,
      set `execution.worker_isolation: false` (§11).
    - `execution.worker_sandbox` (`auto` by default, `required` or `off`): an isolated opencode
-     worker runs under bubblewrap (`bwrap --dev-bind / / <mounts> --die-with-parent`) with
-     opencode folders of its own, one set per model provider (the model's part before its first
-     `/`): `$CONCLAVE_HOME/opencode-homes/<provider>/config`, `data` and `state`, mounted over
-     this host's opencode config, data and state folders for the worker and the commands it
-     runs (where those folders are symlinks, as in a dotfiles setup, over the folders they lead
-     to). Its sessions stay there, where a retry or a resume after a usage-limit wait finds them,
-     never in your `opencode.db` or your projects' session lists. Its config folder holds only
-     that provider's block of your opencode config, and its data folder only your credential for
-     that provider (an `api` or `wellknown` entry of your `auth.json`, or of the daemon's
-     `OPENCODE_AUTH_CONTENT` when that is set), both refreshed at each dispatch: no default model,
-     permission rules, MCP servers, agents, commands, plugins, instructions, other providers or
-     other credentials. A key in the environment still reaches it. Your `~/.claude/CLAUDE.md`
-     does not exist in the sandbox (opencode loads it as a global instruction); the repository's
-     own rule files reach the worker as before. The daemon's `OPENCODE_CONFIG`,
-     `OPENCODE_CONFIG_DIR`, `OPENCODE_AUTH_CONTENT` and `OPENCODE_DB` are dropped (an engine
-     profile's `extra_env` may set them again). Every other path stays where it is (the
-     worktree, the repository, `/tmp`, toolchains, caches, your other config and data), and the
-     worker's commands see the same `HOME` and `XDG_*` values as before. A dispatch whose agent
-     names no `provider/model` runs the default `model` of your opencode config (passed as
-     `--model`); without one it fails, asking for a model. Your provider blocks and default model
-     are read once per daemon, with `opencode debug config` in a sandbox of its own (your config
-     folder read-only, its data and state in `opencode-homes/.discovery`), so a change to your
-     opencode config reaches workers after a daemon restart; values that command prints redacted
-     (`***`: keys, tokens, headers, URLs with credentials) are left out of the block. MCP
-     discovery runs inside the worker's sandbox, so exactly the servers it would start (the
-     repository's own and those of the daemon's `OPENCODE_CONFIG_CONTENT`) are disabled. `auto`
-     uses the sandbox when bubblewrap works on this host and otherwise runs the worker as without
-     it, with a warning in the daemon log and a `log` event (`stage: worker_sandbox`) at the
-     start of each task and planning session that names the cause; `required` fails each
-     dispatch before anything starts instead; `off` never sandboxes. Claude Code workers are not
-     sandboxed yet. Pitfalls in §11.
+     worker runs under bubblewrap (`bwrap --dev-bind / / --unshare-pid --proc /proc <mounts>
+     --die-with-parent`) with opencode folders of its own, one set per model provider (the
+     model's part before its first `/`): `$CONCLAVE_HOME/opencode-homes/<provider>/config`,
+     `data` and `state`, mounted over this host's opencode config, data and state folders for
+     the worker and the commands it runs (where those folders are symlinks, as in a dotfiles
+     setup, over the folders they lead to). `$CONCLAVE_HOME/opencode-homes` itself is an empty
+     folder in the sandbox, so no other provider's folders (Conclave's copies of your other
+     credentials) are there. The sandbox has its own PID namespace and `/proc`: the worker and
+     its commands see only each other, and when the worker ends, every process in the sandbox
+     ends with it. Its sessions stay there, where a retry or a resume after a usage-limit wait
+     finds them, never in your `opencode.db` or your projects' session lists. Its config folder
+     holds only that provider's block of your opencode config, and its data folder only your
+     credential for that provider (an `api` or `wellknown` entry of your `auth.json`, or of the
+     daemon's `OPENCODE_AUTH_CONTENT` when that is set), both refreshed at each dispatch: no
+     default model, permission rules, MCP servers, agents, commands, plugins, instructions,
+     other providers or other credentials. A key in the environment still reaches it. Your
+     `~/.claude/CLAUDE.md` does not exist in the sandbox (opencode loads it as a global
+     instruction); the repository's own rule files reach the worker as before. The daemon's
+     `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR`, `OPENCODE_AUTH_CONTENT`, `OPENCODE_DB` and
+     `OPENCODE_CONFIG_CONTENT` are dropped (an engine profile's `extra_env` may set them again),
+     so the worker's `OPENCODE_CONFIG_CONTENT` only disables its MCP servers. Every other path
+     stays where it is (the worktree, the repository, `/tmp`, toolchains, caches, your other
+     config and data), and the worker's commands see the same `HOME` and `XDG_*` values as
+     before. A dispatch whose agent names no `provider/model` runs the default `model` of your
+     opencode config (passed as `--model`); without one it fails, asking for a model. Your
+     provider blocks and default model are read once per daemon, with `opencode debug config` in
+     a sandbox of its own (your config folder read-only, its data and state in
+     `opencode-homes/.discovery`, the daemon's `OPENCODE_CONFIG_CONTENT` applied, so a provider
+     block it defines still counts), so a change to your opencode config reaches workers after a
+     daemon restart; values that command prints redacted (`***`: keys, tokens, headers, URLs
+     with credentials) are left out of the block. MCP discovery runs inside the worker's
+     sandbox, so exactly the servers it would start (the repository's own) are disabled. What
+     the sandbox guarantees: opencode itself loads only its provider's block and credential,
+     never your sessions, global config or instructions; your opencode folders are never
+     written; Conclave's copies of your other providers' credentials and the host's other
+     processes are hidden from the worker; every process of a stopped worker ends. What it does
+     not cover: the worker's commands run as you and can read any other file you can (SSH keys,
+     cloud logins, other repositories, Conclave's database with its secrets), and keys in the
+     daemon's environment reach the worker. Per-agent scoped access is planned. `auto` uses the
+     sandbox when bubblewrap works on this host (its own PID namespace and `/proc` included) and
+     otherwise runs the worker as without it, with a warning in the daemon log and a `log` event
+     (`stage: worker_sandbox`) at the start of each task and planning session that names the
+     cause; `required` fails each dispatch before anything starts instead; `off` never
+     sandboxes. Claude Code workers are not sandboxed yet. Pitfalls in §11.
    - `agent_defaults` (applies to every agent) and `agent_overrides.<agent>`:
      `model`, `effort`, `timeout_minutes`, `max_retries`, `compact_before_start`, `skills`
    - `experimental.planner_enabled`, `experimental.auto_planner_char_threshold` (default `0`: the
@@ -730,10 +744,20 @@ add guidance with `conclave_interject_planning_message`, then `conclave_approve_
 - The worker sandbox (`execution.worker_sandbox`, §3) needs bubblewrap: `bwrap` on the daemon's
   `PATH` (or `CONCLAVE_BWRAP_BIN`) and unprivileged user namespaces. Ubuntu 24.04's AppArmor
   restricts those (`kernel.apparmor_restrict_unprivileged_userns=1`), so the probe
-  `bwrap --dev-bind / / -- true` fails there until bwrap gets an AppArmor profile that allows
-  them or the restriction is lifted. Under `auto` the workers then run without the sandbox (the
-  `worker_sandbox` log event of each task names the cause); under `required` every isolated
-  opencode dispatch fails. Set `worker_sandbox: off` to silence the event where you accept that.
+  `bwrap --dev-bind / / --unshare-pid --proc /proc -- true` fails there until bwrap gets an
+  AppArmor profile that allows them or the restriction is lifted. The probe also fails where
+  bubblewrap cannot give the sandbox its own PID namespace and `/proc` (in a container whose
+  `/proc` is partly masked, say). Under `auto` the workers then run without the sandbox (the
+  `worker_sandbox` log event of each task names the cause and quotes bubblewrap's message);
+  under `required` every isolated opencode dispatch fails. Set `worker_sandbox: off` to silence
+  the event where you accept that.
+- A sandboxed worker's commands see only the sandbox's processes: `ps`, `kill` and `/proc` reach
+  nothing of the host's (no other worker, no daemon, none of your processes). A task whose
+  commands must see or signal the host's processes needs `worker_sandbox: off` for its project.
+- Stopping a task, or a gate or setup command (its cancel or its timeout), ends every process it
+  started, including a server it started in a session of its own or that daemonized itself: a
+  dev server, database or test fixture started by an agent or a command does not outlive it.
+  Each such process carries `CONCLAVE_RUN_TOKEN`, by which the stop finds it.
 - A dispatch that fails with "bubblewrap could not set up the worker sandbox" quotes the path
   bubblewrap refused (a mount point it cannot create, say): fix that path, or set
   `worker_sandbox: off` for the project.

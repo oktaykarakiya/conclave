@@ -28,6 +28,7 @@ _REPO_ROOT = _PACKAGE_DIR.parent.parent
 _EXPLICIT_MODULE_RANKS: dict[str, tuple[int, int]] = {
     "conclave": (0, 0),
     "conclave.util": (1, 0),
+    "conclave.procs": (1, 1),  # imports no conclave module; the providers and engine.gitio do
     # events
     "conclave.events.types": (2, 0),
     "conclave.events.bus": (2, 1),

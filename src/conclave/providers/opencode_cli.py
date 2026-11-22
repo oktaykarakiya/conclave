@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import WorkerSandbox
+from ..procs import tagged_env
 from .base import UNKNOWN_SESSION_RE, AgentResult, OnChunk, QuotaExhausted
 from .claude_cli import (
     _SUCCESS_HINT,
@@ -98,15 +99,16 @@ _STDERR_TAIL_CHARS = 300
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 # The daemon's variables that point opencode back at the operator's own setup (extra config
-# sources, credentials, the session database): a sandboxed dispatch runs without them, though a
-# profile's extra_env may set any of them again. Reading the operator's config keeps all but the
-# session database, which that discovery must not open either.
+# sources, credentials, the session database): a sandboxed dispatch, and the MCP discovery in its
+# sandbox, run without them, though a profile's extra_env may set any of them again. Reading the
+# operator's config keeps all but the session database, which that discovery must not open either.
 _SESSION_DB_ENV = "OPENCODE_DB"
 _OPERATOR_SETUP_ENV = (
     "OPENCODE_CONFIG",
     "OPENCODE_CONFIG_DIR",
     "OPENCODE_AUTH_CONTENT",
     _SESSION_DB_ENV,
+    _CONFIG_CONTENT_ENV,
 )
 # `opencode debug config` prints every value that looks secret (a key, token or password, every
 # header, a URL with credentials) as this: such a value is left out of a provider block a sandboxed
@@ -173,36 +175,45 @@ class OpenCodeCliProvider:
     :data:`_MCP_CACHE_MAX` entries. A failed discovery is logged and not kept; that dispatch runs
     without the skills but with its MCP servers.
 
+    Every run also gets ``CONCLAVE_RUN_TOKEN``, a fresh random value set after all of the above
+    (:func:`conclave.procs.tagged_env`), by which a cancel or a timeout finds and ends every
+    process of it, also a command of its bash tool, which runs in a session of its own.
+
     **The worker sandbox** (``profile.sandbox``, ``execution.worker_sandbox``) applies to an
     isolated dispatch only. ``off``: the above. ``auto``: the sandbox when it is available
     (:func:`~.sandbox.sandbox_status`), else the above, with one warning per bubblewrap binary
     for this provider's lifetime. ``required``: the sandbox, or a failed dispatch that starts
     nothing. A sandboxed dispatch runs the same opencode argv inside ``bwrap --dev-bind / /
-    <mounts> --die-with-parent --``, its own process group as before, so a cancel or a timeout
-    still ends every process of it. It differs in these points only:
+    --unshare-pid --proc /proc <mounts> --die-with-parent --``, its own process group as before:
+    its processes see only each other, and all of them end with the sandbox's first one. It
+    differs in these points only:
 
     - its model provider (the model's part before its first ``/``) gets its own opencode config,
       data and state folders (``$CONCLAVE_HOME/opencode-homes/<provider>``), mounted over the
       operator's (symlinks resolved): its sessions persist there for a retry or a resume. The
       config folder holds only the provider's block of the operator's opencode config, and the
       data folder only the operator's ``api`` or ``wellknown`` credential for it, both refreshed
-      at each dispatch; an ``oauth`` credential fails the dispatch before anything starts;
+      at each dispatch; an ``oauth`` credential fails the dispatch before anything starts. An
+      empty tmpfs hides ``$CONCLAVE_HOME/opencode-homes`` itself, so the folders of other
+      providers (their credentials) and of the discovery are not there;
     - a dispatch without a ``provider/model`` runs the default ``model`` of the operator's
       opencode config, passed as ``--model``; without one it fails before its run starts;
     - environment 1 is the daemon's without ``OPENCODE_CONFIG``, ``OPENCODE_CONFIG_DIR``,
-      ``OPENCODE_AUTH_CONTENT`` and ``OPENCODE_DB``, and ``~/.claude/CLAUDE.md`` does not exist
-      in the sandbox;
+      ``OPENCODE_AUTH_CONTENT``, ``OPENCODE_DB`` and ``OPENCODE_CONFIG_CONTENT``, so the
+      worker's ``OPENCODE_CONFIG_CONTENT`` is the object disabling its MCP servers alone (unset
+      when it has none), and ``~/.claude/CLAUDE.md`` does not exist in the sandbox;
     - MCP discovery runs inside the same sandbox, under the same environment;
     - a run that bubblewrap could not set up fails at once, with an error naming bubblewrap's
       message and the fix (:func:`~.sandbox.setup_failure`), instead of being retried.
 
     The operator's provider blocks and default model come from ``opencode debug config`` run in a
     sandbox of their own (the operator's config folder read-only, its data and state folders
-    replaced by ``opencode-homes/.discovery``'s, the working directory ``/``), once per binary
-    for this provider's lifetime (concurrent dispatches wait for one discovery): a change to the
-    operator's opencode config reaches workers after a daemon restart. A failure is logged and not
-    kept; the dispatch then runs without a provider block. Values the CLI prints redacted
-    (``***``) are left out of a block.
+    replaced by ``opencode-homes/.discovery``'s, the working directory ``/``, the daemon's
+    environment but ``OPENCODE_DB``, so a provider block the daemon's ``OPENCODE_CONFIG_CONTENT``
+    defines counts), once per binary for this provider's lifetime (concurrent dispatches wait for
+    one discovery): a change to the operator's opencode config reaches workers after a daemon
+    restart. A failure is logged and not kept; the dispatch then runs without a provider block.
+    Values the CLI prints redacted (``***``) are left out of a block.
     """
 
     def __init__(self) -> None:
@@ -277,6 +288,8 @@ class OpenCodeCliProvider:
                 attempt_args += ["--session", resume_session_id]
             exec_bin, exec_args = _resolve_cli_exec(_OPENCODE_BIN, attempt_args)
             argv = [*launch.wrap, exec_bin, *exec_args]
+            # Each run gets a token of its own, set last, by which a stop finds all its processes.
+            run_env, token = tagged_env(launch.env)
             try:
                 proc = await asyncio.create_subprocess_exec(
                     argv[0],
@@ -284,7 +297,7 @@ class OpenCodeCliProvider:
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.STDOUT,
-                    env=launch.env,
+                    env=run_env,
                     cwd=str(cwd) if cwd is not None else None,
                     start_new_session=True,
                     **_WIN_SUBPROCESS_KW,
@@ -356,14 +369,14 @@ class OpenCodeCliProvider:
             except asyncio.CancelledError:
                 # The task awaiting the dispatch was cancelled (a planning session's cancel, a
                 # worker's stop, shutdown): stop the run as a cancel event does, then re-raise.
-                await _kill_process_group(proc.pid)
+                await _kill_process_group(proc.pid, token)
                 with contextlib.suppress(ProcessLookupError):
                     await proc.wait()
                 await _cancel_tasks(drive_task, cancel_wait_task)
                 raise
 
             if cancel_wait_task is not None and cancel_wait_task in done:
-                await _kill_process_group(proc.pid)
+                await _kill_process_group(proc.pid, token)
                 with contextlib.suppress(ProcessLookupError):
                     await proc.wait()
                 drive_task.cancel()
@@ -410,7 +423,7 @@ class OpenCodeCliProvider:
                 continue
 
             # timeout: neither completed in time
-            await _kill_process_group(proc.pid)
+            await _kill_process_group(proc.pid, token)
             with contextlib.suppress(ProcessLookupError):
                 await proc.wait()
             drive_task.cancel()
@@ -612,13 +625,14 @@ class _McpDiscoveryError(Exception):
 
 
 async def _debug_config(cwd: Path | None, env: dict[str, str], wrap: Sequence[str] = ()) -> str:
-    """The output of ``opencode debug config`` run in *cwd* under *env*, inside the sandbox
-    command *wrap* when given. Raises :class:`_McpDiscoveryError` naming the cause when the CLI
-    cannot start, runs longer than :data:`_MCP_DISCOVERY_TIMEOUT_S` or exits non-zero. The process
-    group is killed on a timeout or a cancellation."""
+    """The output of ``opencode debug config`` run in *cwd* under *env* (with a run token of its
+    own), inside the sandbox command *wrap* when given. Raises :class:`_McpDiscoveryError` naming
+    the cause when the CLI cannot start, runs longer than :data:`_MCP_DISCOVERY_TIMEOUT_S` or exits
+    non-zero. Every process of it is stopped on a timeout or a cancellation."""
     # The binary is read at call time, as for a dispatch, so an override applies at once.
     exec_bin, exec_args = _resolve_cli_exec(_OPENCODE_BIN, ["debug", "config"])
     argv = [*wrap, exec_bin, *exec_args]
+    run_env, token = tagged_env(env)
     try:
         proc = await asyncio.create_subprocess_exec(
             argv[0],
@@ -626,7 +640,7 @@ async def _debug_config(cwd: Path | None, env: dict[str, str], wrap: Sequence[st
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            env=env,
+            env=run_env,
             cwd=str(cwd) if cwd is not None else None,
             start_new_session=True,
             **_WIN_SUBPROCESS_KW,
@@ -640,7 +654,7 @@ async def _debug_config(cwd: Path | None, env: dict[str, str], wrap: Sequence[st
         raise _McpDiscoveryError(f"timed out after {_MCP_DISCOVERY_TIMEOUT_S:g}s") from exc
     finally:
         if proc.returncode is None:  # timed out or cancelled: leave no process behind
-            await _kill_process_group(proc.pid)
+            await _kill_process_group(proc.pid, token)
             with contextlib.suppress(ProcessLookupError):
                 await proc.wait()
     if proc.returncode != 0:

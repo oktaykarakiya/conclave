@@ -26,7 +26,6 @@ import json
 import os
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import time
@@ -35,6 +34,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from ..procs import stop_process, tagged_env
 from .base import AgentResult, OnChunk, QuotaExhausted, QuotaKind, epoch_to_utc
 from .profiles import ResolvedProfile, build_invocation
 
@@ -85,6 +85,8 @@ _QUOTA_STOP_GRACE_S = 120.0
 # An isolated worker runs every Bash command in the foreground (no background tasks): one that
 # names no timeout of its own gets at most this long.
 _BASH_DEFAULT_TIMEOUT_S = 20 * 60
+# How long a stopped CLI's processes get between SIGTERM and SIGKILL (_kill_process_group).
+_KILL_GRACE_S = 0.3
 
 # Provider-controlled env vars that must NOT leak from the parent process into
 # inherit/flag-mode dispatches. In env-mode, build_invocation reintroduces them.
@@ -147,6 +149,8 @@ class ClaudeCliProvider:
             # Never start a run once cancelled, so a transient-looking failure is not retried.
             if cancel_event is not None and cancel_event.is_set():
                 return AgentResult(ok=False, error="cancelled", cancelled=True)
+            # Each run gets a token of its own, set last, by which a stop finds all its processes.
+            run_env, token = tagged_env(env)
             try:
                 proc = await asyncio.create_subprocess_exec(
                     exec_bin,
@@ -154,7 +158,7 @@ class ClaudeCliProvider:
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.STDOUT,
-                    env=env,
+                    env=run_env,
                     cwd=str(cwd) if cwd is not None else None,
                     start_new_session=True,
                     **_WIN_SUBPROCESS_KW,
@@ -228,7 +232,7 @@ class ClaudeCliProvider:
             except asyncio.CancelledError:
                 # The task awaiting the dispatch was cancelled (a planning session's cancel, a
                 # worker's stop, shutdown): stop the run as a cancel event does, then re-raise.
-                await _kill_process_group(proc.pid)
+                await _kill_process_group(proc.pid, token)
                 with contextlib.suppress(ProcessLookupError):
                     await proc.wait()
                 await _cancel_tasks(drive_task, refusal_task, cancel_wait_task)
@@ -236,7 +240,7 @@ class ClaudeCliProvider:
 
             # --- cancellation won the race ---
             if cancel_wait_task is not None and cancel_wait_task in done:
-                await _kill_process_group(proc.pid)
+                await _kill_process_group(proc.pid, token)
                 with contextlib.suppress(ProcessLookupError):
                     await proc.wait()
                 await _cancel_tasks(drive_task, refusal_task)
@@ -260,7 +264,7 @@ class ClaudeCliProvider:
                 return last_result
 
             # --- timeout, or a refusal that outlasted the grace period ---
-            await _kill_process_group(proc.pid)
+            await _kill_process_group(proc.pid, token)
             with contextlib.suppress(ProcessLookupError):
                 await proc.wait()
             await _cancel_tasks(drive_task, refusal_task, cancel_wait_task)
@@ -687,11 +691,11 @@ def _resolve_cli_exec(cli: str, args: list[str]) -> tuple[str, list[str]]:
     return cli, args
 
 
-async def _kill_process_group(pid: int | None) -> None:
-    """Two-phase process-group termination: SIGTERM, brief grace, then SIGKILL.
-
-    Descendant subagents (e.g. tools spawned by the CLI) share the process group
-    so a targeted ``killpg`` ensures they are not orphaned.
+async def _kill_process_group(pid: int | None, token: str | None = None) -> None:
+    """Stop the CLI process *pid* and every process it started: SIGTERM, a grace period of
+    :data:`_KILL_GRACE_S`, then SIGKILL (:func:`conclave.procs.stop_process`). That includes the
+    processes that started a session of their own, and, by *token* (the ``CONCLAVE_RUN_TOKEN``
+    the CLI was started with), the ones that left the tree; Windows uses ``taskkill /F /T``.
 
     *pid* must have been started with ``start_new_session=True`` (every caller does), so it
     leads its own group and the group's id is *pid*. The group is signalled by that id, never
@@ -700,27 +704,7 @@ async def _kill_process_group(pid: int | None) -> None:
     """
     if pid is None:
         return
-    try:
-        killpg_fn = getattr(os, "killpg", None)
-        if killpg_fn is not None:
-            killpg_fn(pid, signal.SIGTERM)
-            await asyncio.sleep(0.3)
-            killpg_fn(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
-        else:
-            killer = await asyncio.create_subprocess_exec(
-                "taskkill",
-                "/F",
-                "/T",
-                "/PID",
-                str(pid),
-                stdout=asyncio.subprocess.DEVNULL,
-                stderr=asyncio.subprocess.DEVNULL,
-                **_WIN_SUBPROCESS_KW,
-            )
-            await killer.wait()
-            os.kill(pid, signal.SIGTERM)
-    except (ProcessLookupError, PermissionError, OSError, SystemError):
-        pass
+    await stop_process(pid, token, lambda: asyncio.sleep(_KILL_GRACE_S))
 
 
 async def _cancel_tasks(*tasks: asyncio.Task[Any] | None) -> None:

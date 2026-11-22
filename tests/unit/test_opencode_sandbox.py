@@ -19,8 +19,10 @@ import asyncio
 import json
 import logging
 import os
+import re
 import stat
 import sys
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,6 +31,7 @@ from typing import Any
 import pytest
 
 from conclave.config import ArgMode, WorkerSandbox
+from conclave.procs import RUN_TOKEN_ENV
 from conclave.providers import AgentResult, opencode_cli
 from conclave.providers.opencode_cli import OpenCodeCliProvider, _operator_config_of
 from conclave.providers.profiles import ResolvedProfile
@@ -49,6 +52,7 @@ from conclave.providers.sandbox import (
     sandbox_status,
     setup_failure,
 )
+from processes import MARK_ENV, alive, marked
 from waits import wait_until
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="the worker sandbox is Linux-only")
@@ -94,6 +98,11 @@ _OPERATOR_CONFIG: dict[str, Any] = {
     },
 }
 _DEEPSEEK_BLOCK = {"options": {"timeout": 600000}}
+# What the daemon's OPENCODE_CONFIG_CONTENT may hold: a rule of its own, and to a provider block.
+_DAEMON_CONFIG_CONTENT: dict[str, Any] = {
+    "permission": {"bash": "deny"},
+    "provider": {"deepseek": {"options": {"retries": 2}}},
+}
 _LLAMACPP_BLOCK = _OPERATOR_CONFIG["provider"]["llamacpp"]
 _OPERATOR_CREDENTIALS: dict[str, Any] = {
     "deepseek": {"type": "api", "key": "sk-deepseek"},
@@ -103,13 +112,20 @@ _OPERATOR_CREDENTIALS: dict[str, Any] = {
 # What `ls -A ~/.claude` shows a worker's command: everything but CLAUDE.md.
 _CLAUDE_ENTRIES = ["projects", "settings.json", "skills"]
 
-# One shell command, run as opencode's bash tool runs it (the process's environment).
+# One shell command, run as opencode's bash tool runs it (the process's environment). It also
+# looks for what the sandbox hides: Conclave's opencode folders (deepseek's copy of the operator's
+# credential among them) and the host's processes, the daemon's (this test's) included.
 _COMMAND = "\n".join(
     [
         *(f'echo "{var}=${var}"' for var in ("XDG_CONFIG_HOME", "XDG_DATA_HOME",
                                               "XDG_STATE_HOME", "XDG_CACHE_HOME", "HOME")),
         'echo "git=$(cat "$XDG_CONFIG_HOME/git/config")"',
         "echo \"claude=$(ls -A \"$HOME/.claude\" | tr '\\n' ' ')\"",
+        "echo \"homes=$(ls -A \"$CONCLAVE_HOME/opencode-homes\" 2>&1 | tr '\\n' ' ')\"",
+        "echo \"deepseek_auth=$(cat \"$CONCLAVE_HOME/opencode-homes/deepseek/data/auth.json\""
+        " 2>&1 | tr '\\n' ' ')\"",
+        "echo \"processes=$(ls /proc | grep -c '^[0-9][0-9]*$')\"",
+        "echo \"daemon=$(tr '\\0' ' ' < /proc/$DAEMON_PID/cmdline 2>/dev/null)\"",
     ]
 )
 
@@ -372,6 +388,7 @@ def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> _Host:
     monkeypatch.setenv("XDG_STATE_HOME", str(host.state))
     monkeypatch.setenv("XDG_CACHE_HOME", str(host.cache))
     monkeypatch.setenv("CONCLAVE_HOME", str(host.conclave_home))
+    monkeypatch.setenv("DAEMON_PID", str(os.getpid()))  # this test stands in for the daemon
     operator = host.operator
     for folder in (host.cache, host.worktree, *vars(operator).values()):
         folder.mkdir(parents=True)
@@ -774,34 +791,88 @@ async def test_a_command_the_worker_runs_sees_the_same_paths(host: _Host) -> Non
     assert (host.home / ".claude" / "CLAUDE.md").read_text() == "The operator's own instructions.\n"
 
 
-def _alive(pid: int) -> bool:
-    """Whether *pid* runs (a zombie waiting to be reaped counts as ended)."""
-    try:
-        os.kill(pid, 0)
-        with open(f"/proc/{pid}/stat", encoding="utf-8") as status:
-            return status.read().rsplit(")", 1)[1].split()[0] != "Z"
-    except (ProcessLookupError, FileNotFoundError):
-        return False
-
-
 @needs_bwrap
 async def test_cancelling_a_sandboxed_dispatch_leaves_no_process_behind(host: _Host) -> None:
+    # The sandbox has a PID namespace of its own, so the pids the fake writes name other processes
+    # here: the dispatch's processes are found by a mark in their environment instead.
+    mark = f"sandboxed-cancel-{uuid.uuid4().hex}"
     cancel = asyncio.Event()
     dispatch = asyncio.create_task(
-        _dispatch(OpenCodeCliProvider(), host.worktree, prompt="SPAWN-CHILD", cancel_event=cancel)
+        _dispatch(
+            OpenCodeCliProvider(),
+            host.worktree,
+            prompt="SPAWN-CHILD",
+            cancel_event=cancel,
+            extra_env={MARK_ENV: mark},
+        )
     )
-    text = await wait_until(
+    await wait_until(
         lambda: host.child.exists() and host.child.read_text(), "the fake never started its child"
     )
-    pids = [int(pid) for pid in text.split()]
+    # bubblewrap (outside the sandbox and as its first process inside), the fake, its child.
+    processes = marked(mark)
+    assert len(processes) >= 4, processes
 
     cancel.set()
     result = await dispatch
 
     assert result.cancelled is True
     await wait_until(
-        lambda: not any(_alive(pid) for pid in pids), "a process of the dispatch was left behind"
+        lambda: not any(alive(process) for process in processes),
+        "a process of the dispatch was left behind",
     )
+
+
+@needs_bwrap
+async def test_the_workers_commands_cannot_reach_another_providers_folders(host: _Host) -> None:
+    provider = OpenCodeCliProvider()
+    # deepseek's dispatch leaves Conclave's copy of the operator's deepseek key in its folders.
+    assert (await _dispatch(provider, host.worktree)).ok
+    assert "sk-deepseek" in (host.own("deepseek").data / "auth.json").read_text()
+
+    result = await _dispatch(provider, host.worktree, model="openrouter/qwen/qwen3")
+
+    assert result.ok, result.error
+    deepseek, openrouter = host.reports("run")
+    for run in (deepseek, openrouter):
+        command = run["command"]
+        # An empty tmpfs over opencode-homes: no provider's folders there, nor the discovery's.
+        assert command["homes"] == ""
+        assert "No such file or directory" in command["deepseek_auth"]
+        assert "sk-deepseek" not in json.dumps(command)
+    # Each opencode still finds its own provider's credential, at the operator's path.
+    assert deepseek["credentials"] == {"deepseek": _OPERATOR_CREDENTIALS["deepseek"]}
+    assert openrouter["credentials"] == {"openrouter": _OPERATOR_CREDENTIALS["openrouter"]}
+
+
+@needs_bwrap
+async def test_the_workers_commands_see_only_the_sandboxs_processes(host: _Host) -> None:
+    assert (await _dispatch(OpenCodeCliProvider(), host.worktree)).ok
+
+    [run] = host.reports("run")
+    command = run["command"]
+    # The sandbox's own PID namespace: bubblewrap, opencode and the command, not the host's.
+    assert 0 < int(command["processes"]) < 10
+    daemon = Path("/proc/self/cmdline").read_bytes().replace(b"\0", b" ").decode().strip()
+    assert command["daemon"].strip() != daemon  # this test's process is not there
+
+
+@needs_bwrap
+async def test_the_daemons_config_content_reaches_only_the_workers_provider_block(
+    host: _Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", json.dumps(_DAEMON_CONFIG_CONTENT))
+
+    result = await _dispatch(OpenCodeCliProvider(), host.worktree)
+
+    assert result.ok, result.error
+    [run] = host.reports("run")
+    assert "OPENCODE_CONFIG_CONTENT" not in run["env"]  # no MCP server in the worker's config
+    # The operator's config was read with the daemon's value: its block for the provider counts,
+    # and nothing else of it (the permission rule).
+    assert run["config"] == {
+        "provider": {"deepseek": {"options": {"timeout": 600000, "retries": 2}}}
+    }
 
 
 # --- with a stand-in bubblewrap, or none ----------------------------------------------------------
@@ -837,7 +908,7 @@ async def test_a_sandbox_bubblewrap_cannot_set_up_fails_at_once_naming_the_fix(
     bwrap.write_text(
         "#!/bin/sh\n"
         f"echo \"$*\" >> '{calls}'\n"
-        'if [ "$*" = "--dev-bind / / -- true" ]; then exit 0; fi\n'
+        'if [ "$*" = "--dev-bind / / --unshare-pid --proc /proc -- true" ]; then exit 0; fi\n'
         "echo \"bwrap: Can't mount on symlink destination /dotfiles/opencode\" >&2\n"
         "exit 1\n",
         encoding="utf-8",
@@ -874,6 +945,116 @@ async def test_required_without_bubblewrap_fails_and_starts_nothing(
     assert spawns == [] and not host.report.exists()
 
 
+async def test_a_bubblewrap_that_cannot_unshare_the_pid_namespace_is_no_sandbox(
+    host: _Host, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # bubblewrap runs, but cannot give a sandbox its own PID namespace and /proc (a container's
+    # masked /proc, say): the probe uses the options a dispatch would, so there is no sandbox.
+    bwrap = host.root / "bwrap"
+    bwrap.write_text(
+        "#!/bin/sh\n"
+        f"echo \"$*\" >> '{bwrap}.calls'\n"
+        'case " $* " in *" --unshare-pid "*)\n'
+        "  echo 'bwrap: Creating new namespace failed: Operation not permitted' >&2\n"
+        "  exit 1;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    bwrap.chmod(0o755)
+    monkeypatch.setenv("CONCLAVE_BWRAP_BIN", str(bwrap))
+    probe = "--dev-bind / / --unshare-pid --proc /proc -- true"
+    provider = OpenCodeCliProvider()
+
+    status = sandbox_status()
+    required = await _dispatch(provider, host.worktree, sandbox=WorkerSandbox.required)
+    fallback = await _dispatch(provider, host.worktree)
+
+    assert status.available is False
+    [warning] = _sandbox_warnings(caplog)
+    for message in (status.reason, required.error or "", warning):
+        assert probe in message and "Creating new namespace failed" in message
+    assert required.ok is False and "worker_sandbox to auto or off" in (required.error or "")
+    assert fallback.ok, fallback.error
+    [run] = host.reports("run")  # the fallback, on the operator's own folders as without one
+    assert run["credentials"] == _OPERATOR_CREDENTIALS
+    assert Path(f"{bwrap}.calls").read_text().splitlines() == [probe]  # only probed, once
+
+
+def _passthrough_bwrap(path: Path) -> Path:
+    """A stand-in bubblewrap that passes the probe and runs the command after ``--`` as it is,
+    without a sandbox: what a sandboxed dispatch starts can be checked on any host."""
+    path.write_text(
+        '#!/bin/sh\nwhile [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done\nshift\nexec "$@"\n',
+        encoding="utf-8",
+    )
+    path.chmod(0o755)
+    return path
+
+
+async def test_a_sandboxed_worker_gets_none_of_the_daemons_config_content(
+    host: _Host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", json.dumps(_DAEMON_CONFIG_CONTENT))
+    monkeypatch.setenv("CONCLAVE_BWRAP_BIN", str(_passthrough_bwrap(host.root / "bwrap")))
+    provider = OpenCodeCliProvider()
+    own_content = '{"theme": "the-profiles"}'
+
+    plain = await _dispatch(provider, host.worktree)
+    overridden = await _dispatch(
+        provider, host.worktree, extra_env={"OPENCODE_CONFIG_CONTENT": own_content}
+    )
+
+    assert plain.ok and overridden.ok, (plain.error, overridden.error)
+    first, second = host.reports("run")
+    # The object disabling the MCP servers of the worker's own config, alone (the stand-in
+    # mounts nothing, so the operator's playwright is among them here).
+    assert json.loads(first["env"]["OPENCODE_CONFIG_CONTENT"]) == {
+        "mcp": {"playwright": {"enabled": False}}
+    }
+    assert second["env"]["OPENCODE_CONFIG_CONTENT"] == own_content  # extra_env, applied last
+    discoveries = host.reports("debug")
+    # The MCP discovery in the worker's sandbox describes its own config: without the value.
+    [worker_discovery] = [d for d in discoveries if d["cwd"] == str(host.worktree)]
+    assert "OPENCODE_CONFIG_CONTENT" not in worker_discovery["env"]
+    # The operator's config is read with it, so the provider block it defines still counts.
+    [operator_discovery] = [d for d in discoveries if d["cwd"] == "/"]
+    assert json.loads(operator_discovery["env"]["OPENCODE_CONFIG_CONTENT"]) == (
+        _DAEMON_CONFIG_CONTENT
+    )
+    assert json.loads((host.own("deepseek").config / "opencode.json").read_text()) == {
+        "provider": {"deepseek": {"options": {"timeout": 600000, "retries": 2}}}
+    }
+    # Both discoveries and each run started with a run token of their own.
+    tokens = {entry["env"][RUN_TOKEN_ENV] for entry in (*discoveries, first, second)}
+    assert len(tokens) == 4
+
+
+@pytest.mark.parametrize(
+    ("isolated", "sandbox"),
+    [(True, WorkerSandbox.off), (True, WorkerSandbox.auto), (False, WorkerSandbox.auto)],
+    ids=["off", "auto-without-bubblewrap", "not-isolated"],
+)
+async def test_an_unsandboxed_worker_keeps_the_daemons_config_content(
+    host: _Host,
+    no_bwrap: str,
+    monkeypatch: pytest.MonkeyPatch,
+    isolated: bool,
+    sandbox: WorkerSandbox,
+) -> None:
+    monkeypatch.setenv("OPENCODE_CONFIG_CONTENT", json.dumps(_DAEMON_CONFIG_CONTENT))
+
+    result = await _dispatch(
+        OpenCodeCliProvider(), host.worktree, isolated=isolated, sandbox=sandbox
+    )
+
+    assert result.ok, result.error
+    [run] = host.reports("run")
+    expected: dict[str, Any] = dict(_DAEMON_CONFIG_CONTENT)
+    if isolated:  # W10: the MCP servers disabled, merged over the daemon's value
+        expected["mcp"] = {"playwright": {"enabled": False}}
+    assert json.loads(run["env"]["OPENCODE_CONFIG_CONTENT"]) == expected
+
+
 async def test_auto_without_bubblewrap_runs_as_without_the_sandbox_with_one_warning(
     host: _Host, no_bwrap: str, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -884,6 +1065,8 @@ async def test_auto_without_bubblewrap_runs_as_without_the_sandbox_with_one_warn
 
     assert unsandboxed.ok and all(result.ok for result in fallbacks)
     off, *auto = host.reports("run")
+    tokens = {run["env"].pop(RUN_TOKEN_ENV) for run in (off, *auto)}
+    assert len(tokens) == 3  # each run's own
     for run in auto:
         assert (run["argv"], run["env"], run["config"]) == (off["argv"], off["env"], off["config"])
     assert off["credentials"] == _OPERATOR_CREDENTIALS  # the operator's own, as before
@@ -916,7 +1099,10 @@ async def test_off_and_unisolated_dispatches_run_as_today(
     assert probes == []  # the sandbox is not even looked for
     assert all(Path(argv[0]).name == "opencode" for argv in spawns)
     [run] = host.reports("run")
-    expected = {**os.environ}
+    # A fresh run token, set last, is all a dispatch adds to the daemon's environment.
+    token = run["env"].pop(RUN_TOKEN_ENV)
+    assert re.fullmatch("[0-9a-f]{32}", token) and token != os.environ.get(RUN_TOKEN_ENV)
+    expected = {key: value for key, value in os.environ.items() if key != RUN_TOKEN_ENV}
     if isolated:
         expected |= dict.fromkeys(_ISOLATION_VARS[:2], "1")
         expected["OPENCODE_CONFIG_CONTENT"] = json.dumps(
@@ -930,8 +1116,10 @@ async def test_off_and_unisolated_dispatches_run_as_today(
 
 
 def test_bwrap_command_binds_the_host_and_ends_with_the_parent() -> None:
+    # Its own PID namespace and /proc, after the host's root and before the mounts.
     assert bwrap_command("/usr/bin/bwrap", ["--bind", "/a", "/b"]) == (
-        "/usr/bin/bwrap", "--dev-bind", "/", "/", "--bind", "/a", "/b", "--die-with-parent", "--",
+        "/usr/bin/bwrap", "--dev-bind", "/", "/", "--unshare-pid", "--proc", "/proc",
+        "--bind", "/a", "/b", "--die-with-parent", "--",
     )
 
 
@@ -999,20 +1187,26 @@ def test_dispatch_mounts_hide_claude_md_and_put_the_providers_folders_over_the_o
 ) -> None:
     tmp_path = tmp_path.resolve()  # the expected mounts name resolved paths
     operator = OpencodeFolders(Path("/o/c"), Path("/o/d"), Path("/o/s"))
-    own = OpencodeFolders(Path("/h/c"), Path("/h/d"), Path("/h/s"))
+    own = provider_folders(Path("/homes"), "p")
     claude = tmp_path / ".claude"
     claude.mkdir(mode=0o700)
     (claude / "settings.json").write_text("{}")
     (claude / "projects").mkdir()
     (claude / "skills").symlink_to("../shared-skills")
+    # First an empty tmpfs over Conclave's opencode homes: no other provider's folders.
+    hidden_homes = ["--tmpfs", "/homes"]
     binds = [
-        "--bind", "/h/c", "/o/c", "--bind", "/h/d", "/o/d", "--bind", "/h/s", "/o/s",
+        "--bind", "/homes/p/config", "/o/c",
+        "--bind", "/homes/p/data", "/o/d",
+        "--bind", "/homes/p/state", "/o/s",
     ]
 
-    assert dispatch_mounts(operator, own, tmp_path) == binds  # no CLAUDE.md: nothing to hide
+    # No CLAUDE.md: nothing else to hide.
+    assert dispatch_mounts(operator, own, tmp_path) == [*hidden_homes, *binds]
 
     (claude / "CLAUDE.md").write_text("instructions")
     assert dispatch_mounts(operator, own, tmp_path) == [
+        *hidden_homes,
         "--perms", "0700", "--tmpfs", str(claude),
         "--bind-try", str(claude / "projects"), str(claude / "projects"),
         "--bind-try", str(claude / "settings.json"), str(claude / "settings.json"),
@@ -1049,6 +1243,7 @@ def test_mounts_name_where_symlinked_folders_lead(tmp_path: Path) -> None:
     claude = dotfiles / "claude"
 
     assert dispatch_mounts(operator, own, home) == [
+        "--tmpfs", str(dotfiles / "conclave" / "opencode-homes"),  # where the link leads too
         "--perms", "0700", "--tmpfs", str(claude),
         "--symlink", str(dotfiles / "notes.md"), str(claude / "notes.md"),
         "--bind", str(real_own.config), str(dotfiles / "config"),

@@ -199,6 +199,29 @@ async def test_a_task_records_one_log_event_when_its_workers_run_without_the_san
     assert started + 1 < types.index(EventType.agent_dispatched)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="a POSIX shell script stands in for bubblewrap")
+async def test_the_log_event_quotes_the_probe_bubblewrap_failed(
+    db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # bubblewrap runs, but cannot give the sandbox its own PID namespace: no sandbox here.
+    bwrap = tmp_path / "bwrap"
+    bwrap.write_text(
+        '#!/bin/sh\ncase " $* " in *" --unshare-pid "*)\n'
+        "  echo 'bwrap: Creating new namespace failed: Operation not permitted' >&2; exit 1;;\n"
+        "esac\n",
+        encoding="utf-8",
+    )
+    bwrap.chmod(0o755)
+    monkeypatch.setenv("CONCLAVE_BWRAP_BIN", str(bwrap))
+
+    _provider, events = await _run_task(db, tmp_path)
+
+    [notice] = _sandbox_logs(events)
+    for text in (str(notice.payload["reason"]), str(notice.payload["message"])):
+        assert "--dev-bind / / --unshare-pid --proc /proc -- true" in text
+        assert "Creating new namespace failed: Operation not permitted" in text
+
+
 @pytest.mark.parametrize("project_patch", [_OFF, _REQUIRED, _NO_ISOLATION], ids=str)
 async def test_no_log_event_unless_isolation_is_on_and_the_sandbox_auto(
     db: Database, tmp_path: Path, no_bwrap: str, project_patch: dict[str, Any]

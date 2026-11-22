@@ -18,10 +18,12 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 from dataclasses import dataclass
 from typing import Protocol
 
 from ..config import Effort
+from ..procs import tagged_env
 from . import opencode_cli
 from .claude_cli import _WIN_SUBPROCESS_KW, _kill_process_group, _resolve_cli_exec
 
@@ -151,6 +153,8 @@ class OpencodeVariants:
         # The binary is read at call time, so an override (or a hot reload) applies at once.
         cli = opencode_cli._OPENCODE_BIN
         exec_bin, exec_args = _resolve_cli_exec(cli, ["models", provider_id, "--verbose"])
+        # A token of its own, by which a stop finds every process of the probe.
+        env, token = tagged_env(os.environ)
         try:
             proc = await asyncio.create_subprocess_exec(
                 exec_bin,
@@ -158,6 +162,7 @@ class OpencodeVariants:
                 stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL,
+                env=env,
                 start_new_session=True,
                 **_WIN_SUBPROCESS_KW,
             )
@@ -173,7 +178,7 @@ class OpencodeVariants:
             return None
         finally:
             if proc.returncode is None:  # timed out or cancelled: leave no process behind
-                await _kill_process_group(proc.pid)
+                await _kill_process_group(proc.pid, token)
                 with contextlib.suppress(ProcessLookupError):
                     await proc.wait()
         if proc.returncode != 0:

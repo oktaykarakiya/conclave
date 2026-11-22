@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -19,6 +21,7 @@ from conclave.db import repositories as repo
 from conclave.engine import AgentRunner
 from conclave.events import EventBus, EventType
 from conclave.planning.session import PlanningOrchestrator
+from conclave.procs import RUN_TOKEN_ENV
 from conclave.providers import (
     AgentResult,
     EffortChoice,
@@ -235,6 +238,23 @@ async def test_opencode_variants_reads_once_per_provider(
     assert await lookup.lookup("deepseek/deepseek-flash") == frozenset({"low", "high", "max"})
     assert await lookup.lookup("deepseek/not-listed") is None
     assert counter.read_text().splitlines() == ["run"]  # one run for every deepseek lookup
+
+
+async def test_opencode_variants_runs_with_a_run_token_of_its_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = tmp_path / "token.txt"
+    _fake_opencode(
+        tmp_path,
+        monkeypatch,
+        f"import os\nopen({str(seen)!r}, 'w').write(os.environ.get({RUN_TOKEN_ENV!r}, ''))\n"
+        f"sys.stdout.write({_verbose_output()!r})",
+    )
+
+    assert await OpencodeVariants().lookup(_FLASH) == _FLASH_VARIANTS
+
+    token = seen.read_text()
+    assert re.fullmatch("[0-9a-f]{32}", token) and token != os.environ.get(RUN_TOKEN_ENV)
 
 
 async def test_opencode_variants_timeout_gives_unknown_promptly(

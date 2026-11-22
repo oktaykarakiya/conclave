@@ -4,16 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import logging
 import os
 import shutil
-import signal
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
-logger = logging.getLogger("conclave.engine.gitio")
+from ..procs import stop_process, tagged_env
+
 
 def _build_win_subprocess_kw() -> dict[str, Any]:
     # sys.platform (not os.name) so mypy skips the Windows-only branch on POSIX.
@@ -35,6 +34,8 @@ _WIN_SUBPROCESS_KW: dict[str, Any] = _build_win_subprocess_kw()
 # command (127).
 CANCELLED_EXIT_CODE = 130
 _CANCELLED_OUTPUT = "(command cancelled)"
+# How long a stopped command's shell gets to exit after SIGTERM, before every process is killed.
+_LEADER_GRACE_S = 2.0
 
 GIT_ENV = {
     # Deterministic, non-interactive git for unattended operation.
@@ -92,9 +93,11 @@ async def run_shell(
 ) -> tuple[int, str]:
     """Run a shell command (e.g. the project's test command) in ``cwd``.
 
-    On timeout, or once *cancel_event* is set, the whole process group is killed so that child
-    processes spawned by the shell (pipelines, subshells, background jobs) are not orphaned. A
-    cancelled command returns :data:`CANCELLED_EXIT_CODE`, and none starts once the event is set.
+    On timeout, or once *cancel_event* is set, every process of the command is stopped
+    (:func:`_kill_process_group`): the shell's process group (pipelines, subshells, background
+    jobs) and every process it started, also one in a session of its own or that daemonized
+    itself. A cancelled command returns :data:`CANCELLED_EXIT_CODE`, and none starts once the event
+    is set.
     """
     if cancel_event is not None and cancel_event.is_set():
         return CANCELLED_EXIT_CODE, _CANCELLED_OUTPUT
@@ -122,6 +125,8 @@ async def run_shell(
             merged_env.pop("Path", None)
         prefix = os.pathsep.join(venv_dirs)
         merged_env["PATH"] = f"{prefix}{os.pathsep}{existing_path}" if existing_path else prefix
+    # Last, so nothing in env overrides it: a stop finds every process of the command by it.
+    merged_env, token = tagged_env(merged_env)
 
     if win_sh is not None:
         proc = await asyncio.create_subprocess_exec(
@@ -166,7 +171,7 @@ async def run_shell(
     if comm.done():
         stdout, _ = comm.result()
         return proc.returncode or 0, stdout.decode("utf-8", errors="replace")
-    await _kill_process_group(proc, timeout_seconds or 0)
+    await _kill_process_group(proc, timeout_seconds or 0, token)
     with contextlib.suppress(Exception):
         await asyncio.wait_for(comm, timeout=1.0)
     if not comm.done():
@@ -180,49 +185,23 @@ async def run_shell(
 
 
 async def _kill_process_group(
-    proc: asyncio.subprocess.Process, timeout_seconds: int
+    proc: asyncio.subprocess.Process, timeout_seconds: int, token: str | None = None
 ) -> None:
-    """Kill the whole process group of *proc*, falling back to per-process kill.
+    """Stop *proc* and every process it started (:func:`conclave.procs.stop_process`): SIGTERM,
+    up to :data:`_LEADER_GRACE_S` for the shell to exit, then SIGKILL, also when the shell has
+    exited. That reaches a child that ignores SIGTERM, one in a session of its own, and, by
+    *token* (the command's ``CONCLAVE_RUN_TOKEN``), one that daemonized itself. Windows uses
+    ``taskkill /F /T``.
 
     When ``start_new_session=True`` was used the process pgid equals its pid.
-    We try SIGTERM first for a graceful shutdown, then SIGKILL after a short
-    grace period so stubborn children don't linger.
     """
     pid = proc.pid
     if pid is None:
         return  # already reaped — nothing to do
 
-    if os.name == "nt" and isinstance(proc, asyncio.subprocess.Process):
-        with contextlib.suppress(Exception):
-            killer = await asyncio.create_subprocess_exec(
-                "taskkill",
-                "/F",
-                "/T",
-                "/PID",
-                str(pid),
-                stdout=asyncio.subprocess.DEVNULL,
-                stderr=asyncio.subprocess.DEVNULL,
-                **_WIN_SUBPROCESS_KW,
-            )
-            await killer.wait()
+    async def shell_exits() -> None:
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(proc.wait(), timeout=_LEADER_GRACE_S)
 
-    sigkill = getattr(signal, "SIGKILL", signal.SIGTERM)
-    _signal_group(pid, signal.SIGTERM)
-    try:
-        await asyncio.wait_for(proc.wait(), timeout=2.0)
-    except TimeoutError:
-        _signal_group(pid, sigkill)
-        await proc.wait()
-
-
-def _signal_group(pgid: int, sig: int) -> None:
-    """Send *sig* to process group *pgid*, guarding for already-exited groups."""
-    try:
-        if hasattr(os, "killpg"):
-            os.killpg(pgid, sig)
-        else:
-            os.kill(pgid, sig)
-    except (ProcessLookupError, PermissionError, OSError, SystemError):
-        # The group (or its leader) already exited between our check and the
-        # signal — nothing left to kill.
-        logger.debug("process group %d already exited", pgid)
+    await stop_process(pid, token, shell_exits)
+    await proc.wait()

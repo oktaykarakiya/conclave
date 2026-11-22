@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import signal
 import sys
 import time
@@ -18,6 +19,7 @@ import pytest
 
 from conclave.config import ArgMode
 from conclave.engine.verdict import parse_verdict
+from conclave.procs import RUN_TOKEN_ENV
 from conclave.providers import (
     AgentResult,
     ClaudeCliProvider,
@@ -508,6 +510,29 @@ async def test_cancelled_run_is_not_retried_even_if_output_looks_transient(
     assert len(spawns) == 1
     assert result.cancelled is True
     assert result.ok is False
+
+
+async def test_each_run_starts_with_a_run_token_of_its_own_set_last(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A stop finds every process of a run by its token: a fresh one per run, retries included,
+    # which a profile's extra_env cannot replace.
+    cli = _make_cli(tmp_path, _TRANSIENT_CLI, name="transient.py")
+    spawns = _capture_spawns(monkeypatch, cli)
+    monkeypatch.setattr(claude_cli, "_CLAUDE_TRANSIENT_RETRY_DELAY_S", 0.0)
+    profile = ResolvedProfile(
+        name="sys",
+        arg_mode=ArgMode.inherit,
+        cli=cli,
+        cli_flags=(),
+        extra_env={RUN_TOKEN_ENV: "set-by-a-profile"},
+    )
+
+    await ClaudeCliProvider().run_agent(profile=profile, prompt="hi", timeout_seconds=30)
+
+    tokens = [env[RUN_TOKEN_ENV] for _args, env in spawns]
+    assert len(tokens) == 3  # the run and its two retries
+    assert len(set(tokens)) == 3 and all(re.fullmatch("[0-9a-f]{32}", t) for t in tokens)
 
 
 async def test_cli_not_found() -> None:

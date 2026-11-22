@@ -60,6 +60,8 @@ def test_discover_conclave_modules_covers_100_percent_in_topological_order() -> 
     # Verify strict bottom-up dependency ordering
     idx = {name: i for i, name in enumerate(discovered)}
     assert idx["conclave.util"] < idx["conclave.events.types"]
+    assert idx["conclave.procs"] < idx["conclave.providers.claude_cli"]
+    assert idx["conclave.procs"] < idx["conclave.engine.gitio"]
     assert idx["conclave.events.types"] < idx["conclave.events.bus"]
     assert idx["conclave.events"] < idx["conclave.config.graph"]
     assert idx["conclave.config.graph"] < idx["conclave.config.models"]

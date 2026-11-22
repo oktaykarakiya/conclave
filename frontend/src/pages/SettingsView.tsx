@@ -498,9 +498,11 @@ export function SettingsView({
               <option value="off">Off</option>
             </select>
             <span className="block text-[11px] text-zinc-500">
-              Isolated opencode workers run under bubblewrap with their own opencode folders,
-              none of your sessions, config or other credentials; Auto runs without it (warning)
-              where bubblewrap does not work, Required fails instead.
+              Isolated opencode workers run under bubblewrap with their own opencode folders and
+              processes: opencode gets none of your sessions or config and only its provider's
+              credential, and every process ends with a stopped task. Their commands still run as
+              you and can read your other files (SSH keys, other repositories). Auto runs without
+              it (warning) where bubblewrap does not work, Required fails instead.
             </span>
           </label>
 

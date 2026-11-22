@@ -14,6 +14,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import sys
 import time
 from collections.abc import Sequence
@@ -23,6 +24,7 @@ from typing import Any
 import pytest
 
 from conclave.config import ArgMode, WorkerSandbox
+from conclave.procs import RUN_TOKEN_ENV
 from conclave.providers import AgentResult, opencode_cli
 from conclave.providers.opencode_cli import (
     OpenCodeCliProvider,
@@ -200,7 +202,11 @@ async def test_an_unisolated_dispatch_gets_the_daemon_environment_and_extra_env_
     assert result.ok
     [(args, env)] = spawns
     assert calls == []  # no discovery
-    assert env == {**os.environ, "CONCLAVE_TEST_X": "1"}
+    # Its own run token, set last, is all the dispatch adds.
+    token = env.pop(RUN_TOKEN_ENV)
+    assert re.fullmatch("[0-9a-f]{32}", token) and token != os.environ.get(RUN_TOKEN_ENV)
+    daemon_env = {key: value for key, value in os.environ.items() if key != RUN_TOKEN_ENV}
+    assert env == {**daemon_env, "CONCLAVE_TEST_X": "1"}
     assert not set(_ISOLATION_VARS) & set(env)
     assert args == ["run", "--format", "json", "--auto", "--title", "conclave", "--dir", str(cwd)]
 
@@ -222,6 +228,20 @@ async def test_extra_env_wins_over_the_isolation_variables(
     [(_cwd, discovery_env)] = calls
     assert discovery_env == {**os.environ, **extra_env}
     assert "OPENCODE_DISABLE_CLAUDE_CODE_SKILLS" not in discovery_env
+
+
+async def test_the_discovery_and_the_run_each_start_with_a_run_token_of_their_own(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spawns = _capture_spawns(monkeypatch, _fake_cli(tmp_path, monkeypatch))
+
+    result = await _dispatch(_worktree(tmp_path), extra_env={RUN_TOKEN_ENV: "set-by-a-profile"})
+
+    assert result.ok
+    assert [args[0] for args, _env in spawns] == ["debug", "run"]
+    tokens = [env[RUN_TOKEN_ENV] for _args, env in spawns]
+    # Set last, so the profile's extra_env cannot replace it.
+    assert len(set(tokens)) == 2 and all(re.fullmatch("[0-9a-f]{32}", t) for t in tokens)
 
 
 _PLAYWRIGHT = {"type": "local", "command": ["npx", "-y", "@playwright/mcp"], "enabled": True}
@@ -443,6 +463,8 @@ async def test_a_transient_retry_reuses_the_environment_without_rediscovering(
 
     assert result.ok and result.text == "done"
     [(_first_args, first_env), (_second_args, second_env)] = _runs(spawns)
+    # The same environment, but for each run's own token.
+    assert first_env.pop(RUN_TOKEN_ENV) != second_env.pop(RUN_TOKEN_ENV)
     assert first_env == second_env
     assert json.loads(first_env[_CONTENT]) == {"mcp": {"playwright": {"enabled": False}}}
     assert len(calls) == 1

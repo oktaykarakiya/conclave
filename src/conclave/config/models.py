@@ -188,21 +188,29 @@ class ExecutionSettings(BaseModel):
             "repository's own included, is disabled) and no skills from .claude or .agents "
             "folders; the rest of the opencode config, the repository's included, still applies. "
             "In the worker sandbox (worker_sandbox) an isolated opencode worker also gets its "
-            "own opencode folders: none of the operator's sessions, global config or "
-            "instructions, only its provider's config block and credential."
+            "own opencode folders and processes: none of the operator's sessions, global config "
+            "or instructions, only its provider's config block and credential; its commands "
+            "still run as the operator and can read the operator's other files."
         ),
     )
     worker_sandbox: WorkerSandbox = Field(
         default=WorkerSandbox.auto,
         description=(
             "Run each isolated opencode worker in a bubblewrap sandbox with its own opencode "
-            "folders per model provider (sessions, config, credentials): only that provider's "
-            "block of the operator's opencode config and its API-key credential, never the "
-            "operator's sessions, other config or global instructions. Every other path, and "
-            "what the worker's commands see, is unchanged. auto: when bubblewrap works on this "
-            "host, else without the sandbox (a warning per task); required: a dispatch fails "
-            "when bubblewrap does not work; off: never. A provider signed in with OAuth cannot "
-            "be sandboxed. Claude Code workers are not sandboxed yet."
+            "folders per model provider (sessions, config, credentials) and its own PID "
+            "namespace. Guaranteed: opencode loads only that provider's block of the operator's "
+            "opencode config and its API-key credential, never the operator's sessions, other "
+            "config or global instructions; the operator's opencode folders are never written; "
+            "Conclave's copies of other providers' credentials and the host's other processes "
+            "are hidden from the worker; every process of a stopped worker ends. Not covered: "
+            "the worker's commands run as the operator and can read any other file the operator "
+            "can (SSH keys, cloud logins, other repositories, Conclave's database), and keys in "
+            "the daemon's environment reach the worker; per-agent scoped access is planned. "
+            "Every other path, and the HOME and XDG values the worker's commands see, is "
+            "unchanged. auto: when bubblewrap works on this host, its own PID namespace and "
+            "/proc included, else without the sandbox (a warning per task); required: a "
+            "dispatch fails when bubblewrap does not work; off: never. A provider signed in with "
+            "OAuth cannot be sandboxed. Claude Code workers are not sandboxed yet."
         ),
     )
     setup_command: str | None = Field(

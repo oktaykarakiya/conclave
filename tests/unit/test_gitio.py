@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import signal
 from collections.abc import Callable
 from pathlib import Path
@@ -15,9 +16,9 @@ import pytest
 from conclave.engine.gitio import (
     CANCELLED_EXIT_CODE,
     _kill_process_group,
-    _signal_group,
     run_shell,
 )
+from conclave.procs import RUN_TOKEN_ENV, _signal_group
 from waits import wait_until
 
 # ---------------------------------------------------------------------------
@@ -88,6 +89,18 @@ async def test_run_shell_kills_process_group_on_cancel(
     assert exit_code == CANCELLED_EXIT_CODE
     assert output == "(command cancelled)"
     await _wait_for_process_gone(child_pid)
+
+
+async def test_each_command_runs_with_a_run_token_of_its_own(tmp_path: Path) -> None:
+    # A stop finds every process of the command by it, so the caller's env cannot replace it.
+    runs = [
+        await run_shell(tmp_path, f'echo "${RUN_TOKEN_ENV}"', env={RUN_TOKEN_ENV: "the-callers"})
+        for _ in range(2)
+    ]
+
+    tokens = [output.strip() for _code, output in runs]
+    assert all(re.fullmatch("[0-9a-f]{32}", token) for token in tokens)
+    assert tokens[0] != tokens[1]
 
 
 async def test_run_shell_starts_nothing_once_cancelled(tmp_path: Path) -> None:

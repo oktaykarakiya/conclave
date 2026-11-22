@@ -6,14 +6,25 @@ folders it resolves through xdg-basedir: ``$XDG_CONFIG_HOME``, ``$XDG_DATA_HOME`
 ``$XDG_STATE_HOME``, else ``~/.config``, ``~/.local/share`` and ``~/.local/state``, each followed
 by ``opencode``. Its bash tool runs every command with opencode's own environment, so moving
 those folders through ``XDG_*`` or ``HOME`` would move the paths of every tool the worker runs.
-The sandbox moves nothing: ``bwrap --dev-bind / / <mounts> --die-with-parent -- <command>``
-shows the whole host as it is, except for
+The sandbox moves nothing: ``bwrap --dev-bind / / --unshare-pid --proc /proc <mounts>
+--die-with-parent -- <command>`` shows the host's files as they are, except for
 
+- ``$CONCLAVE_HOME/opencode-homes``, Conclave's own opencode folders of every provider and of the
+  discovery, which hold copies of the operator's credentials: an empty tmpfs hides it;
 - ``~/.claude/CLAUDE.md``, which opencode would load as a global instruction: it does not exist
   in the sandbox (:func:`hidden_file_mounts`);
 - the operator's opencode config, data and state folders, over which Conclave's own folders for
-  the dispatch's model provider are mounted (:func:`provider_folders`), so a worker never sees
-  the operator's sessions, global config or credentials and the operator's folders never change.
+  the dispatch's model provider are mounted (:func:`provider_folders`; bubblewrap finds a bind's
+  source on the host, under the tmpfs), so a worker never sees the operator's sessions, global
+  config or credentials and the operator's folders never change.
+
+The sandbox has its own PID namespace and ``/proc``, so its processes see only each other: no
+command line, environment or root folder of a host process. When its first process ends, the
+kernel ends every process in it, a detached one included.
+
+The sandbox does not cover the rest: its processes run as the operator and can read any other
+file the operator can (SSH keys, cloud logins, other repositories, Conclave's own database), and
+the keys in the daemon's environment reach them.
 
 bubblewrap refuses to mount onto a symlink, and a dotfiles setup often makes these folders
 symlinks (``~/.config/opencode`` linking into a dotfiles checkout, say). So every path a mount
@@ -45,6 +56,9 @@ from urllib.parse import quote
 BWRAP_BIN_ENV = "CONCLAVE_BWRAP_BIN"
 # The probe runs `true`: anything slower than this is a sandbox that does not work.
 _PROBE_TIMEOUT_S = 10.0
+# The sandbox's own PID namespace and /proc: its processes see only each other, and they all end
+# with its first process. The probe uses them too, so a host where they fail has no sandbox.
+_NAMESPACE_OPTIONS = ("--unshare-pid", "--proc", "/proc")
 _STDERR_TAIL_CHARS = 300
 # The fixes every report of an unavailable sandbox names.
 _INSTALL_FIX = "install bubblewrap (bwrap) and allow unprivileged user namespaces"
@@ -77,7 +91,8 @@ class SandboxStatus:
 def sandbox_status() -> SandboxStatus:
     """Whether the worker sandbox is available: the bubblewrap binary (``$CONCLAVE_BWRAP_BIN``
     when set, read at each call, else ``bwrap`` on ``PATH``) exists and its probe ``<bwrap>
-    --dev-bind / / -- true`` exits 0 within 10 s.
+    --dev-bind / / --unshare-pid --proc /proc -- true``, with the namespace options a dispatch
+    uses, exits 0 within 10 s.
 
     The probe runs once per binary path and its result is kept for the process's lifetime; a
     binary that is not found is looked for again at the next call. Blocking: run it in a thread
@@ -99,7 +114,7 @@ def sandbox_status() -> SandboxStatus:
 @functools.cache
 def _probe(binary: str) -> SandboxStatus:
     """Run the probe of *binary*, once per path (:func:`sandbox_status`)."""
-    command = [binary, "--dev-bind", "/", "/", "--", "true"]
+    command = [binary, "--dev-bind", "/", "/", *_NAMESPACE_OPTIONS, "--", "true"]
     shown = " ".join(command)
     try:
         done = subprocess.run(
@@ -153,7 +168,8 @@ def setup_failure(output: str) -> str | None:
     return (
         f"bubblewrap could not set up the worker sandbox ({first[-_STDERR_TAIL_CHARS:]}), so "
         "opencode did not start. The sandbox mounts Conclave's own opencode folders over this "
-        "host's opencode config, data and state folders and hides ~/.claude/CLAUDE.md. To fix, "
+        "host's opencode config, data and state folders, hides Conclave's other opencode folders "
+        "and ~/.claude/CLAUDE.md, and has its own PID namespace and /proc. To fix, "
         "make the path bubblewrap names mountable, or set execution.worker_sandbox to off for "
         "this project."
     )
@@ -161,9 +177,12 @@ def setup_failure(output: str) -> str | None:
 
 def bwrap_command(binary: str, mounts: Sequence[str]) -> tuple[str, ...]:
     """The argv that runs a command in the sandbox, the command's own argv following it: the
-    whole host bound at ``/`` (devices included), then *mounts* (bubblewrap options, applied in
-    order). The sandbox ends with its parent."""
-    return (binary, "--dev-bind", "/", "/", *mounts, "--die-with-parent", "--")
+    whole host bound at ``/`` (devices included), a PID namespace of its own with a fresh
+    ``/proc``, then *mounts* (bubblewrap options, applied in order). The sandbox ends with its
+    parent, and every process in it with its first one."""
+    return (
+        binary, "--dev-bind", "/", "/", *_NAMESPACE_OPTIONS, *mounts, "--die-with-parent", "--"
+    )
 
 
 @dataclass(frozen=True)
@@ -326,12 +345,18 @@ def _write_private_json(path: Path, value: object | None) -> None:
 
 
 def dispatch_mounts(operator: OpencodeFolders, own: OpencodeFolders, home: Path) -> list[str]:
-    """The mounts of a sandboxed dispatch: ``CLAUDE.md`` hidden from the home folder *home*'s
-    ``.claude`` (:func:`hidden_file_mounts`), then the provider's own folders *own* over the
-    operator's opencode folders *operator*, each path resolved (:func:`_real`). The folders come
-    last, so that they are what the sandbox shows even where a symlink puts one inside
-    ``.claude``. Raises :class:`OSError` when ``.claude`` cannot be read."""
+    """The mounts of a sandboxed dispatch, each path resolved (:func:`_real`): an empty tmpfs
+    over Conclave's opencode homes (the folder of *own*'s provider folder, as
+    :func:`opencode_homes` names it), so neither another provider's folders nor the discovery's
+    are there; ``CLAUDE.md`` hidden from the home folder *home*'s ``.claude``
+    (:func:`hidden_file_mounts`); then the provider's own folders *own* over the operator's
+    opencode folders *operator*. bubblewrap finds a bind's source on the host, so *own* is bound
+    from under the tmpfs. The folders come last, so that they are what the sandbox shows even
+    where a symlink puts one inside ``.claude``. Raises :class:`OSError` when ``.claude`` cannot
+    be read."""
     return [
+        "--tmpfs",
+        _real(own.config.parent.parent),
         *hidden_file_mounts(home / ".claude" / "CLAUDE.md"),
         *_bind("--bind", own.config, operator.config),
         *_bind("--bind", own.data, operator.data),

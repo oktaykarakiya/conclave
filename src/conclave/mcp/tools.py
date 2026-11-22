@@ -406,10 +406,12 @@ MCP_TOOLS: list[dict[str, Any]] = [
             ),
             "worker_sandbox": _prop(
                 "string",
-                "Optional worker sandbox of isolated opencode workers (bubblewrap, their own "
-                "opencode folders per model provider): auto (default; without it, with a "
-                "warning, where bubblewrap does not work), required (a dispatch fails there "
-                "instead) or off.",
+                "Optional worker sandbox of isolated opencode workers (bubblewrap: their own "
+                "opencode folders per model provider and their own processes; no other "
+                "provider's credentials or host processes, though their commands still run as "
+                "the operator and read the operator's other files): auto (default; without it, "
+                "with a warning, where bubblewrap does not work), required (a dispatch fails "
+                "there instead) or off.",
                 enum=["auto", "required", "off"],
             ),
             "wall_clock_budget_minutes": _prop(
