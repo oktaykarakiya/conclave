@@ -243,13 +243,29 @@ class QuotaEvents:
         )
 
 
+class EngineStartError(RuntimeError):
+    """A dispatch whose engine exited before it read the task (``AgentResult.not_started``).
+
+    Raised by :meth:`AgentRunner.run` for a runner made with ``raise_not_started``: retrying
+    cannot help, so the task ends at once, *node_id* (the dispatch's stage) marked failed.
+    """
+
+    def __init__(self, message: str, *, agent: str, node_id: str) -> None:
+        super().__init__(message)
+        self.message = message
+        self.agent = agent
+        self.node_id = node_id
+
+
 class AgentRunner:
     """Dispatches the agents of one task (or one project-level job).
 
     Dispatches wait out usage limits on *quota_gate*, the daemon's shared gate (a private one
     when none is given), and the runner adds up the time they waited (:meth:`quota_waited_seconds`)
     so the task's wall-clock budget can leave it out. Those waits also count in *waits* when given
-    (the bug-fixer session's tracker, so the session's budget leaves them out too).
+    (the bug-fixer session's tracker, so the session's budget leaves them out too). With
+    *raise_not_started*, a dispatch whose engine never started raises :class:`EngineStartError`
+    (after its usage and ``agent.result`` are recorded) instead of returning its result.
     """
 
     def __init__(
@@ -262,6 +278,7 @@ class AgentRunner:
         *,
         quota_gate: QuotaGate | None = None,
         waits: WaitTracker | None = None,
+        raise_not_started: bool = False,
     ) -> None:
         self._db = db
         self._bus = bus
@@ -270,6 +287,7 @@ class AgentRunner:
         self._config = config
         self._quota_gate = quota_gate if quota_gate is not None else QuotaGate()
         self._quota_waits = WaitTracker(self._quota_gate.now, parent=waits)
+        self._raise_not_started = raise_not_started
 
     def quota_waited_seconds(self) -> float:
         """Seconds this runner's dispatches spent waiting for a usage limit (overlaps once)."""
@@ -422,6 +440,12 @@ class AgentRunner:
                 "node_id": node_id or agent,
             },
         )
+        if result.not_started and self._raise_not_started:
+            raise EngineStartError(
+                result.error or "the engine exited before reading the task",
+                agent=agent,
+                node_id=node_id or agent,
+            )
         return result
 
     def _resolve_profile(self, model: str | None, effort: Effort | str | None) -> ResolvedProfile:

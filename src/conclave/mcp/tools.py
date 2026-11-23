@@ -19,6 +19,7 @@ from ..config import (
     WorkflowGraph,
     WorkflowNode,
     already_attached_message,
+    attach_gate_settings,
     build_default_workflow,
     config_schema,
     create_project_with_config,
@@ -246,9 +247,10 @@ MCP_TOOLS: list[dict[str, Any]] = [
     _tool(
         "conclave_attach_project",
         "Attach a local git repository to Conclave and start its background worker. The "
-        "project stores only the branch, preset, template and parallelism chosen here and "
-        "inherits everything else from the global settings. A path that is already attached "
-        "is refused with an error naming that project, and nothing changes: change it with "
+        "project stores only the branch, preset, template, parallelism and gate commands "
+        "chosen here and inherits everything else from the global settings. A path that is "
+        "already attached is refused with an error naming that project, and nothing changes: "
+        "change it with "
         "conclave_patch_config (config, name), or attach a separate clone of the repository "
         "to run another configuration. A config_preset or workflow_template that does not "
         "exist is refused the same way, naming it.",
@@ -267,6 +269,22 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "max_parallel_tasks": _prop(
                 "integer",
                 "Optional max parallel tasks (1-16) for Swarm execution.",
+            ),
+            "baseline_test_command": _prop(
+                "string",
+                "Optional test command of the green gate (execution.baseline_test_command), "
+                "e.g. 'pytest -q'. Without one (here, in the preset or the global settings) "
+                "every task fails at once with reason no_test_command.",
+            ),
+            "setup_command": _prop(
+                "string",
+                "Optional command run once per worktree before any agent "
+                "(execution.setup_command), e.g. 'uv sync' or 'npm ci'.",
+            ),
+            "allow_no_test_command": _prop(
+                "boolean",
+                "Optional: true runs tasks deliberately without a test gate "
+                "(execution.allow_no_test_command).",
             ),
         },
         required=["name", "path"],
@@ -538,7 +556,9 @@ MCP_TOOLS: list[dict[str, Any]] = [
     # --- Tasks & Live Execution ---
     _tool(
         "conclave_list_tasks",
-        "List tasks for a project, newest first, optionally filtered by state.",
+        "List tasks for a project, newest first, optionally filtered by state. Each task's "
+        "merged is true once its change was merged into the target branch (a done task with "
+        "merged false waits on its branch for conclave_merge_task).",
         {
             "project_id": _prop("string", "Project ID."),
             "state": _prop(
@@ -584,8 +604,9 @@ MCP_TOOLS: list[dict[str, Any]] = [
     _tool(
         "conclave_get_task",
         'Get a task and its review state. Returns {"task": {...}, "checkpoints": [...], '
-        '"verdicts": [...], "usage": {...}, "hitl": {...}}: the task itself (state, branch, '
-        "request, plan, result_summary, ...); its step checkpoints, each with only node_id, "
+        '"verdicts": [...], "usage": {...}, "hitl": {...}}: the task itself (state, merged, '
+        "branch, request, plan, result_summary, ...; merged is true once its change was merged "
+        "into the target branch); its step checkpoints, each with only node_id, "
         "attempt, status and git_tree_sha (include_checkpoints=true returns the full rows, "
         "artifacts included); its reviewer verdicts without their evidence (at most 100, oldest "
         "first; include_evidence=true adds each one's evidence, and conclave_get_task_verdicts "
@@ -1891,8 +1912,16 @@ async def call_mcp_tool(daemon: Daemon, name: str, args: dict[str, Any]) -> Any:
                 1, min(_opt_int(args, "max_parallel_tasks", 1), 16)
             )
             initial_cfg["execution"] = exec_sec
+        try:
+            gate = attach_gate_settings(
+                baseline_test_command=args.get("baseline_test_command"),
+                setup_command=args.get("setup_command"),
+                allow_no_test_command=args.get("allow_no_test_command"),
+            )
+        except ValueError as exc:
+            raise McpToolError(str(exc)) from exc
 
-        exec_cfg = dict(initial_cfg.get("execution") or {})
+        exec_cfg = {**(initial_cfg.get("execution") or {}), **gate}
         if "target_branch" not in exec_cfg or default_branch != "main":
             exec_cfg["target_branch"] = default_branch
         initial_cfg["execution"] = exec_cfg
@@ -2125,7 +2154,7 @@ async def call_mcp_tool(daemon: Daemon, name: str, args: dict[str, Any]) -> Any:
         state = TaskState(raw_state) if raw_state else None
         limit = max(1, min(_opt_int(args, "limit", 50), 500))
         tasks = await repo.list_tasks(daemon.db, project.id, state, limit=limit)
-        return [t.model_dump(mode="json") for t in tasks]
+        return [t.model_dump(mode="json") for t in await repo.with_merged(daemon.db, tasks)]
 
     if name == "conclave_create_task":
         project = await _require_project(daemon, _opt_str(args, "project_id"))
@@ -2167,6 +2196,7 @@ async def call_mcp_tool(daemon: Daemon, name: str, args: dict[str, Any]) -> Any:
 
     if name == "conclave_get_task":
         task = await _require_task(daemon, _opt_str(args, "task_id"))
+        task = (await repo.with_merged(daemon.db, [task]))[0]
         checkpoints = await repo.list_task_checkpoints(daemon.db, task.id)
         verdicts = await repo.list_verdicts(daemon.db, task.id, limit=100)
         usage = await repo.get_task_usage(daemon.db, task.id)
@@ -2967,7 +2997,9 @@ async def call_mcp_tool(daemon: Daemon, name: str, args: dict[str, Any]) -> Any:
         swarm_id = _opt_str(args, "swarm_id")
         if not swarm_id:
             raise McpToolError("swarm_id is required")
-        tasks = await repo.list_swarm_tasks(daemon.db, project.id, swarm_id)
+        tasks = await repo.with_merged(
+            daemon.db, await repo.list_swarm_tasks(daemon.db, project.id, swarm_id)
+        )
         counts: dict[str, int] = {}
         for t in tasks:
             counts[t.state.value] = counts.get(t.state.value, 0) + 1

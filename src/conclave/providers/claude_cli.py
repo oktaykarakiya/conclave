@@ -184,15 +184,6 @@ class ClaudeCliProvider:
                 stdin = p.stdin
                 stdout = p.stdout
 
-                async def _write_stdin() -> None:
-                    """Drain the prompt into stdin and close it to signal EOF. A CLI that exits
-                    without reading it all (one rejecting its arguments) closes the pipe: ignored,
-                    as asyncio's communicate() does, so its own output and exit code tell why."""
-                    with contextlib.suppress(BrokenPipeError, ConnectionResetError):
-                        stdin.write(prompt.encode("utf-8"))
-                        await stdin.drain()
-                    stdin.close()
-
                 async def _read_stdout() -> None:
                     """Consume all stdout chunks, appending to parts and streaming on_chunk. One
                     decoder reads every chunk, so a character split across two reads stays whole;
@@ -212,7 +203,7 @@ class ClaudeCliProvider:
                 # Run stdin-writing and stdout-reading concurrently so a chatty child
                 # that emits a large volume of stdout while stdin is still being
                 # written cannot fill the OS pipe buffer and deadlock.
-                await asyncio.gather(_write_stdin(), _read_stdout())
+                await asyncio.gather(_send_prompt(stdin, prompt.encode("utf-8")), _read_stdout())
                 await p.wait()
                 return "".join(parts)
 
@@ -261,6 +252,11 @@ class ClaudeCliProvider:
                 if not last_result.ok and _TRANSIENT_CONN_ERROR.search(outcome):
                     last_result.error = "Cannot connect to API: transient connection error"
                     continue
+                not_started = _not_started_error(raw, proc.returncode, exec_bin)
+                if not_started is not None:
+                    return last_result.model_copy(
+                        update={"ok": False, "error": not_started, "not_started": True}
+                    )
                 return last_result
 
             # --- timeout, or a refusal that outlasted the grace period ---
@@ -277,6 +273,59 @@ class ClaudeCliProvider:
 
         assert last_result is not None
         return last_result
+
+
+async def _send_prompt(stdin: asyncio.StreamWriter, data: bytes) -> None:
+    """Write the prompt to the CLI's stdin and close it to signal EOF.
+
+    A CLI that exits without reading it all (a binary that fails at once, one rejecting its
+    arguments) closes its end of the pipe. That is not an error here, as asyncio's communicate()
+    treats it: the CLI's own output and exit code tell why (:func:`_not_started_error`). The
+    write then raises ``BrokenPipeError`` or ``ConnectionResetError``, or, under uvloop, a
+    ``RuntimeError`` for a pipe transport that is already closed.
+    """
+    try:
+        if not stdin.is_closing():
+            stdin.write(data)
+            await stdin.drain()
+    except (BrokenPipeError, ConnectionResetError):
+        pass
+    except RuntimeError:
+        if not stdin.is_closing():
+            raise
+    with contextlib.suppress(BrokenPipeError, ConnectionResetError, RuntimeError):
+        stdin.close()
+
+
+# The longest first line of a CLI's own output that :func:`_not_started_error` quotes.
+_NOT_STARTED_LINE_CHARS = 300
+
+
+def _not_started_error(raw: str, exit_code: int | None, binary: str) -> str | None:
+    """Why a run failed when its CLI exited before it read the task, else ``None``.
+
+    That is a non-zero exit with no JSON in the output: once the CLI runs a task it streams its
+    ``init`` event first, so a CLI that never did was a wrong or broken binary, refused an
+    argument or could not start. The reason quotes the CLI's first line of output and says what
+    to check.
+    """
+    if exit_code is None or exit_code == 0:
+        return None
+    try:
+        whole = json.loads(raw)
+    except (json.JSONDecodeError, ValueError):
+        whole = None
+    if isinstance(whole, dict) or _scan_stream(raw, {}).events > 0:
+        return None
+    first = next((line.strip() for line in raw.splitlines() if line.strip()), "")
+    if len(first) > _NOT_STARTED_LINE_CHARS:
+        first = first[: _NOT_STARTED_LINE_CHARS - 1] + "…"
+    said = f": {first}" if first else ", printing nothing"
+    return (
+        f"Claude Code exited with code {exit_code} before reading the task{said}. Check that "
+        "`claude --version` works and that Claude Code is logged in; CONCLAVE_CLAUDE_BIN "
+        f"chooses the binary (this run used {binary})."
+    )
 
 
 def _parse_envelope(raw: str, exit_code: int | None) -> AgentResult:

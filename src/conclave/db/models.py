@@ -221,6 +221,10 @@ class Task(BaseModel):
     swarm_id: str | None = None
     created_at: str
     updated_at: str
+    # Whether the task's change was merged into its target branch. No column holds it: the
+    # task API sets it from the task's events (repositories.with_merged); a row alone reads
+    # False.
+    merged: bool = False
 
     @classmethod
     def from_row(cls, row: Any) -> Task:

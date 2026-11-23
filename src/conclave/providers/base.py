@@ -78,6 +78,10 @@ class AgentResult(BaseModel):
     quota: QuotaExhausted | None = None
     # The latest rate_limit_info a Claude Code run reported (status, windows, reset times).
     rate_limit_info: dict[str, Any] | None = None
+    # The engine exited before it read the task (a broken or wrong binary, a flag it refused, a
+    # login it lacks): never ok, ``error`` says so with the engine's own first line and what to
+    # check. Running it again cannot help.
+    not_started: bool = False
 
 
 class Provider(Protocol):

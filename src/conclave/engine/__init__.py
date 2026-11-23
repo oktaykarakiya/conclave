@@ -27,7 +27,7 @@ from .pipeline import get_agent_pipeline
 from .region_scheduler import select_hunt_region
 from .repro import ReproTest, parse_repro_test, repro_pathguard
 from .repro_gate import ReproOutcome, ReproResult, reproduce_bug, resolve_repro_test_path
-from .runner import AgentRunner, assemble_prompt
+from .runner import AgentRunner, EngineStartError, assemble_prompt
 from .test_integrity import (
     FileChange,
     IntegrityFinding,
@@ -46,6 +46,7 @@ __all__ = [
     "BugFixerController",
     "CycleOutcome",
     "CycleResult",
+    "EngineStartError",
     "FileChange",
     "GateResult",
     "HunterCandidate",

@@ -37,11 +37,13 @@ from .models import (
     Verdict,
 )
 from .resolver import (
+    ATTACH_COMMAND_MAX_CHARS,
     GLOBAL_DEFAULTS_PRESET,
     ProjectAlreadyAttachedError,
     already_attached_message,
     apply_global_overrides,
     apply_project_overrides,
+    attach_gate_settings,
     config_delta,
     create_project_with_config,
     deep_merge,
@@ -66,6 +68,7 @@ from .resolver import (
 from .schema import agent_schema, config_schema, default_config_dict
 
 __all__ = [
+    "ATTACH_COMMAND_MAX_CHARS",
     "CLAUDE_CODE_PREFIX",
     "GLOBAL_DEFAULTS_PRESET",
     "AgentRole",
@@ -99,6 +102,7 @@ __all__ = [
     "already_attached_message",
     "apply_global_overrides",
     "apply_project_overrides",
+    "attach_gate_settings",
     "build_default_workflow",
     "check_model",
     "config_delta",

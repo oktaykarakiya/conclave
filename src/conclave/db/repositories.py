@@ -401,6 +401,53 @@ async def get_task(db: Database, task_id: str) -> Task | None:
     return Task.from_row(row) if row else None
 
 
+# The SQLite host parameters one merged-state query binds at most (the default limit is 32766).
+_MERGED_QUERY_CHUNK = 500
+# The result summaries a merge writes (orchestrator._finish_success, task_merge.merge_task): the
+# durable trace of a merge once event retention (gc_events) has pruned its events.
+_MERGED_SUMMARY = re.compile(
+    r"^(?:completed in \d+ attempt\(s\); merged=True\b|merged into \S.* by operator$)"
+)
+
+
+async def merged_task_ids(db: Database, task_ids: list[str]) -> set[str]:
+    """The ids among *task_ids* with a merge event: ``task.merged``, or a ``task.done`` whose
+    payload says ``"merged": true``. One query (per 500 ids)."""
+    ids = list(dict.fromkeys(task_ids))
+    found: set[str] = set()
+    for start in range(0, len(ids), _MERGED_QUERY_CHUNK):
+        chunk = ids[start : start + _MERGED_QUERY_CHUNK]
+        marks = ", ".join("?" * len(chunk))
+        rows = await db.fetchall(
+            f"SELECT DISTINCT task_id FROM events WHERE task_id IN ({marks}) AND (type = ? "
+            "OR (type = ? AND json_extract(payload_json, '$.merged') = 1))",
+            (*chunk, "task.merged", "task.done"),
+        )
+        found.update(str(r["task_id"]) for r in rows)
+    return found
+
+
+async def with_merged(db: Database, tasks: list[Task]) -> list[Task]:
+    """*tasks* with ``merged`` set: a merge event (:func:`merged_task_ids`, one query for the
+    whole list), else a done task's result summary as a merge writes it, which outlives events
+    that retention pruned."""
+    if not tasks:
+        return tasks
+    by_event = await merged_task_ids(db, [t.id for t in tasks])
+    return [
+        t.model_copy(
+            update={
+                "merged": t.id in by_event
+                or (
+                    t.state == TaskState.done
+                    and bool(_MERGED_SUMMARY.match(t.result_summary or ""))
+                )
+            }
+        )
+        for t in tasks
+    ]
+
+
 async def list_tasks(
     db: Database,
     project_id: str,
@@ -1762,6 +1809,36 @@ _UNFINISHED_CHECKPOINTS = (
     CheckpointStatus.running.value,
     CheckpointStatus.waiting_for_approval.value,
 )
+
+
+async def fail_unfinished_checkpoints(
+    db: Database, task_id: str, *, error: str
+) -> list[TaskCheckpoint]:
+    """Mark *task_id*'s checkpoints still ``running`` or ``waiting_for_approval`` ``failed``, with
+    *error* added to their artifact: the stage they are stopped at failed (an engine that never
+    started), unlike :func:`skip_interrupted_checkpoints`'s stop. One transaction. Returns the
+    checkpoints marked, as they were."""
+    async with db.transaction() as conn:
+        cur = await conn.execute(
+            "SELECT * FROM task_checkpoints WHERE task_id = ? AND status IN (?, ?)",
+            (task_id, *_UNFINISHED_CHECKPOINTS),
+        )
+        unfinished = [TaskCheckpoint.from_row(r) for r in await cur.fetchall()]
+        ts = now_iso()
+        for cp in unfinished:
+            await conn.execute(
+                "UPDATE task_checkpoints SET status = ?, artifact_json = ?, updated_at = ? "
+                "WHERE task_id = ? AND node_id = ? AND attempt = ?",
+                (
+                    CheckpointStatus.failed.value,
+                    json.dumps({**cp.artifact, "error": error}),
+                    ts,
+                    task_id,
+                    cp.node_id,
+                    cp.attempt,
+                ),
+            )
+    return unfinished
 
 
 async def skip_interrupted_checkpoints(db: Database, task_id: str) -> int:

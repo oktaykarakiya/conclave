@@ -26,6 +26,7 @@ from ..config import (
     ProjectAlreadyAttachedError,
     WorkflowGraph,
     already_attached_message,
+    attach_gate_settings,
     build_default_workflow,
     config_schema,
     create_project_with_config,
@@ -364,9 +365,17 @@ async def create_project(
         exec_sec = dict(initial_cfg.get("execution") or {})
         exec_sec["max_parallel_tasks"] = body.max_parallel_tasks
         initial_cfg["execution"] = exec_sec
+    try:
+        gate = attach_gate_settings(
+            baseline_test_command=body.baseline_test_command,
+            setup_command=body.setup_command,
+            allow_no_test_command=body.allow_no_test_command,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     default_branch = body.default_branch.strip() or "main"
-    exec_cfg = dict(initial_cfg.get("execution") or {})
+    exec_cfg = {**(initial_cfg.get("execution") or {}), **gate}
     if "target_branch" not in exec_cfg or default_branch != "main":
         exec_cfg["target_branch"] = default_branch
     initial_cfg["execution"] = exec_cfg
@@ -842,9 +851,10 @@ async def list_tasks(
     daemon: Daemon = Depends(get_daemon),
 ) -> list[Task]:
     await _require_project(daemon, project_id)
-    return await repo.list_tasks(
+    tasks = await repo.list_tasks(
         daemon.db, project_id, state, limit=pagination.limit, offset=pagination.offset
     )
+    return await repo.with_merged(daemon.db, tasks)
 
 
 @router.post("/projects/{project_id}/tasks")
@@ -877,7 +887,8 @@ async def create_task(
 
 @router.get("/tasks/{task_id}")
 async def get_task(task_id: str, daemon: Daemon = Depends(get_daemon)) -> Task:
-    return await _require_task(daemon, task_id)
+    task = await _require_task(daemon, task_id)
+    return (await repo.with_merged(daemon.db, [task]))[0]
 
 
 @router.post("/tasks/{task_id}/approve")
@@ -1687,7 +1698,9 @@ async def get_swarm_status(
     daemon: Daemon = Depends(get_daemon),
 ) -> dict[str, Any]:
     await _require_project(daemon, project_id)
-    tasks = await repo.list_swarm_tasks(daemon.db, project_id, swarm_id)
+    tasks = await repo.with_merged(
+        daemon.db, await repo.list_swarm_tasks(daemon.db, project_id, swarm_id)
+    )
     counts: dict[str, int] = {}
     for t in tasks:
         counts[t.state.value] = counts.get(t.state.value, 0) + 1

@@ -58,16 +58,23 @@ lands. This guide is model-agnostic usage knowledge; read it once per session be
 
 ## 3. Setting up a project
 
-1. `conclave_attach_project(name, path, default_branch)`. **Attaching a path that is already
-   attached is refused and changes nothing**: the `isError` names that project's id and name.
-   Change that project with `conclave_patch_config` (`config`, `name`); to run two
-   configurations against one repository, attach separate clones. The project stores only what
-   you choose here (its branch, `config_preset`, `workflow_template`, `max_parallel_tasks`);
-   everything else is inherited from the global settings (see "Settings layers" below). A
-   `config_preset` that is not a Store config preset, or a `workflow_template` that is neither a
-   Store workflow nor a built-in template (`standard`, `fast_track`, `tdd_loop`, `deep_audit`),
-   is refused the same way (`isError`, REST `422`) naming it, and nothing is attached:
-   `conclave_store_list` shows what exists.
+1. `conclave_attach_project(name, path, default_branch, baseline_test_command, setup_command?)`.
+   **Attaching a path that is already attached is refused and changes nothing**: the `isError`
+   names that project's id and name. Change that project with `conclave_patch_config`
+   (`config`, `name`); to run two configurations against one repository, attach separate clones.
+   The project stores only what you choose here (its branch, `config_preset`,
+   `workflow_template`, `max_parallel_tasks`, and the gate: `baseline_test_command`,
+   `setup_command`, `allow_no_test_command`, stored as those `execution.*` settings); everything
+   else is inherited from the global settings (see "Settings layers" below). Give the test
+   command here, or every task fails at once with `no_test_command` (golden rule 2). A command is
+   a string of at most 4000 characters (stored stripped; a blank one is not stored) and
+   `allow_no_test_command` a boolean; anything else is refused (`isError`, REST `422`) and
+   nothing is attached. The built-in config presets (`default-balanced`,
+   `high-throughput-swarm`, `strict-tdd-audit`) leave `auto_merge` off. A `config_preset` that
+   is not a Store config preset, or a `workflow_template` that is neither a Store workflow nor a
+   built-in template (`standard`, `fast_track`, `tdd_loop`, `deep_audit`), is refused the same
+   way (`isError`, REST `422`) naming it, and nothing is attached: `conclave_store_list` shows
+   what exists.
 2. `conclave_patch_config(project_id, config={...})` merges into the project's settings
    (`conclave_get_config` shows the effective result; `conclave_get_workflow` the graph;
    `conclave_get_config_schema` the JSON Schema of every valid key, with its type, default and
@@ -658,11 +665,18 @@ add guidance with `conclave_interject_planning_message`, then `conclave_approve_
   project's `target_branch`, or pass `apply_to_all_projects: true` (§3).
 - A task that fails at **baseline** usually means the test or setup command is wrong for the
   target branch — fix the config, not the code.
+- A task that fails with reason `engine_not_started` stopped because Claude Code exited before it
+  read the task (a wrong or broken binary, a flag it refused, no login). Its summary quotes the
+  CLI's first line of output; the stage it stopped at (the `task.failed` event's `stage`) is
+  marked `failed`. Fix the engine (`claude --version`, the login, `CONCLAVE_CLAUDE_BIN`), then
+  approve it again: retries without a fix would fail the same way, so none are made.
 - A task that fails with reason `no_test_command` had no test command: at once, before any agent
   ran, or at its gate when the command was removed while it ran (nothing was committed). Set
   `execution.baseline_test_command` (or `allow_no_test_command: true`) and approve it again
   (`conclave_approve_task`).
-- A `done` task whose summary says `merged=False` waits for you: `auto_merge` is off by default,
+- A `done` task with `merged: false` (in `conclave_get_task` and `conclave_list_tasks`; its
+  summary says `merged=False`) waits for you; `merged` turns true once a `task.merged` event (or a
+  `task.done` with `merged: true`) records the merge. `auto_merge` is off by default,
   so a green task stays on its branch until you read the diff and call `conclave_merge_task`. To
   merge automatically again, set `execution.auto_merge: true` in the global settings or per
   project. With `not auto-merged` in the summary, `test_integrity: block` held it even though
@@ -726,8 +740,8 @@ group for the first time.
 
 ### Projects & config
 - `conclave_list_projects` — see which repositories are attached before picking a `project_id`.
-- `conclave_attach_project` — attach a local git repo (an already-attached path is refused); it
-  stores only the settings chosen at attach.
+- `conclave_attach_project` — attach a local git repo with its gate's test (and setup)
+  command (an already-attached path is refused); it stores only the settings chosen at attach.
 - `conclave_detach_project` — remove a project, stop its worker, and clean in-progress worktrees.
 - `conclave_get_project_status` — check whether a project's worker is paused or running.
 - `conclave_pause_project` — stop the worker from starting new tasks.
@@ -744,7 +758,8 @@ group for the first time.
   engines this host has.
 
 ### Tasks
-- `conclave_list_tasks` — find tasks, optionally filtered by state.
+- `conclave_list_tasks` — find tasks, optionally filtered by state; `merged` tells a done task
+  that waits on its branch from one already merged.
 - `conclave_create_task` — queue a coding or PR-review task (auto_approve=true runs it now).
 - `conclave_get_task` — read state, branch, result summary, checkpoint summaries and verdicts
   for one task (`include_checkpoints`, `include_evidence` for the bulk).

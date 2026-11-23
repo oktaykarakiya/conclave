@@ -21,6 +21,23 @@ class ProjectCreate(BaseModel):
     workflow_template: str | None = None
     config_preset: str | None = None
     max_parallel_tasks: int | None = Field(default=None, ge=1, le=16)
+    # The green gate, stored as the project's execution settings (config.attach_gate_settings
+    # validates them, the same for conclave_attach_project); None inherits.
+    baseline_test_command: str | None = Field(
+        default=None,
+        strict=True,
+        description="The gate's test command (execution.baseline_test_command).",
+    )
+    setup_command: str | None = Field(
+        default=None,
+        strict=True,
+        description="Run once per worktree before any agent (execution.setup_command).",
+    )
+    allow_no_test_command: bool | None = Field(
+        default=None,
+        strict=True,
+        description="Run tasks without a test gate (execution.allow_no_test_command).",
+    )
 
 
 class ProjectModeUpdate(BaseModel):

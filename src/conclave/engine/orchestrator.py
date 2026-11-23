@@ -49,7 +49,7 @@ from .graph_executor import (
 )
 from .memory import AttemptMemory
 from .project_rules import ProjectRules, read_project_rules
-from .runner import AgentRunner
+from .runner import AgentRunner, EngineStartError
 from .test_integrity import (
     IntegrityFinding,
     collect_integrity_findings,
@@ -789,7 +789,7 @@ class Orchestrator:
         target_branch = _resolve_target_branch(project, config)
         runner = AgentRunner(
             self._db, self._bus, self._provider, project.id, config,
-            quota_gate=self._quota_gate, waits=quota_waits,
+            quota_gate=self._quota_gate, waits=quota_waits, raise_not_started=True,
         )
         wm = WorktreeManager(repo_path, self._home / "projects" / project.id / "worktrees")
         task_branch = f"{config.execution.branch_prefix}{task.id}"
@@ -1833,6 +1833,10 @@ class Orchestrator:
                 task, wm, task_branch, repo_path, target_branch, worktree, config, attempts,
                 integrity=integrity, integrity_mode=integrity_mode, planner_note=planner_note,
             )
+        except EngineStartError as exc:
+            # The engine exited before it read the task: running it again cannot help, so the
+            # task fails now with the engine's own reason, at the stage that dispatched it.
+            return await self._fail_not_started(task, wm, task_branch, exc)
         except Exception:
             logger.exception("Unhandled exception processing task %s", task.id)
             return await self._fail_early(
@@ -3361,8 +3365,10 @@ class Orchestrator:
         message: str,
         *,
         reason: str | None = None,
+        **details: object,
     ) -> bool:
-        """Fail *task* with *message* as its summary; the event's reason is *reason*, else it."""
+        """Fail *task* with *message* as its summary; the event's reason is *reason*, else it.
+        *details* (such as the ``stage`` it stopped at) go into the ``task.failed`` payload."""
         # One transaction: fail + record the reason + block descendants atomically, then
         # announce once it is durably committed.
         blocked = await repo.finalize_task(
@@ -3371,12 +3377,39 @@ class Orchestrator:
         )
         await self._bus.emit(
             type=EventType.task_failed, project_id=task.project_id, task_id=task.id,
-            payload={"reason": reason or message},
+            payload={**details, "reason": reason or message},
         )
         if blocked:
             logger.info("blocked %d descendant tasks after %s failed early", blocked, task.id)
         await wm.cleanup(task.id, task_branch)
         return False
+
+    async def _fail_not_started(
+        self, task: Task, wm: WorktreeManager, task_branch: str, exc: EngineStartError
+    ) -> bool:
+        """Fail *task* because its engine exited before reading the task (reason
+        ``engine_not_started``, the engine's message as the summary). The checkpoints still
+        running (the dispatching stage, and any dispatched beside it) are marked ``failed`` with
+        that message, never swept to ``skipped`` as a stop would be, and each gets its
+        ``node.completed``, so the task shows where it stopped."""
+        stopped = await repo.fail_unfinished_checkpoints(self._db, task.id, error=exc.message)
+        for cp in stopped:
+            await self._bus.emit(
+                type=EventType.node_completed,
+                project_id=task.project_id,
+                task_id=task.id,
+                agent=exc.agent,
+                payload={
+                    "node_id": cp.node_id,
+                    "workflow_node_id": cp.node_id,
+                    "attempt": cp.attempt,
+                    "status": CheckpointStatus.failed.value,
+                    "error": exc.message,
+                },
+            )
+        return await self._fail_early(
+            task, wm, task_branch, exc.message, reason="engine_not_started", stage=exc.node_id
+        )
 
     async def _finish_cancelled(
         self, task: Task, wm: WorktreeManager, task_branch: str

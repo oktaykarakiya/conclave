@@ -614,6 +614,44 @@ async def create_project_with_config(
         )
 
 
+# The longest test or setup command an attach accepts (a command line, not a script).
+ATTACH_COMMAND_MAX_CHARS = 4000
+
+
+def attach_gate_settings(
+    *,
+    baseline_test_command: object = None,
+    setup_command: object = None,
+    allow_no_test_command: object = None,
+) -> dict[str, Any]:
+    """The ``execution`` settings an attach chose for its green gate, for the config writers.
+
+    A command is a string, stored stripped (blank: not stored) and at most
+    :data:`ATTACH_COMMAND_MAX_CHARS` characters; ``allow_no_test_command`` is a boolean. ``None``
+    leaves a setting inherited. Raises :class:`ValueError` naming the bad argument, the same
+    for the REST attach and ``conclave_attach_project``.
+    """
+    chosen: dict[str, Any] = {}
+    for key, value in (
+        ("setup_command", setup_command),
+        ("baseline_test_command", baseline_test_command),
+    ):
+        if value is None:
+            continue
+        if not isinstance(value, str):
+            raise ValueError(f"{key} must be a string")
+        command = value.strip()
+        if len(command) > ATTACH_COMMAND_MAX_CHARS:
+            raise ValueError(f"{key} must be at most {ATTACH_COMMAND_MAX_CHARS} characters")
+        if command:
+            chosen[key] = command
+    if allow_no_test_command is not None:
+        if not isinstance(allow_no_test_command, bool):
+            raise ValueError("allow_no_test_command must be true or false")
+        chosen["allow_no_test_command"] = allow_no_test_command
+    return chosen
+
+
 def already_attached_message(project: Project) -> str:
     """Why an attach of *project*'s path was refused (it changes nothing), and what to do."""
     return (
