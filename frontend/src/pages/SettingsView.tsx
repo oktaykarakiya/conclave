@@ -26,12 +26,22 @@ function retentionDaysOf(cfg: Record<string, unknown> | null): number | null {
 
 type ReloadStatus = Awaited<ReturnType<typeof api.reloadStatus>>;
 
+/** The id of the input of a Settings field another view can open focused. */
+export function settingsFieldId(field: "baseline_test_command" | "setup_command"): string {
+  return `settings-${field.replace(/_/g, "-")}`;
+}
+
 export function SettingsView({
   projectId,
   onProjectDeleted,
+  focusField,
+  onFocusHandled,
 }: {
   projectId: string;
   onProjectDeleted?: () => void;
+  /** A field to focus once the settings load (from a failed task's "Set a test command"). */
+  focusField?: "baseline_test_command" | "setup_command" | null;
+  onFocusHandled?: () => void;
 }) {
   // `loaded` is the effective config as fetched; saves send only the diff against it.
   const [loaded, setLoaded] = useState<Record<string, unknown>>({});
@@ -106,6 +116,17 @@ export function SettingsView({
   useEffect(() => {
     loadAll();
   }, [loadAll]);
+
+  // Focus the field another view asked for, once the form is on the page.
+  useEffect(() => {
+    if (loading || !focusField) return;
+    const el = document.getElementById(settingsFieldId(focusField));
+    if (el instanceof HTMLInputElement) {
+      el.scrollIntoView({ block: "center" });
+      el.focus();
+    }
+    onFocusHandled?.();
+  }, [loading, focusField, onFocusHandled]);
 
   const execution = asRecord(config.execution);
   const experimental = asRecord(config.experimental);
@@ -369,6 +390,7 @@ export function SettingsView({
               Worktree Setup Command (runs once per worktree)
             </span>
             <input
+              id={settingsFieldId("setup_command")}
               className={input}
               value={String(execution.setup_command ?? "")}
               onChange={(e) =>
@@ -387,6 +409,7 @@ export function SettingsView({
               Authoritative Green-Gate Test Command
             </span>
             <input
+              id={settingsFieldId("baseline_test_command")}
               className={input}
               value={String(execution.baseline_test_command ?? "")}
               onChange={(e) =>
@@ -462,7 +485,9 @@ export function SettingsView({
             <span className="space-y-0.5">
               <span className="block text-xs text-zinc-300">Auto-merge on green</span>
               <span className="block text-[11px] text-zinc-500">
-                Off (default): a green task ends done on its branch; you read the diff and merge.
+                On: a task that passes its gate is merged into the target branch at once. Off: it
+                ends ready to merge on its branch, and you read the change and merge it. The
+                built-in default is Off.
               </span>
             </span>
           </label>

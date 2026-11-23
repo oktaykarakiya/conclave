@@ -13,7 +13,14 @@ export const STATE_COLORS: Record<string, string> = {
   failed: "bg-rose-950/70 text-rose-300 border border-rose-800/70",
   blocked: "bg-orange-950/70 text-orange-300 border border-orange-800/70",
   cancelled: "bg-zinc-900 text-zinc-500 border border-zinc-800",
+  // A done task by its merge (taskOutcome.taskStatus): waiting on its branch, or merged.
+  ready: "bg-teal-950/70 text-teal-200 border border-teal-600/70",
+  merged: "bg-emerald-950/70 text-emerald-300 border border-emerald-800/70",
 };
+
+/** The focus ring of the interactive primitives (Button), for custom clickable elements. */
+export const FOCUS_RING =
+  "focus-visible:ring-2 focus-visible:ring-indigo-400 focus-visible:outline-none";
 
 export const STATE_DOTS: Record<string, string> = {
   inbox: "bg-zinc-500",
@@ -24,6 +31,8 @@ export const STATE_DOTS: Record<string, string> = {
   failed: "bg-rose-400",
   blocked: "bg-orange-400",
   cancelled: "bg-zinc-600",
+  ready: "bg-teal-300",
+  merged: "bg-emerald-400",
 };
 
 export const VERDICT_COLORS: Record<string, string> = {
@@ -150,7 +159,7 @@ export function Button({
       onClick={onClick}
       disabled={disabled}
       title={title}
-      className={`inline-flex items-center justify-center gap-1.5 rounded-lg font-medium transition focus-visible:ring-2 focus-visible:ring-indigo-400 focus-visible:outline-none disabled:opacity-40 ${sizes[size]} ${styles[variant]} ${className}`}
+      className={`inline-flex items-center justify-center gap-1.5 rounded-lg font-medium transition ${FOCUS_RING} disabled:opacity-40 ${sizes[size]} ${styles[variant]} ${className}`}
     >
       {children}
     </button>

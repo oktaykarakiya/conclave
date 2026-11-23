@@ -28,6 +28,7 @@ import type {
   WorkflowProposalState,
   WorkflowVersion,
 } from "./types";
+import type { TaskDiff } from "./taskDiff";
 
 /** A non-2xx answer: the server's `detail` as the message (shown as before), and the status. */
 export class ApiError extends Error {
@@ -80,6 +81,21 @@ export interface NewProject {
   workflow_template?: string | null;
   config_preset?: string | null;
   max_parallel_tasks?: number | null;
+  /** The green gate's test command (`execution.baseline_test_command`). */
+  baseline_test_command?: string;
+  /** Runs once in each new worktree before the tests (`execution.setup_command`). */
+  setup_command?: string;
+  /** Run tasks without a test command on purpose (`execution.allow_no_test_command`). */
+  allow_no_test_command?: boolean;
+}
+
+/** POST /api/tasks/{id}/merge: the task's branch merged into its target. */
+export interface MergeResult {
+  task_id: string;
+  merged: boolean;
+  target: string;
+  branch: string;
+  target_sha: string | null;
 }
 
 export interface NewTask {
@@ -281,6 +297,15 @@ export const api = {
       `/api/tasks/${tid}/cascade-approve`,
     ),
   taskEvents: (tid: string) => req<EventRow[]>("GET", `/api/tasks/${tid}/events`),
+  /** The task's change against its target (live worktree, else its branch); 404 when gone. */
+  taskDiff: (tid: string, opts: { statOnly?: boolean } = {}) =>
+    req<TaskDiff>(
+      "GET",
+      `/api/tasks/${encodeURIComponent(tid)}/diff${opts.statOnly ? "?stat_only=true" : ""}`,
+    ),
+  /** Merge a done task's branch into the project's target branch. */
+  mergeTask: (tid: string) =>
+    req<MergeResult>("POST", `/api/tasks/${encodeURIComponent(tid)}/merge`),
   taskVerdicts: (tid: string) => req<Verdict[]>("GET", `/api/tasks/${tid}/verdicts`),
   taskCheckpoints: (tid: string) =>
     req<TaskCheckpoint[]>("GET", `/api/tasks/${tid}/checkpoints`),

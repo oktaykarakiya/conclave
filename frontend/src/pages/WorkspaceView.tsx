@@ -1,8 +1,22 @@
 import type React from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { api } from "../api";
+import type { MergeResult } from "../api";
+import { ApiError, api } from "../api";
+import { MergeDialog } from "../components/MergeDialog";
+import type { DiffState } from "../components/TaskChanges";
+import { TaskChanges, nothingToMerge } from "../components/TaskChanges";
+import { TaskOutcome } from "../components/TaskOutcome";
 import { WorkflowCanvas } from "../components/WorkflowCanvas";
+import type { SettingsField } from "../taskOutcome";
+import {
+  developerModel,
+  failureOutcome,
+  isTerminal,
+  mayHaveChange,
+  mergeTarget,
+  taskStatus,
+} from "../taskOutcome";
 import type {
   BugCandidate,
   BugStatus,
@@ -22,6 +36,7 @@ import type {
 import {
   Badge,
   Button,
+  FOCUS_RING,
   NODE_KIND_COLORS,
   Spinner,
   StatusDot,
@@ -42,7 +57,7 @@ import { useCoalesced, useStream, useStreamListener } from "../useStream";
 type ComposerMode = "task" | "swarm" | "plan" | "bug_sweep";
 type FeedTab = "tasks" | "plans" | "bugs";
 type TaskSubFilter = "all" | "active" | "failed" | "done";
-type TaskInspectorTab = "workflow" | "trace" | "verdicts" | "details";
+type TaskInspectorTab = "workflow" | "changes" | "trace" | "verdicts" | "details";
 
 type SelectedItem =
   | { kind: "task"; id: string }
@@ -152,6 +167,8 @@ const TASK_LIFECYCLE_EVENTS = new Set([
 export interface Props {
   project: Project;
   liveNodeStatuses?: Record<string, TaskCheckpoint["status"]>;
+  /** Open another view: Agent Studio, or Settings with *focus* (a field) focused. */
+  onOpenView?: (view: "studio" | "settings", focus?: SettingsField) => void;
 }
 
 // ============================================================================
@@ -161,6 +178,7 @@ export interface Props {
 export function WorkspaceView({
   project,
   liveNodeStatuses,
+  onOpenView,
 }: Props) {
   const projectId = project.id;
 
@@ -171,9 +189,8 @@ export function WorkspaceView({
   const [composerFocused, setComposerFocused] = useState(false);
   const [autoRun, setAutoRun] = useState(true);
   const [swarmConcurrency, setSwarmConcurrency] = useState<number>(4);
-  // Both come from the project's settings (GET /api/models?project_id=…); "" = engine default.
-  const [defaultModel, setDefaultModel] = useState<string>("");
-  const [availableModels, setAvailableModels] = useState<string[]>([]);
+  // The project's effective settings: the developer's model, the branch tasks merge into.
+  const [effectiveConfig, setEffectiveConfig] = useState<Record<string, unknown> | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [projectMode, setProjectMode] = useState<ProjectMode>(
     project.mode === "autonomous_bug_fixer" ? "autonomous_bug_fixer" : "task_queue",
@@ -193,6 +210,16 @@ export function WorkspaceView({
 
   // --- Selection & Right Pane Inspector state ---
   const [selected, setSelected] = useState<SelectedItem>(null);
+  // Below lg the inspector sits under the feed: opening a task or plan scrolls to it.
+  const inspectorRef = useRef<HTMLDivElement | null>(null);
+  const revealInspector = useCallback(() => {
+    if (typeof window === "undefined" || !window.matchMedia("(max-width: 1023.98px)").matches) {
+      return;
+    }
+    requestAnimationFrame(() =>
+      inspectorRef.current?.scrollIntoView({ block: "start", behavior: "smooth" }),
+    );
+  }, []);
   const [inspectorTab, setInspectorTab] = useState<TaskInspectorTab>("workflow");
   const [selectedWfNodeId, setSelectedWfNodeId] = useState<string | null>(null);
   const [selectedWfEdgeId, setSelectedWfEdgeId] = useState<string | null>(null);
@@ -216,6 +243,17 @@ export function WorkspaceView({
   const [taskActionBusy, setTaskActionBusy] = useState(false);
   const [compactingTask, setCompactingTask] = useState(false);
   const [taskCompactBanner, setTaskCompactBanner] = useState<string | null>(null);
+  // The selected task's change (Changes tab, and whether a done task has anything to merge).
+  const [diffState, setDiffState] = useState<DiffState>({ status: "idle" });
+  const diffTaskRef = useRef<string | null>(null);
+  // Merging the selected task: the dialog, its request, and the merge just made.
+  const [mergeOpen, setMergeOpen] = useState(false);
+  const [merging, setMerging] = useState(false);
+  const [mergeError, setMergeError] = useState<string | null>(null);
+  const [lastMerge, setLastMerge] = useState<MergeResult | null>(null);
+  const [mergeNotice, setMergeNotice] = useState<string | null>(null);
+  const outcomeRef = useRef<HTMLElement | null>(null);
+  const [focusOutcome, setFocusOutcome] = useState(false);
 
   // --- Selected Planning Session inspector data ---
   const [planMessages, setPlanMessages] = useState<PlanningMessage[]>([]);
@@ -237,19 +275,15 @@ export function WorkspaceView({
     subscribe,
   } = useStream(projectId);
 
-  // Load the model catalog the project's settings offer (and its configured default)
+  // Load the project's effective settings (re-read each time this view mounts, e.g. after
+  // the developer's model was changed in Agent Studio).
   useEffect(() => {
+    setEffectiveConfig(null);
     api
-      .listModels(projectId)
-      .then((catalog) => {
-        const ids = Array.isArray(catalog.models)
-          ? catalog.models.map((m) => (typeof m === "string" ? m : m.id)).filter(Boolean)
-          : [];
-        setDefaultModel(catalog.default_model ?? "");
-        setAvailableModels(catalog.default_model ? ids : ["", ...ids]);
-      })
+      .getConfig(projectId)
+      .then(setEffectiveConfig)
       .catch(() => {
-        /* keep the current picker contents */
+        /* the composer then names no model */
       });
   }, [projectId]);
 
@@ -364,6 +398,88 @@ export function WorkspaceView({
     }, 2500);
     return () => clearInterval(id);
   }, [selectedTaskId, loadSelectedTaskDetails]);
+
+  // --- The selected task's change and its merge ---
+  const loadDiff = useCallback(async (tid: string) => {
+    diffTaskRef.current = tid;
+    setDiffState((cur) => (cur.status === "ready" ? cur : { status: "loading" }));
+    try {
+      const data = await api.taskDiff(tid);
+      if (diffTaskRef.current === tid) setDiffState({ status: "ready", data });
+    } catch (e) {
+      if (diffTaskRef.current !== tid) return;
+      const message = e instanceof Error ? e.message : String(e);
+      setDiffState(
+        e instanceof ApiError && e.status === 404
+          ? { status: "missing", message }
+          : { status: "error", message },
+      );
+    }
+  }, []);
+
+  useEffect(() => {
+    diffTaskRef.current = selectedTaskId;
+    setDiffState({ status: "idle" });
+    setMergeOpen(false);
+    setMergeError(null);
+    setMergeNotice(null);
+    setLastMerge((cur) => (cur && cur.task_id === selectedTaskId ? cur : null));
+  }, [selectedTaskId]);
+
+  // The change is read for the Changes tab, and for a done task waiting to be merged (whether
+  // its branch adds anything decides its Merge action); again whenever the task moves on.
+  const needDiff =
+    inspectorTab === "changes" ||
+    (selectedTask?.state === "done" && !selectedTask.merged && Boolean(selectedTask.branch));
+  // A task whose state says its change is gone (merged, stopped, not started) is not asked.
+  const canHaveChange = selectedTask ? mayHaveChange(selectedTask) : false;
+  useEffect(() => {
+    if (!selectedTaskId || !needDiff) return;
+    if (!canHaveChange) {
+      diffTaskRef.current = selectedTaskId;
+      setDiffState({ status: "missing", message: "" });
+      return;
+    }
+    void loadDiff(selectedTaskId);
+  }, [
+    selectedTaskId,
+    needDiff,
+    canHaveChange,
+    selectedTask?.state,
+    selectedTask?.updated_at,
+    loadDiff,
+  ]);
+
+  const handleMerge = useCallback(async () => {
+    if (!selectedTask || merging) return;
+    setMerging(true);
+    setMergeError(null);
+    try {
+      const res = await api.mergeTask(selectedTask.id);
+      setLastMerge(res);
+      setMergeOpen(false);
+      setFocusOutcome(true);
+      setMergeNotice(
+        `Merged ${res.branch} into ${res.target}${
+          res.target_sha ? ` (${res.target_sha.slice(0, 7)})` : ""
+        }.`,
+      );
+      // The refreshed task reads merged, so its (deleted) branch is not asked for again.
+      await Promise.all([reloadAll(), loadSelectedTaskDetails(selectedTask.id)]);
+    } catch (e) {
+      setMergeError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setMerging(false);
+    }
+  }, [selectedTask, merging, reloadAll, loadSelectedTaskDetails]);
+
+  // After a merge the button that opened the dialog is gone: focus the outcome it led to.
+  useEffect(() => {
+    if (focusOutcome && !mergeOpen) {
+      outcomeRef.current?.focus();
+      setFocusOutcome(false);
+    }
+  }, [focusOutcome, mergeOpen]);
 
   // --- Selected Plan data loader ---
   const loadSelectedPlanDetails = useCallback(async (sid: string) => {
@@ -922,6 +1038,24 @@ export function WorkspaceView({
     return coalesceOutputChunks(sorted);
   }, [selectedTaskId, taskEvents, streamEvents, showAllProjectEventsInTask]);
 
+  // The selected task's status label, the branch it merges into, and, once it has finished,
+  // the line its workflow panel shows instead of the live controls.
+  const selectedTarget = mergeTarget(effectiveConfig, project.default_branch || "main");
+  const selectedStatus = selectedTask
+    ? taskStatus(
+        lastMerge?.task_id === selectedTask.id ? { ...selectedTask, merged: true } : selectedTask,
+        { nothingToMerge: nothingToMerge(diffState) },
+      )
+    : null;
+  const finishedSummary =
+    selectedTask && isTerminal(selectedTask.state)
+      ? selectedTask.state === "failed"
+        ? `This task failed (${failureOutcome(selectedTask, mergedTaskTrace, workflowGraph).title.toLowerCase()}); nothing runs, so its stages can no longer be steered. The banner above says why and how to retry.`
+        : selectedTask.state === "cancelled"
+          ? "This task was cancelled; nothing runs, so its stages can no longer be steered."
+          : "This task is done; nothing runs, so its stages can no longer be steered."
+      : null;
+
   // Coalesced project-wide live stream
   const coalescedProjectStream = useMemo(
     () => coalesceOutputChunks(streamEvents),
@@ -929,7 +1063,7 @@ export function WorkspaceView({
   );
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3">
+    <div className="flex flex-col gap-3 lg:h-full lg:min-h-0">
       {/* ================================================================== */}
       {/* 1. Top Unified Composer Bar                                        */}
       {/* ================================================================== */}
@@ -1086,26 +1220,6 @@ export function WorkspaceView({
                   />
                 </label>
               )}
-              {(composerMode === "task" || composerMode === "swarm") && (
-                <label
-                  className="flex items-center gap-1.5 text-xs text-zinc-400"
-                  title="Default Model for launching tasks and swarms"
-                >
-                  <span className="hidden sm:inline text-zinc-500">Default Model:</span>
-                  <select
-                    value={defaultModel}
-                    onChange={(e) => setDefaultModel(e.target.value)}
-                    aria-label="Default Model"
-                    className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 font-mono text-[11px] text-indigo-300 outline-none focus:border-indigo-500"
-                  >
-                    {availableModels.map((m) => (
-                      <option key={m} value={m}>
-                        {m || "engine default"}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
               {composerMode === "swarm" && (
                 <label className="flex items-center gap-1.5 text-xs text-zinc-400">
                   <span>Sessions:</span>
@@ -1138,7 +1252,7 @@ export function WorkspaceView({
               )}
               {composerMode === "plan" && (
                 <span className="hidden text-[11px] text-zinc-500 xl:inline">
-                  5-agent panel debate · {defaultModel || "engine default"}
+                  5-agent panel debate
                 </span>
               )}
               <Button
@@ -1162,6 +1276,27 @@ export function WorkspaceView({
           )}
         </div>
 
+        {/* The model the developer runs: read-only here, set in Agent Studio. */}
+        {(composerMode === "task" || composerMode === "swarm") && (
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 px-0.5 text-[11px] text-zinc-500">
+            <span>Developer model:</span>
+            <span className="font-mono text-indigo-300">
+              {effectiveConfig === null
+                ? "…"
+                : (developerModel(effectiveConfig, workflowGraph) ?? "engine default")}
+            </span>
+            {onOpenView && (
+              <button
+                type="button"
+                onClick={() => onOpenView("studio")}
+                className={`rounded px-1 text-indigo-300 underline decoration-indigo-500/50 underline-offset-2 hover:text-indigo-200 ${FOCUS_RING}`}
+              >
+                Change in Agent Studio
+              </button>
+            )}
+          </div>
+        )}
+
         {error && (
           <div
             role="alert"
@@ -1182,11 +1317,12 @@ export function WorkspaceView({
       {/* ================================================================== */}
       {/* 2. 2-Pane Minimalist Split Layout                                  */}
       {/* ================================================================== */}
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 lg:grid-cols-12">
+      {/* Below lg the panes stack with heights of their own and the view scrolls as a page. */}
+      <div className="grid grid-cols-1 gap-3 lg:min-h-0 lg:flex-1 lg:grid-cols-12">
         {/* ---------------------------------------------------------------- */}
         {/* Left Pane (lg:col-span-5, Master Feed)                           */}
         {/* ---------------------------------------------------------------- */}
-        <div className="flex min-h-0 flex-col rounded-xl border border-zinc-800/90 bg-zinc-900/60 lg:col-span-5">
+        <div className="flex h-[55dvh] min-h-0 flex-col rounded-xl border border-zinc-800/90 bg-zinc-900/60 lg:col-span-5 lg:h-auto">
           {/* Segmented Filter Bar */}
           <div className="shrink-0 border-b border-zinc-800/80 p-2.5">
             <div className="grid grid-cols-3 gap-1 rounded-lg bg-zinc-950/80 p-1">
@@ -1291,11 +1427,13 @@ export function WorkspaceView({
                     childrenOf={childrenOf}
                     selectedTaskId={selectedTaskId}
                     onSelectTask={(tid) => {
+                      const opening = !(selected?.kind === "task" && selected.id === tid);
                       setSelected((cur) =>
                         cur?.kind === "task" && cur.id === tid
                           ? null
                           : { kind: "task", id: tid },
                       );
+                      if (opening) revealInspector();
                     }}
                     onReload={reloadAll}
                     depth={0}
@@ -1312,16 +1450,19 @@ export function WorkspaceView({
                 plans.map((session) => {
                   const isSel = selectedPlanId === session.id;
                   return (
-                    <div
+                    <button
+                      type="button"
                       key={session.id}
-                      onClick={() =>
+                      aria-pressed={isSel}
+                      onClick={() => {
                         setSelected((cur) =>
                           cur?.kind === "plan" && cur.id === session.id
                             ? null
                             : { kind: "plan", id: session.id },
-                        )
-                      }
-                      className={`cursor-pointer rounded-lg border p-2.5 transition-colors ${
+                        );
+                        if (!isSel) revealInspector();
+                      }}
+                      className={`block w-full cursor-pointer rounded-lg border p-2.5 text-left transition-colors ${FOCUS_RING} ${
                         isSel
                           ? "border-indigo-500/60 bg-indigo-500/10"
                           : "border-zinc-800/80 bg-zinc-900/80 hover:bg-zinc-800/50"
@@ -1345,7 +1486,7 @@ export function WorkspaceView({
                         </span>
                         <span>{fmtRelative(session.created_at)}</span>
                       </div>
-                    </div>
+                    </button>
                   );
                 })
               )
@@ -1429,7 +1570,10 @@ export function WorkspaceView({
         {/* ---------------------------------------------------------------- */}
         {/* Right Pane (lg:col-span-7, Context Inspector & Live Stream)      */}
         {/* ---------------------------------------------------------------- */}
-        <div className="flex min-h-0 flex-col rounded-xl border border-zinc-800/90 bg-zinc-900/60 lg:col-span-7">
+        <div
+          ref={inspectorRef}
+          className="flex h-[calc(100dvh-5rem)] min-h-0 scroll-mt-3 flex-col rounded-xl border border-zinc-800/90 bg-zinc-900/60 lg:col-span-7 lg:h-auto"
+        >
           {selectedTask ? (
             /* ============================================================== */
             /* Selected Task Inspector                                        */
@@ -1440,7 +1584,7 @@ export function WorkspaceView({
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <StatusDot state={selectedTask.state} />
+                      <StatusDot state={selectedStatus?.tone ?? selectedTask.state} />
                       <h2
                         className="min-w-0 truncate text-sm font-semibold text-zinc-100"
                         title={selectedTask.title || selectedTask.request}
@@ -1448,8 +1592,8 @@ export function WorkspaceView({
                         {selectedTask.title || selectedTask.request}
                       </h2>
                       <Badge
-                        text={selectedTask.state}
-                        color={STATE_COLORS[selectedTask.state]}
+                        text={selectedStatus?.label ?? selectedTask.state}
+                        color={STATE_COLORS[selectedStatus?.tone ?? selectedTask.state]}
                       />
                       {selectedTask.source_branch && (
                         <span
@@ -1467,8 +1611,8 @@ export function WorkspaceView({
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
+                    {/* A failed task's Retry sits in its outcome banner, with what it reuses. */}
                     {(selectedTask.state === "inbox" ||
-                      selectedTask.state === "failed" ||
                       selectedTask.state === "waiting_for_approval") && (
                       <Button
                         size="sm"
@@ -1551,6 +1695,46 @@ export function WorkspaceView({
                     </Button>
                   </div>
                 </div>
+
+                {/* What a finished task did, where it stopped and why, and what moves it on */}
+                <TaskOutcome
+                  task={selectedTask}
+                  events={mergedTaskTrace}
+                  checkpoints={checkpoints}
+                  graph={workflowGraph}
+                  nodeStatuses={effectiveNodeStatuses}
+                  target={selectedTarget}
+                  diffState={diffState}
+                  lastMerge={lastMerge && lastMerge.task_id === selectedTask.id ? lastMerge : null}
+                  busy={taskActionBusy || merging}
+                  bannerRef={outcomeRef}
+                  onRetry={() =>
+                    void handleInspectorTaskAction(() => api.approve(selectedTask.id))
+                  }
+                  onMerge={() => {
+                    setMergeError(null);
+                    setMergeOpen(true);
+                  }}
+                  onViewChanges={() => setInspectorTab("changes")}
+                  onFix={(field) => onOpenView?.("settings", field)}
+                />
+
+                {mergeNotice && (
+                  <div
+                    role="status"
+                    className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-emerald-800/60 bg-emerald-950/50 px-3 py-1.5 text-xs text-emerald-300"
+                  >
+                    <span className="min-w-0 break-words">{mergeNotice}</span>
+                    <button
+                      type="button"
+                      onClick={() => setMergeNotice(null)}
+                      aria-label="Dismiss"
+                      className={`shrink-0 rounded text-emerald-400 hover:text-emerald-200 ${FOCUS_RING}`}
+                    >
+                      ✕
+                    </button>
+                  </div>
+                )}
 
                 {taskCompactBanner && (
                   <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-emerald-800/60 bg-emerald-950/50 px-3 py-1.5 text-xs text-emerald-300">
@@ -1642,12 +1826,13 @@ export function WorkspaceView({
                   </div>
                 )}
 
-                {/* Inspector Sub-Tabs */}
+                {/* Inspector Sub-Tabs (scroll sideways on a narrow screen, never the page) */}
                 <div className="mt-3 flex items-center justify-between gap-2 border-t border-zinc-800/70 pt-2.5">
-                  <div className="flex items-center gap-1">
+                  <div className="-mx-1 flex min-w-0 items-center gap-1 overflow-x-auto px-1 py-0.5">
                     {(
                       [
                         { key: "workflow", label: "Workflow & Agents" },
+                        { key: "changes", label: "Changes" },
                         { key: "trace", label: "Live Trace (All Text)" },
                         { key: "verdicts", label: `Verdicts (${verdicts.length})` },
                         { key: "details", label: "Details & Usage" },
@@ -1658,8 +1843,9 @@ export function WorkspaceView({
                         <button
                           key={tab.key}
                           type="button"
+                          aria-pressed={active}
                           onClick={() => setInspectorTab(tab.key)}
-                          className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                          className={`shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${FOCUS_RING} ${
                             active
                               ? "bg-indigo-500/20 text-indigo-300 ring-1 ring-indigo-500/40"
                               : "text-zinc-400 hover:bg-zinc-800/60 hover:text-zinc-200"
@@ -1672,7 +1858,7 @@ export function WorkspaceView({
                   </div>
 
                   {inspectorTab === "trace" && (
-                    <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-zinc-400 select-none">
+                    <label className="flex shrink-0 cursor-pointer items-center gap-1.5 text-[11px] text-zinc-400 select-none">
                       <input
                         type="checkbox"
                         checked={showAllProjectEventsInTask}
@@ -1709,6 +1895,7 @@ export function WorkspaceView({
                     nodeInput={nodeInput}
                     onNodeInputChange={setNodeInput}
                     busy={nodeActionBusy}
+                    finished={finishedSummary}
                     onCompleteNode={async (targetNodeId, opts) => {
                       setNodeActionBusy(true);
                       setError("");
@@ -1776,6 +1963,14 @@ export function WorkspaceView({
                         setNodeActionBusy(false);
                       }
                     }}
+                  />
+                ) : inspectorTab === "changes" ? (
+                  <TaskChanges
+                    state={diffState}
+                    taskState={selectedTask.state}
+                    merged={selectedTask.merged || lastMerge?.task_id === selectedTask.id}
+                    target={selectedTarget}
+                    onRefresh={() => void loadDiff(selectedTask.id)}
                   />
                 ) : inspectorTab === "trace" ? (
                   <LiveStreamTerminal
@@ -2141,6 +2336,21 @@ export function WorkspaceView({
           )}
         </div>
       </div>
+
+      {mergeOpen && selectedTask && selectedTask.branch && (
+        <MergeDialog
+          taskTitle={selectedTask.title || selectedTask.request}
+          branch={selectedTask.branch}
+          target={selectedTarget}
+          busy={merging}
+          error={mergeError}
+          onConfirm={() => void handleMerge()}
+          onClose={() => {
+            setMergeOpen(false);
+            setMergeError(null);
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -2382,6 +2592,7 @@ function TaskWorkflowSplitView({
   nodeInput,
   onNodeInputChange,
   busy,
+  finished,
   onCompleteNode,
   onParticipate,
   onToggleHitl,
@@ -2400,6 +2611,9 @@ function TaskWorkflowSplitView({
   nodeInput: string;
   onNodeInputChange: (val: string) => void;
   busy: boolean;
+  /** Set once the task has finished: why nothing can be steered, shown instead of the live
+   * controls (node actions, HITL pauses, steer boxes). */
+  finished: string | null;
   onCompleteNode: (
     nodeId: string,
     opts: {
@@ -2570,10 +2784,18 @@ function TaskWorkflowSplitView({
             onMoveNode={() => {}}
             onCompleteConnect={() => {}}
           />
-          <div className="pointer-events-none absolute top-2.5 right-2.5 rounded-lg border border-zinc-800 bg-zinc-900/90 px-2.5 py-1 text-[11px] text-zinc-400 backdrop-blur-xs">
-            Click any <strong className="text-zinc-200">node</strong> or{" "}
-            <strong className="text-sky-300">HITL connector</strong> to inspect,
-            participate, or complete
+          <div className="pointer-events-none absolute top-2.5 right-2.5 hidden rounded-lg border border-zinc-800 bg-zinc-900/90 px-2.5 py-1 text-[11px] text-zinc-400 backdrop-blur-xs sm:block">
+            {finished ? (
+              <>
+                Click any <strong className="text-zinc-200">node</strong> to read what it did
+              </>
+            ) : (
+              <>
+                Click any <strong className="text-zinc-200">node</strong> or{" "}
+                <strong className="text-sky-300">HITL connector</strong> to inspect,
+                participate, or complete
+              </>
+            )}
           </div>
         </div>
       ) : null}
@@ -2602,6 +2824,7 @@ function TaskWorkflowSplitView({
                 )}
               </div>
 
+              {!finished && (
               <div className="flex flex-wrap items-center gap-1.5">
                 <Button
                   size="sm"
@@ -2645,6 +2868,7 @@ function TaskWorkflowSplitView({
                   ✕ Reject / Retry
                 </Button>
               </div>
+              )}
             </div>
 
             <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3 font-mono text-xs">
@@ -2654,7 +2878,9 @@ function TaskWorkflowSplitView({
                   {activeEdge.target})
                 </div>
                 <p className="mt-1 text-zinc-400">
-                  {isEdgeWaiting
+                  {finished
+                    ? "The task has finished, so this connector can no longer pause or be steered."
+                    : isEdgeWaiting
                     ? `Execution is paused on this connector. Review the output from '${activeEdge.source}' below, optionally add guidance for '${activeEdge.target}', and click Approve & Continue.`
                     : `Click 'Arm HITL Pause' to pause the worker at this connector, or send live guidance to '${activeEdge.target}' below.`}
                 </p>
@@ -2694,6 +2920,11 @@ function TaskWorkflowSplitView({
             </div>
 
             {/* Connector Participation Input */}
+            {finished ? (
+              <p className="shrink-0 border-t border-zinc-800/80 bg-zinc-900/60 px-3 py-2 text-[11px] text-zinc-400">
+                {finished}
+              </p>
+            ) : (
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -2721,6 +2952,7 @@ function TaskWorkflowSplitView({
                 Steer {activeEdge.target}
               </Button>
             </form>
+            )}
           </div>
         ) : activeNode ? (
           /* ================================================================ */
@@ -2770,6 +3002,7 @@ function TaskWorkflowSplitView({
                 )}
               </div>
 
+              {!finished && (
               <div className="flex flex-wrap items-center gap-1.5">
                 <Button
                   size="sm"
@@ -2832,6 +3065,7 @@ function TaskWorkflowSplitView({
                   ✕ Fail
                 </Button>
               </div>
+              )}
             </div>
 
             {/* Scrollable Body: Full Agent Output/Report + Live Execution Stream */}
@@ -2895,17 +3129,28 @@ function TaskWorkflowSplitView({
                 !activeNodeCheckpoint?.artifact?.output &&
                 !activeNodeCheckpoint?.artifact?.plan_preamble ? (
                   <div className="flex h-full flex-col items-center justify-center py-8 text-center font-sans text-xs text-zinc-500">
-                    <div>
-                      No execution events for{" "}
-                      <strong className="text-zinc-300">
-                        {activeNode.label || activeNode.id}
-                      </strong>{" "}
-                      yet (task state: {task.state}).
-                    </div>
-                    <div className="mt-1 text-[11px] text-zinc-600">
-                      You can pre-steer this agent below, arm a HITL pause, or
-                      click another node on the workflow graph above.
-                    </div>
+                    {finished ? (
+                      <div>
+                        <strong className="text-zinc-300">
+                          {activeNode.label || activeNode.id}
+                        </strong>{" "}
+                        did not run for this task.
+                      </div>
+                    ) : (
+                      <>
+                        <div>
+                          No execution events for{" "}
+                          <strong className="text-zinc-300">
+                            {activeNode.label || activeNode.id}
+                          </strong>{" "}
+                          yet (task state: {task.state}).
+                        </div>
+                        <div className="mt-1 text-[11px] text-zinc-600">
+                          You can pre-steer this agent below, arm a HITL pause, or
+                          click another node on the workflow graph above.
+                        </div>
+                      </>
+                    )}
                   </div>
                 ) : (
                   nodeEvents.map((ev) => (
@@ -2938,6 +3183,11 @@ function TaskWorkflowSplitView({
             </div>
 
             {/* Participate Bar (Scoped to this Node) */}
+            {finished ? (
+              <p className="shrink-0 border-t border-zinc-800/80 bg-zinc-900/60 px-3 py-2 text-[11px] text-zinc-400">
+                {finished}
+              </p>
+            ) : (
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -2963,6 +3213,7 @@ function TaskWorkflowSplitView({
                 {busy ? <Spinner size={12} /> : `Steer ${activeNode.id}`}
               </Button>
             </form>
+            )}
           </div>
         ) : null}
       </div>
@@ -3051,11 +3302,17 @@ function TaskFeedTreeItem({
     task.state === "approved";
   const canDelete =
     task.state !== "in_progress" && task.state !== "waiting_for_approval";
+  const status = taskStatus(task);
+  const title = task.title || task.request;
 
   return (
     <div>
+      {/* A click on the card's own padding selects it too (mouse only: the title row is the
+          keyboard's button, and the actions stay separate controls, never nested in it). */}
       <div
-        onClick={() => onSelectTask(task.id)}
+        onClick={(e) => {
+          if (e.target === e.currentTarget) onSelectTask(task.id);
+        }}
         style={depth > 0 ? { marginLeft: indent } : undefined}
         className={`cursor-pointer rounded-lg border p-2.5 transition-colors ${
           isSelected
@@ -3067,39 +3324,56 @@ function TaskFeedTreeItem({
           {hasChildren && (
             <button
               type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setExpanded((v) => !v);
-              }}
-              className="text-xs text-zinc-500 hover:text-zinc-300"
+              onClick={() => setExpanded((v) => !v)}
+              aria-expanded={expanded}
+              aria-label={expanded ? "Collapse subtasks" : "Expand subtasks"}
+              className={`rounded text-xs text-zinc-500 hover:text-zinc-300 ${FOCUS_RING}`}
               title={expanded ? "Collapse subtasks" : "Expand subtasks"}
             >
               {expanded ? "▾" : "▸"}
             </button>
           )}
-          <StatusDot state={task.state} />
-          <span
-            className="min-w-0 flex-1 truncate text-xs font-medium text-zinc-100"
-            title={task.title || task.request}
+          <button
+            type="button"
+            onClick={() => onSelectTask(task.id)}
+            aria-pressed={isSelected}
+            aria-label={`${title} (${status.label})`}
+            className={`-mx-1 -my-0.5 flex min-w-0 flex-1 items-center gap-2 rounded-md px-1 py-0.5 text-left ${FOCUS_RING}`}
           >
-            {task.title || task.request}
-          </span>
-          <Badge text={task.state} color={STATE_COLORS[task.state]} />
-          <span className="shrink-0 text-[11px] text-zinc-500 tabular-nums">
-            {fmtRelative(task.created_at)}
-          </span>
+            <StatusDot state={status.tone} />
+            <span
+              className="min-w-0 flex-1 truncate text-xs font-medium text-zinc-100"
+              title={title}
+            >
+              {title}
+            </span>
+            <Badge text={status.label} color={STATE_COLORS[status.tone]} />
+            <span className="shrink-0 text-[11px] text-zinc-500 tabular-nums">
+              {fmtRelative(task.created_at)}
+            </span>
+          </button>
         </div>
 
         {/* Quick Inline Actions */}
-        <div className="mt-2 flex flex-wrap items-center justify-end gap-1.5">
+        <div
+          onClick={(e) => {
+            if (e.target === e.currentTarget) onSelectTask(task.id);
+          }}
+          className="mt-2 flex flex-wrap items-center justify-end gap-1.5"
+        >
           {canApprove && (
             <Button
               size="sm"
               variant="primary"
               disabled={busy}
+              title={
+                task.state === "failed"
+                  ? "Run the task again from the start (open it to see what is reused)"
+                  : undefined
+              }
               onClick={(e) => void runAction(e, () => api.approve(task.id))}
             >
-              Approve
+              {task.state === "failed" ? "Retry" : "Approve"}
             </Button>
           )}
           {hasChildren && canApprove && (
@@ -3275,7 +3549,9 @@ function summarizeEvent(ev: EventRow): string {
     case "task.created":
       return `created ${p.title ? `"${String(p.title)}"` : ""}`;
     case "task.done":
-      return `done (merged=${String(p.merged ?? false)})`;
+      return p.merged ? "done, merged" : "done, waiting on its branch to be merged";
+    case "task.merged":
+      return `merged into ${String(p.target ?? "the target branch")}`;
     case "task.failed":
       return `failed: ${String(p.reason ?? "unknown")}`;
     case "operator.steer":

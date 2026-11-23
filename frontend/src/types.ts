@@ -64,6 +64,8 @@ export interface Task {
   plan?: Record<string, unknown> | null;
   created_at: string;
   updated_at: string;
+  /** Whether the task's change reached its target branch (from its merge events). */
+  merged: boolean;
 }
 
 export interface EventRow {

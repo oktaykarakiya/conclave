@@ -2,7 +2,7 @@ import type React from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { WorkflowEdge, WorkflowGraph, WorkflowNode } from "../types";
-import { NODE_KIND_COLORS } from "../ui";
+import { FOCUS_RING, NODE_KIND_COLORS } from "../ui";
 
 export interface WorkflowCanvasProps {
   graph: WorkflowGraph;
@@ -322,6 +322,30 @@ export function WorkflowCanvas({
     };
   }
 
+  /** Enter or Space on a focused node does what a click on it does. */
+  function handleNodeKey(e: React.KeyboardEvent<HTMLDivElement>, node: WorkflowNode) {
+    if (e.target !== e.currentTarget) return;
+    if (e.key !== "Enter" && e.key !== " ") return;
+    e.preventDefault();
+    if (connectingFromId && connectingFromId !== node.id) {
+      onCompleteConnect(connectingFromId, node.id);
+      return;
+    }
+    onSelectNode(node.id);
+    onSelectEdge(null);
+  }
+
+  /** Focusing a node scrolls the clipped canvas to show it: turn that scroll into a pan, so
+   * the nodes stay where the pan puts them and the scroll offset never accumulates. */
+  function handleCanvasScroll(e: React.UIEvent<HTMLDivElement>) {
+    const el = e.currentTarget;
+    const { scrollLeft, scrollTop } = el;
+    if (scrollLeft === 0 && scrollTop === 0) return;
+    el.scrollLeft = 0;
+    el.scrollTop = 0;
+    setPan((p) => ({ x: p.x - scrollLeft, y: p.y - scrollTop }));
+  }
+
   function computeEdgeGeometry(edge: WorkflowEdge): {
     path: string;
     labelX: number;
@@ -395,6 +419,7 @@ export function WorkflowCanvas({
   return (
     <div
       ref={containerRef}
+      onScroll={handleCanvasScroll}
       onWheel={handleWheel}
       onPointerDown={handleCanvasPointerDown}
       onPointerMove={handleCanvasPointerMove}
@@ -611,12 +636,19 @@ export function WorkflowCanvas({
             <div
               key={node.id}
               data-canvas-interactive="true"
+              role="button"
+              tabIndex={0}
+              aria-pressed={isSelected}
+              aria-label={`${node.label || node.id} (${node.kind})${
+                statusStyle ? `, ${statusStyle.label}` : ""
+              }${isConnectTarget ? `: connect ${connectingFromId} to it` : ""}`}
               onPointerDown={(e) => startNodeDrag(e, node)}
+              onKeyDown={(e) => handleNodeKey(e, node)}
               style={{
                 width: NODE_WIDTH,
                 transform: `translate(${node.position_x}px, ${node.position_y}px)`,
               }}
-              className={`pointer-events-auto absolute top-0 left-0 rounded-xl border bg-zinc-900/95 p-2.5 shadow-md backdrop-blur-sm transition-shadow ${
+              className={`pointer-events-auto absolute top-0 left-0 rounded-xl border bg-zinc-900/95 p-2.5 shadow-md backdrop-blur-sm transition-shadow focus-visible:ring-offset-2 focus-visible:ring-offset-zinc-950 ${FOCUS_RING} ${
                 kindPalette.border
               } ${!node.enabled ? "opacity-50 saturate-50" : ""} ${
                 isSelected
@@ -632,9 +664,11 @@ export function WorkflowCanvas({
                     : "cursor-grab active:cursor-grabbing"
               }`}
             >
-              {/* Input Port (left circle) */}
-              <button
-                type="button"
+              {/* Input Port (left circle): a pointer target only; the node itself is the
+                  keyboard's control (Enter on it completes a connection), so no control is
+                  nested inside it. */}
+              <span
+                aria-hidden="true"
                 title={
                   isConnectTarget
                     ? `Connect ${connectingFromId} → ${node.id}`

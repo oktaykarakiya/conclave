@@ -2,6 +2,7 @@ import type React from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { api } from "./api";
+import { attachGateError, attachGateFields } from "./attachForm";
 import { HistoryView } from "./pages/HistoryView";
 import {
   AgentStudioView as AgentStudioViewBase,
@@ -19,6 +20,8 @@ import type {
   StoreItem,
   TaskCheckpoint,
 } from "./types";
+import type { SettingsField } from "./taskOutcome";
+import { useModal } from "./useModal";
 import type { StreamSubscribe } from "./useStream";
 import { useStream, useStreamListener } from "./useStream";
 
@@ -78,6 +81,9 @@ export default function App() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [mainView, setMainView] = useState<MainView>("workspace");
+  // A Settings field to focus when Settings opens (a failed task's "Set a test command").
+  const [settingsFocus, setSettingsFocus] = useState<SettingsField | null>(null);
+  const clearSettingsFocus = useCallback(() => setSettingsFocus(null), []);
   const [globalStudioOpen, setGlobalStudioOpen] = useState(false);
   const [paused, setPaused] = useState(false);
   const [showAttach, setShowAttach] = useState(false);
@@ -241,7 +247,10 @@ export default function App() {
   useEffect(() => {
     if (!drawerOpen) return;
     function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") setDrawerOpen(false);
+      // While a dialog is open (Attach, opened from the drawer), Escape closes the dialog only.
+      if (e.key === "Escape" && !document.querySelector('[role="dialog"][aria-modal="true"]')) {
+        setDrawerOpen(false);
+      }
     }
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
@@ -287,6 +296,10 @@ export default function App() {
           <WorkspaceView
             project={selectedProject}
             liveNodeStatuses={liveNodeStatuses}
+            onOpenView={(view, focus) => {
+              setSettingsFocus(view === "settings" ? (focus ?? null) : null);
+              setMainView(view);
+            }}
           />
         );
       case "studio":
@@ -303,7 +316,12 @@ export default function App() {
         return <HistoryView project={selectedProject} subscribe={stream.subscribe} />;
       case "settings":
         return (
-          <SettingsView projectId={selectedProject.id} onProjectDeleted={reload} />
+          <SettingsView
+            projectId={selectedProject.id}
+            onProjectDeleted={reload}
+            focusField={settingsFocus}
+            onFocusHandled={clearSettingsFocus}
+          />
         );
     }
   }
@@ -537,7 +555,12 @@ export default function App() {
               </div>
             </header>
 
-            <section className="min-h-0 flex-1 overflow-hidden p-3 sm:p-4">
+            {/* Below lg the Workspace stacks its panes, so the view scrolls as a page there. */}
+            <section
+              className={`min-h-0 flex-1 p-3 sm:p-4 ${
+                mainView === "workspace" ? "overflow-y-auto lg:overflow-hidden" : "overflow-hidden"
+              }`}
+            >
               {renderView()}
             </section>
           </>
@@ -656,10 +679,16 @@ function AttachModal({ onClose, onDone }: { onClose: () => void; onDone: (id: st
   const [branch, setBranch] = useState("main");
   const [workflowTemplate, setWorkflowTemplate] = useState("standard");
   const [configPreset, setConfigPreset] = useState("default-balanced");
+  // The green gate: a test command, or running without one on purpose.
+  const [testCommand, setTestCommand] = useState("");
+  const [setupCommand, setSetupCommand] = useState("");
+  const [allowNoTests, setAllowNoTests] = useState(false);
   const [storeItems, setStoreItems] = useState<StoreItem[]>([]);
   const [error, setError] = useState("");
+  const [gateError, setGateError] = useState("");
   const [busy, setBusy] = useState(false);
-  const nameRef = useRef<HTMLInputElement | null>(null);
+  const dialogRef = useRef<HTMLFormElement | null>(null);
+  useModal(dialogRef, onClose);
 
   useEffect(() => {
     api
@@ -670,21 +699,20 @@ function AttachModal({ onClose, onDone }: { onClose: () => void; onDone: (id: st
       });
   }, []);
 
-  useEffect(() => {
-    function onKey(e: KeyboardEvent) {
-      if (e.key === "Escape") onClose();
-    }
-    document.addEventListener("keydown", onKey);
-    nameRef.current?.focus();
-    return () => document.removeEventListener("keydown", onKey);
-  }, [onClose]);
-
   const workflowChoices = storeItems.filter((i) => i.kind === "workflow");
   const presetChoices = storeItems.filter((i) => i.kind === "config_preset");
+
+  const gate = { testCommand, setupCommand, allowNoTestCommand: allowNoTests };
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (!name.trim() || !path.trim()) return;
+    const why = attachGateError(gate);
+    setGateError(why ?? "");
+    if (why) {
+      document.getElementById("attach-test-command")?.focus();
+      return;
+    }
     setBusy(true);
     setError("");
     try {
@@ -695,6 +723,7 @@ function AttachModal({ onClose, onDone }: { onClose: () => void; onDone: (id: st
           default_branch: branch.trim() || "main",
           workflow_template: workflowTemplate || undefined,
           config_preset: configPreset || undefined,
+          ...attachGateFields(gate),
         },
         `proj-${name.trim()}-${Date.now()}`,
       );
@@ -711,11 +740,13 @@ function AttachModal({ onClose, onDone }: { onClose: () => void; onDone: (id: st
       onClick={onClose}
     >
       <form
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="attach-modal-title"
         onSubmit={submit}
-        className="w-full max-w-sm rounded-xl border border-zinc-800 bg-zinc-900 p-5 shadow-2xl"
+        noValidate
+        className="max-h-full w-full max-w-sm overflow-y-auto rounded-xl border border-zinc-800 bg-zinc-900 p-5 shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         <h2 id="attach-modal-title" className="mb-3 text-sm font-semibold text-zinc-100">
@@ -725,7 +756,7 @@ function AttachModal({ onClose, onDone }: { onClose: () => void; onDone: (id: st
           <label className="block">
             <span className="mb-1 block text-xs text-zinc-400">Name</span>
             <input
-              ref={nameRef}
+              data-autofocus
               className={input}
               placeholder="my-service"
               value={name}
@@ -788,6 +819,63 @@ function AttachModal({ onClose, onDone }: { onClose: () => void; onDone: (id: st
               </select>
             </label>
           </div>
+          <fieldset className="space-y-2.5 rounded-lg border border-zinc-800 p-3">
+            <legend className="px-1 text-xs font-medium text-zinc-300">Green gate</legend>
+            <label className="block">
+              <span className="mb-1 block text-xs text-zinc-400">Test command</span>
+              <input
+                id="attach-test-command"
+                className={`${input} font-mono`}
+                placeholder="e.g. pytest -q or npm test"
+                value={testCommand}
+                aria-invalid={gateError ? true : undefined}
+                aria-describedby={gateError ? "attach-gate-error" : "attach-test-help"}
+                onChange={(e) => {
+                  setTestCommand(e.target.value);
+                  setGateError("");
+                }}
+              />
+              <span id="attach-test-help" className="mt-1 block text-[11px] text-zinc-500">
+                Every task must pass it before its change can land.
+              </span>
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-xs text-zinc-400">
+                Setup command <span className="text-zinc-500">(optional)</span>
+              </span>
+              <input
+                className={`${input} font-mono`}
+                placeholder="e.g. uv sync or npm ci"
+                value={setupCommand}
+                onChange={(e) => setSetupCommand(e.target.value)}
+              />
+              <span className="mt-1 block text-[11px] text-zinc-500">
+                Runs once in each new worktree, before the tests.
+              </span>
+            </label>
+            <label className="flex cursor-pointer items-start gap-2">
+              <input
+                type="checkbox"
+                checked={allowNoTests}
+                onChange={(e) => {
+                  setAllowNoTests(e.target.checked);
+                  setGateError("");
+                }}
+                className="mt-0.5 rounded border-zinc-700 bg-zinc-900 text-indigo-600 focus:ring-indigo-500"
+              />
+              <span className="space-y-0.5">
+                <span className="block text-xs text-zinc-300">Run without a test command</span>
+                <span className="block text-[11px] text-zinc-500">
+                  Tasks then run with no tests checking their changes.
+                </span>
+              </span>
+            </label>
+            {gateError && (
+              <p id="attach-gate-error" role="alert" className="text-xs text-rose-300">
+                {gateError}
+              </p>
+            )}
+          </fieldset>
         </div>
         {error && (
           <div className="mt-3 rounded-lg border border-rose-800/60 bg-rose-950/40 p-2 text-xs text-rose-300">
