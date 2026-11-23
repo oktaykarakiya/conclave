@@ -381,3 +381,66 @@ reviewers passed, with nothing failed or retried. Run 3 in all: 21 tasks, 558.68
 On 2026-11-23 the owner decided to remove the opencode engine and use Hermes Agent instead. W24
 and W24b's opencode parts go with it. `procs.py` and the bubblewrap probe are engine-agnostic
 and stay.
+
+## Run 3, part 6 (2026-11-23) — Claude Code is the only engine (W25)
+
+On 2026-11-23 the owner decided to remove the opencode engine: Claude Code is the default and only
+engine, and Hermes Agent is postponed, to be tried later as an opt-in second engine. W25 removes
+opencode end to end and makes every model name its engine.
+
+| Task | Attempts | Fixed | Tests after | Reported cost (planner / developer / reviewers) |
+|---|---|---|---|---|
+| W25 remove opencode | 3 | 2 review catches | 1492 (+1 skipped), 15 SPA | – / 41.02 / 37.98 |
+
+What changed:
+- **Removed.** The opencode provider and the bubblewrap worker sandbox (`providers/opencode_cli.py`
+  and `providers/sandbox.py`, about 1,440 lines, with their 3,100 lines of tests). Also gone:
+  - `execution.worker_sandbox`, and the agent and node settings only opencode read (`cli_agent`,
+    `thinking`, `pure`);
+  - the opencode quota keys and rule-file branches;
+  - the `gemini-flash-lite-swarm` preset;
+  - the launcher's opencode discovery and `CONCLAVE_ENGINE`.
+
+  `procs.py` stays: every stop still ends every process.
+- **Every model names its engine**: `claude-code/<model>`. Any other value gets a 4xx that names
+  the accepted form, wherever a model can be set: REST (so the SPA's saves too), MCP and the
+  Store's publish. The default is `claude-code/claude-opus-5-5`; the pickers offer Opus, Sonnet and Haiku 5.5;
+  the CLI's aliases (`claude-code/opus`, `sonnet`, `haiku`, `default`) are accepted.
+- **Migration 15** cleans every stored config: projects, config presets (`global-defaults`
+  included), Store workflows, and both graphs of every workflow version and proposal.
+  - A model that names no engine is dropped and inherits the default; a node's becomes `None`.
+  - The retired keys are dropped.
+  - The gemini preset is deleted.
+  - The step is idempotent and logs each changed row.
+- **At start** the daemon deletes `$CONCLAVE_HOME/opencode-homes` (Conclave's copies of opencode
+  credentials) and names `CONCLAVE_ENGINE` and `CONCLAVE_OPENCODE_BIN` in one warning when set.
+- **Hot reload.** A self-merge reload keeps the daemon's router object. Every dispatch now runs on
+  a router of the code loaded last (`current_router`), so reloading this change cannot break
+  dispatches.
+
+The review: each of the first two attempts was stopped by one grounded catch.
+- **Attempt 1, tester:** the Store's publish paths skipped the model check of `agent_overrides`.
+- **Attempt 2, risk:** after a self-merge, the hot reload kept the old router, whose `run_agent`
+  called the new one-argument `resolve_engine` with two arguments. Every dispatch would have
+  failed with a TypeError until a restart.
+- **Attempt 3:** all 8 reviewers passed.
+
+The pilot's checks:
+- **Hidden tests** (`hidden-tests/test_hidden_w25_remove_opencode.py`, 11 tests): on master, 10
+  fail for the intended reasons and the guard passes; on W25 all 11 pass.
+- **Store probe:** REST and MCP publish of bad presets and workflows. 0 problems.
+- **Full gate** on the committed branch: ruff and mypy clean, 1492 passed and 1 skipped, tsc
+  and vitest (15) clean; the SPA bundle rebuilt byte-identical.
+- **Migration 15 on a copy of the live data:** every project and the global settings load with the
+  default `claude-code/claude-opus-5-5`, and stored workflow versions lose only the retired keys.
+  Each project's resolved model and effort per agent were checked afterwards.
+- **A scratch daemon on the committed code** warned about `CONCLAVE_ENGINE` and deleted a planted
+  `opencode-homes`.
+- **Headless Chromium**, Settings and Agent Studio at 1440 and 390 px, dark and light:
+  - no console errors, failed requests or horizontal overflow;
+  - no opencode, sandbox or DeepSeek text left;
+  - the Claude Code connect card spans the width, and the isolation card shares its row.
+
+Run 3 in all: 22 tasks, 637.68 reported. The flow work, the UX waves, the `.conclave/` copy, MCP
+grants and per-agent access continue in chat (owner, 2026-11-23): faster than a full review panel
+per change, with the same gate and the pilot's browser checks.

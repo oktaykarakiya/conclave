@@ -85,12 +85,32 @@ full gate is green.
     namespace. Every stop of a worker or a gate command ends every process it started,
     detached and daemonized ones included. The docs say what the sandbox does not cover
     (`specs/w24b_sandbox_hardening.md`).
+- Run 3, part 6 (2026-11-23), one engine (`RESULTS.md`, run 3 part 6):
+  - W25: Claude Code is the only engine. opencode, its sandbox and its settings are removed; every
+    model is `claude-code/<model>` (anything else is refused with a 4xx); migration 15 cleans
+    every stored config (`specs/w25_remove_opencode.md`).
 
-## Remaining work, in order (one task at a time, pilot review before each merge)
+## Remaining work, in order
 
-1. The two open items in `backlog.md`, each waiting on an outside resource: a persona-first
-   prompt-order A/B (needs a funded DeepSeek account) and staggered parallel reviewers (needs a
-   usage measurement first).
+From 2026-11-23 the pilot does this work in chat rather than as Conclave tasks (owner's choice, for
+speed): the same gate, hidden tests and headless-browser checks, one change at a time.
+
+1. **UX blockers** from the UI audit:
+   - the diff and the merge in the UI;
+   - presets that turn auto-merge on;
+   - a model picker that is never sent;
+   - attaching without a test command;
+   - keyboard access to tasks and nodes.
+2. **Flows run as drawn.** Optional steps trigger on changed-file path patterns or visible size
+   rules, never on words in the diff. No hidden per-task adding or dropping of steps.
+3. **The Conclave flow:** Conclave-specific knowledge per agent, and a last flow-review step whose
+   proposals are the user's decision. The rule-based evolver is removed.
+4. **`.conclave/`:** flows and knowledge saved in the repository, so a reinstall loses nothing.
+5. **MCP registry and grants:** each step is a full session with only the MCP servers it is granted.
+6. **Per-agent access:** today a worker's commands can read anything the operator can.
+7. **The two open items in `backlog.md`:**
+   - a persona-first prompt-order A/B, which needs a second engine;
+   - staggered parallel reviewers, which needs a usage measurement first.
 
 ## Run 3 (2026-11-17/18): worker isolation, usage limits, review completeness, backlog
 
@@ -122,6 +142,7 @@ then merges; deploy between waves when the daemon's other project is idle):
 | E | W23 event stream completeness (`specs/w23_event_stream_completeness.md`) | backlog's WebSocket item, checked: the SPA handled only the last event of a burst, a reconnect lost what was emitted meanwhile, an overflow went unannounced |
 | F | W24 sandboxed opencode workers (`specs/w24_opencode_home_sandbox.md`) | found while checking the owner's isolation requirement: opencode workers filed their sessions in the operator's own opencode history (1,507 of 3,560 sessions), loaded the operator's global config and instructions, and could read every stored credential |
 | F | W24b sandbox hardening (`specs/w24b_sandbox_hardening.md`) | an automated security review of W24, checked by the pilot: other providers' credential copies readable, host processes visible, the daemon's opencode config passed through; found while checking: a stopped worker's or gate command's detached and SIGTERM-ignoring processes survived |
+| G | W25 remove opencode (`specs/w25_remove_opencode.md`) | owner decision 2026-11-23: Claude Code is the only engine; opencode's provider, sandbox, settings and stored values go, and every model names its engine |
 
 Deferred with reasons: persona-first prompt order (it only helps prefix-cached engines; Claude Code
 sends the prompt as one block, so there is nothing to gain there, and a DeepSeek A/B needs a funded
