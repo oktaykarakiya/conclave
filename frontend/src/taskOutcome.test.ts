@@ -7,6 +7,7 @@ import {
   failureOutcome,
   isTerminal,
   mayHaveChange,
+  mergeErrorHint,
   mergeTarget,
   mergedInto,
   planReused,
@@ -77,30 +78,46 @@ function cp(over: Partial<TaskCheckpoint>): TaskCheckpoint {
 
 describe("taskStatus", () => {
   it("names a done task by whether its change was merged", () => {
-    expect(taskStatus({ state: "done", merged: true, branch: null })).toEqual({
+    expect(taskStatus({ state: "done", merged: true, ready_to_merge: false })).toEqual({
       label: "Merged",
       tone: "merged",
     });
-    expect(taskStatus({ state: "done", merged: false, branch: "conclave/t" })).toEqual({
+    expect(taskStatus({ state: "done", merged: false, ready_to_merge: true })).toEqual({
       label: "Ready to merge",
       tone: "ready",
     });
   });
 
-  it("is plain done when there is nothing to merge", () => {
-    expect(taskStatus({ state: "done", merged: false, branch: null }).label).toBe("done");
+  it("is plain Done when there is nothing to merge", () => {
+    expect(taskStatus({ state: "done", merged: false, ready_to_merge: false })).toEqual({
+      label: "Done",
+      tone: "done",
+    });
     expect(
-      taskStatus({ state: "done", merged: false, branch: "b" }, { nothingToMerge: true }).label,
-    ).toBe("done");
+      taskStatus({ state: "done", merged: false, ready_to_merge: true }, { nothingToMerge: true })
+        .label,
+    ).toBe("Done");
   });
 
-  it("keeps every other state as it is", () => {
-    for (const state of ["inbox", "in_progress", "failed", "cancelled"]) {
-      expect(taskStatus({ state, merged: false, branch: "b" })).toEqual({
-        label: state,
+  it("names every other state in words, keeping its tone", () => {
+    const words: Record<string, string> = {
+      inbox: "Inbox",
+      approved: "Queued",
+      in_progress: "Running",
+      waiting_for_approval: "Needs approval",
+      failed: "Failed",
+      blocked: "Blocked",
+      cancelled: "Cancelled",
+    };
+    for (const [state, label] of Object.entries(words)) {
+      expect(taskStatus({ state, merged: false, ready_to_merge: false })).toEqual({
+        label,
         tone: state,
       });
     }
+    expect(taskStatus({ state: "new_state", merged: false, ready_to_merge: false }).label).toBe(
+      "new_state",
+    );
   });
 });
 
@@ -116,20 +133,21 @@ describe("isTerminal", () => {
 describe("mayHaveChange", () => {
   const task = (state: string, over: Record<string, unknown> = {}) => ({
     state,
-    merged: false,
+    ready_to_merge: false,
     branch: null as string | null,
     result_summary: null as string | null,
     ...over,
   });
 
-  it("reads a running task's worktree and a done task's unmerged branch", () => {
+  it("reads a running task's worktree and a done task's branch waiting for its merge", () => {
     expect(mayHaveChange(task("in_progress"))).toBe(true);
     expect(mayHaveChange(task("waiting_for_approval"))).toBe(true);
-    expect(mayHaveChange(task("done", { branch: "conclave/t" }))).toBe(true);
+    expect(mayHaveChange(task("done", { branch: "conclave/t", ready_to_merge: true }))).toBe(true);
   });
 
   it("skips what is gone: a merged branch, a stopped task's worktree, a task not started", () => {
-    expect(mayHaveChange(task("done", { branch: "conclave/t", merged: true }))).toBe(false);
+    // Merged (by Conclave or by hand) or deleted: the server says it is not ready to merge.
+    expect(mayHaveChange(task("done", { branch: "conclave/t" }))).toBe(false);
     expect(mayHaveChange(task("done"))).toBe(false);
     expect(mayHaveChange(task("failed"))).toBe(false);
     expect(mayHaveChange(task("cancelled"))).toBe(false);
@@ -351,5 +369,24 @@ describe("mergeTarget", () => {
     expect(mergeTarget({ execution: { target_branch: "release" } }, "main")).toBe("release");
     expect(mergeTarget({ execution: {} }, "main")).toBe("main");
     expect(mergeTarget(null, "trunk")).toBe("trunk");
+  });
+});
+
+describe("mergeErrorHint", () => {
+  it("says what to do after a conflict", () => {
+    const hint = mergeErrorHint(
+      "merge conflict merging conclave/t into main; branch preserved",
+      "conclave/t",
+      "main",
+    );
+    expect(hint).toContain("conclave/t is kept");
+    expect(hint).toContain("new task");
+  });
+
+  it("explains a branch that is already merged, and stays quiet otherwise", () => {
+    expect(mergeErrorHint("task branch b is already merged into main", "b", "main")).toBe(
+      "Nothing is left to merge: main has the change.",
+    );
+    expect(mergeErrorHint("task branch not found", "b", "main")).toBeNull();
   });
 });

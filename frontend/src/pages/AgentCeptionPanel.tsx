@@ -8,7 +8,7 @@ import type {
   PlanningSession,
   PlanningTaskNode,
 } from "../types";
-import { Badge, Button, Spinner, input } from "../ui";
+import { Badge, Button, Spinner, input, scrollToEnd } from "../ui";
 
 // Messages longer than this collapse to a few lines with a "Show more" toggle.
 const MESSAGE_COLLAPSE_THRESHOLD = 280;
@@ -370,7 +370,7 @@ export function AgentCeptionPanel({ projectId }: { projectId: string }) {
   // Auto-scroll only when pinned to bottom (don't yank the user up).
   useEffect(() => {
     if (pinnedRef.current) {
-      endRef.current?.scrollIntoView({ behavior: "smooth" });
+      scrollToEnd(endRef.current);
     }
   }, [messages]);
 

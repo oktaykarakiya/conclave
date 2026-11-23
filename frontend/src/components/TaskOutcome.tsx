@@ -192,14 +192,16 @@ export function TaskOutcome({
         </Shell>
       );
     }
-    if (!task.branch || nothingToMerge(diffState)) {
+    if (!task.ready_to_merge || nothingToMerge(diffState)) {
       return (
         <Shell tone="neutral" bannerRef={bannerRef}>
           <h3 className="text-[13px] font-semibold text-zinc-200">Done · nothing to merge</h3>
           <p className="mt-1 text-zinc-400">
             {diffState.status === "ready"
               ? `Passed its checks${tries}, but its branch adds no change to ${target}.`
-              : `Passed its checks${tries}; it left no branch to merge (its workflow commits nothing).`}
+              : task.branch
+                ? `Passed its checks${tries}. Its branch ${task.branch} holds nothing ${target} lacks: it was merged or deleted outside Conclave.`
+                : `Passed its checks${tries}; it left no branch to merge (its workflow commits nothing).`}
           </p>
           <StagesRow stages={stages} />
         </Shell>

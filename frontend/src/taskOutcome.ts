@@ -28,36 +28,52 @@ export interface TaskStatus {
   tone: string;
 }
 
+/** How each task state reads on a badge (an unknown state shows as it is). */
+export const STATE_LABELS: Record<string, string> = {
+  inbox: "Inbox",
+  approved: "Queued",
+  in_progress: "Running",
+  waiting_for_approval: "Needs approval",
+  done: "Done",
+  failed: "Failed",
+  blocked: "Blocked",
+  cancelled: "Cancelled",
+};
+
 /**
  * The status a task shows. A done task is "Merged" once its change reached the target branch,
- * "Ready to merge" while it waits on its branch, and plain "done" when it has nothing to merge
- * (no branch, or *nothingToMerge*: its branch adds no change).
+ * "Ready to merge" while it waits on its branch (the server's `ready_to_merge`), and plain "Done"
+ * when it has nothing to merge (no branch, a branch merged or deleted outside Conclave, or
+ * *nothingToMerge*: its diff turned out empty or gone).
  */
 export function taskStatus(
-  task: Pick<Task, "state" | "merged" | "branch">,
+  task: Pick<Task, "state" | "merged" | "ready_to_merge">,
   opts: { nothingToMerge?: boolean } = {},
 ): TaskStatus {
   if (task.state === "done") {
     if (task.merged) return { label: "Merged", tone: "merged" };
-    if (task.branch && !opts.nothingToMerge) return { label: "Ready to merge", tone: "ready" };
+    if (task.ready_to_merge && !opts.nothingToMerge) {
+      return { label: "Ready to merge", tone: "ready" };
+    }
   }
-  return { label: task.state, tone: task.state };
+  return { label: STATE_LABELS[task.state] ?? task.state, tone: task.state };
 }
 
 /**
  * Whether the task may still have a change to read (GET /api/tasks/{id}/diff): a running task's
- * worktree, a done task's unmerged branch, or what a failed commit or merge kept. A merged task's
- * branch is deleted, and a task that stopped otherwise had its worktree and branch removed.
+ * worktree, a done task's branch waiting for its merge, or what a failed commit or merge kept. A
+ * merged task's branch is deleted, and a task that stopped otherwise had its worktree and branch
+ * removed.
  */
 export function mayHaveChange(
-  task: Pick<Task, "state" | "merged" | "branch" | "result_summary">,
+  task: Pick<Task, "state" | "ready_to_merge" | "branch" | "result_summary">,
 ): boolean {
   switch (task.state) {
     case "in_progress":
     case "waiting_for_approval":
       return true;
     case "done":
-      return !task.merged && Boolean(task.branch);
+      return task.ready_to_merge;
     case "failed":
       return Boolean(task.branch) || (task.result_summary ?? "").startsWith("commit failed");
     default:
@@ -340,4 +356,16 @@ export function mergeTarget(config: Record<string, unknown> | null, fallback: st
       ? (exec as Record<string, unknown>).target_branch
       : undefined;
   return str(target) ?? fallback;
+}
+
+/** What to do after a refused merge, from the server's reason; null when the reason says it. */
+export function mergeErrorHint(error: string, branch: string, target: string): string | null {
+  if (/merge conflict/i.test(error)) {
+    return (
+      `The branch ${branch} is kept. Merge it into ${target} by hand in git, or run the ` +
+      `request again as a new task, which starts from the current ${target}.`
+    );
+  }
+  if (/already merged/i.test(error)) return `Nothing is left to merge: ${target} has the change.`;
+  return null;
 }

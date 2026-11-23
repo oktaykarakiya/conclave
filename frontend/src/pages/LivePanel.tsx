@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { EventRow } from "../types";
-import { Button, Spinner, fmtTime } from "../ui";
+import { Button, Spinner, fmtTime, scrollToEnd } from "../ui";
 import type { StreamStatus } from "../useStream";
 import { useStream } from "../useStream";
 
@@ -429,7 +429,7 @@ export function LivePanel({ projectId }: { projectId: string }) {
 
   // Autoscroll to newest only while pinned.
   useEffect(() => {
-    if (pinned) endRef.current?.scrollIntoView({ behavior: "smooth" });
+    if (pinned) scrollToEnd(endRef.current);
   }, [filtered, pinned]);
 
   // Watch scroll position: leaving the bottom unpins; returning re-pins.
@@ -442,7 +442,7 @@ export function LivePanel({ projectId }: { projectId: string }) {
 
   const jumpToLatest = useCallback(() => {
     setPinned(true);
-    endRef.current?.scrollIntoView({ behavior: "smooth" });
+    scrollToEnd(endRef.current);
   }, []);
 
   const connecting = status === "connecting" && events.length === 0;

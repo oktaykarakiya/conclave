@@ -1,8 +1,9 @@
 // Confirms merging a done task's branch into its target branch. The server's refusal (a
 // conflict, a branch already merged or gone) is shown here, never swallowed.
 
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 
+import { mergeErrorHint } from "../taskOutcome";
 import { Button, Spinner } from "../ui";
 import { useModal } from "../useModal";
 
@@ -25,6 +26,15 @@ export function MergeDialog({
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
   useModal(ref, onClose, busy);
+  const hint = error ? mergeErrorHint(error, branch, target) : null;
+  // A conflict, or a branch already merged, cannot succeed on a second try: only Close remains.
+  const settled = hint !== null;
+  // A refusal takes focus (the Merge button may be gone), so it is read out and Tab goes on
+  // from it to Close.
+  const alertRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (error) alertRef.current?.focus();
+  }, [error]);
 
   return (
     <div
@@ -64,25 +74,30 @@ export function MergeDialog({
         </div>
         {error && (
           <div
+            ref={alertRef}
+            tabIndex={-1}
             role="alert"
-            className="mt-3 break-words rounded-lg border border-rose-800/60 bg-rose-950/40 p-2 text-xs text-rose-200"
+            className="mt-3 break-words rounded-lg border border-rose-800/60 bg-rose-950/40 p-2 text-xs text-rose-200 outline-none"
           >
-            The merge did not happen: {error}
+            <p>The merge did not happen: {error}</p>
+            {hint && <p className="mt-1 text-rose-100/90">{hint}</p>}
           </div>
         )}
         <div className="mt-4 flex flex-wrap justify-end gap-2">
-          <Button variant="ghost" onClick={onClose} disabled={busy}>
-            Cancel
+          <Button variant={settled ? "default" : "ghost"} onClick={onClose} disabled={busy}>
+            {settled ? "Close" : "Cancel"}
           </Button>
-          <Button variant="primary" onClick={onConfirm} disabled={busy}>
-            {busy ? (
-              <>
-                <Spinner size={12} /> Merging…
-              </>
-            ) : (
-              `Merge into ${target}`
-            )}
-          </Button>
+          {!settled && (
+            <Button variant="primary" onClick={onConfirm} disabled={busy}>
+              {busy ? (
+                <>
+                  <Spinner size={12} /> Merging…
+                </>
+              ) : (
+                `Merge into ${target}`
+              )}
+            </Button>
+          )}
         </div>
       </div>
     </div>

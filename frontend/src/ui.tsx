@@ -107,10 +107,25 @@ export function fmtRelative(iso: string): string {
 
 // --- primitives -------------------------------------------------------------
 
+/**
+ * Scroll the log that holds *end* (its nearest ancestor that scrolls, `overflow-y` auto or
+ * scroll) to its bottom. Unlike `end.scrollIntoView()`, this never moves the page or any other
+ * ancestor, so a live log that grows does not pull the view away from what the user is reading.
+ */
+export function scrollToEnd(end: HTMLElement | null, smooth = true) {
+  for (let el = end?.parentElement ?? null; el; el = el.parentElement) {
+    const overflow = getComputedStyle(el).overflowY;
+    if (overflow === "auto" || overflow === "scroll") {
+      el.scrollTo({ top: el.scrollHeight, behavior: smooth ? "smooth" : "auto" });
+      return;
+    }
+  }
+}
+
 export function Badge({ text, color }: { text: string; color?: string }) {
   return (
     <span
-      className={`inline-flex items-center rounded-md px-2 py-0.5 text-[11px] font-medium tracking-tight ${
+      className={`inline-flex shrink-0 items-center whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-medium tracking-tight ${
         color ?? "bg-zinc-800 text-zinc-300 border border-zinc-700"
       }`}
     >

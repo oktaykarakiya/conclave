@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import resolve_project_config
-from ..db import Project, Task, TaskState
+from ..db import Database, Project, Task, TaskState
 from ..db import repositories as repo
 from ..events import EventType
 from .gitio import run_git
@@ -38,6 +38,52 @@ async def _branch_sha(repo_path: Path, branch: str) -> str | None:
         repo_path, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}^{{commit}}"
     )
     return out.strip() if code == 0 and out.strip() else None
+
+
+async def _branches_ahead_of(repo_path: Path, target: str) -> set[str] | None:
+    """The local branches holding a commit *target* lacks (``origin/<target>`` when there is no
+    local *target*), from one ``git for-each-ref``; ``None`` when git cannot tell."""
+    if not repo_path.is_dir():
+        return None
+    for base in (target, f"origin/{target}"):
+        code, out = await run_git(
+            repo_path, "for-each-ref", f"--no-merged={base}", "--format=%(refname)", "refs/heads/"
+        )
+        if code == 0:
+            return {
+                line.removeprefix("refs/heads/") for line in out.splitlines() if line.strip()
+            }
+    return None
+
+
+async def with_merge_state(db: Database, tasks: list[Task]) -> list[Task]:
+    """*tasks* with ``merged`` (:func:`repositories.with_merged`) and ``ready_to_merge``.
+
+    A task is ready to merge when it is done, not merged, and its branch still holds a commit its
+    project's target branch lacks: a branch merged or deleted outside Conclave (by hand in git)
+    leaves nothing to merge. One ``git for-each-ref`` per project in the list; when git cannot
+    tell (no repository, no target branch), a done unmerged task with a branch counts as ready.
+    """
+    tasks = await repo.with_merged(db, tasks)
+    waiting = [t for t in tasks if t.state == TaskState.done and not t.merged and t.branch]
+    if not waiting:
+        return tasks
+    ahead: dict[str, set[str] | None] = {}
+    for project_id in dict.fromkeys(t.project_id for t in waiting):
+        project = await repo.get_project(db, project_id)
+        if project is None:
+            ahead[project_id] = None
+            continue
+        config = await resolve_project_config(db, project)
+        ahead[project_id] = await _branches_ahead_of(
+            Path(project.path), _resolve_target_branch(project, config)
+        )
+    ready: set[str] = set()
+    for t in waiting:
+        branches = ahead[t.project_id]
+        if branches is None or t.branch in branches:
+            ready.add(t.id)
+    return [t.model_copy(update={"ready_to_merge": True}) if t.id in ready else t for t in tasks]
 
 
 async def merge_task(

@@ -70,7 +70,7 @@ from ..engine.task_diff import (
     TaskDiffError,
     compute_task_diff,
 )
-from ..engine.task_merge import TaskMergeError, merge_task
+from ..engine.task_merge import TaskMergeError, merge_task, with_merge_state
 from ..engine.workflow_evolver import (
     decide_workflow_proposal,
     evolve_project_workflow,
@@ -854,7 +854,7 @@ async def list_tasks(
     tasks = await repo.list_tasks(
         daemon.db, project_id, state, limit=pagination.limit, offset=pagination.offset
     )
-    return await repo.with_merged(daemon.db, tasks)
+    return await with_merge_state(daemon.db, tasks)
 
 
 @router.post("/projects/{project_id}/tasks")
@@ -888,7 +888,7 @@ async def create_task(
 @router.get("/tasks/{task_id}")
 async def get_task(task_id: str, daemon: Daemon = Depends(get_daemon)) -> Task:
     task = await _require_task(daemon, task_id)
-    return (await repo.with_merged(daemon.db, [task]))[0]
+    return (await with_merge_state(daemon.db, [task]))[0]
 
 
 @router.post("/tasks/{task_id}/approve")
@@ -1698,7 +1698,7 @@ async def get_swarm_status(
     daemon: Daemon = Depends(get_daemon),
 ) -> dict[str, Any]:
     await _require_project(daemon, project_id)
-    tasks = await repo.with_merged(
+    tasks = await with_merge_state(
         daemon.db, await repo.list_swarm_tasks(daemon.db, project_id, swarm_id)
     )
     counts: dict[str, int] = {}

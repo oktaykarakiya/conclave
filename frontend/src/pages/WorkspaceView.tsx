@@ -11,7 +11,6 @@ import { WorkflowCanvas } from "../components/WorkflowCanvas";
 import type { SettingsField } from "../taskOutcome";
 import {
   developerModel,
-  failureOutcome,
   isTerminal,
   mayHaveChange,
   mergeTarget,
@@ -46,6 +45,7 @@ import {
   fmtTime,
   fmtTokens,
   input,
+  scrollToEnd,
 } from "../ui";
 import type { StreamStatus } from "../useStream";
 import { useCoalesced, useStream, useStreamListener } from "../useStream";
@@ -251,7 +251,6 @@ export function WorkspaceView({
   const [merging, setMerging] = useState(false);
   const [mergeError, setMergeError] = useState<string | null>(null);
   const [lastMerge, setLastMerge] = useState<MergeResult | null>(null);
-  const [mergeNotice, setMergeNotice] = useState<string | null>(null);
   const outcomeRef = useRef<HTMLElement | null>(null);
   const [focusOutcome, setFocusOutcome] = useState(false);
 
@@ -422,7 +421,6 @@ export function WorkspaceView({
     setDiffState({ status: "idle" });
     setMergeOpen(false);
     setMergeError(null);
-    setMergeNotice(null);
     setLastMerge((cur) => (cur && cur.task_id === selectedTaskId ? cur : null));
   }, [selectedTaskId]);
 
@@ -430,7 +428,7 @@ export function WorkspaceView({
   // its branch adds anything decides its Merge action); again whenever the task moves on.
   const needDiff =
     inspectorTab === "changes" ||
-    (selectedTask?.state === "done" && !selectedTask.merged && Boolean(selectedTask.branch));
+    (selectedTask?.state === "done" && selectedTask.ready_to_merge);
   // A task whose state says its change is gone (merged, stopped, not started) is not asked.
   const canHaveChange = selectedTask ? mayHaveChange(selectedTask) : false;
   useEffect(() => {
@@ -459,11 +457,6 @@ export function WorkspaceView({
       setLastMerge(res);
       setMergeOpen(false);
       setFocusOutcome(true);
-      setMergeNotice(
-        `Merged ${res.branch} into ${res.target}${
-          res.target_sha ? ` (${res.target_sha.slice(0, 7)})` : ""
-        }.`,
-      );
       // The refreshed task reads merged, so its (deleted) branch is not asked for again.
       await Promise.all([reloadAll(), loadSelectedTaskDetails(selectedTask.id)]);
     } catch (e) {
@@ -1047,13 +1040,11 @@ export function WorkspaceView({
         { nothingToMerge: nothingToMerge(diffState) },
       )
     : null;
+  // The banner above says what happened and what to do; this line only says why the stage
+  // controls are gone.
   const finishedSummary =
     selectedTask && isTerminal(selectedTask.state)
-      ? selectedTask.state === "failed"
-        ? `This task failed (${failureOutcome(selectedTask, mergedTaskTrace, workflowGraph).title.toLowerCase()}); nothing runs, so its stages can no longer be steered. The banner above says why and how to retry.`
-        : selectedTask.state === "cancelled"
-          ? "This task was cancelled; nothing runs, so its stages can no longer be steered."
-          : "This task is done; nothing runs, so its stages can no longer be steered."
+      ? "The task has finished, so its stages can no longer be steered."
       : null;
 
   // Coalesced project-wide live stream
@@ -1191,11 +1182,14 @@ export function WorkspaceView({
                     ? "Describe an initiative for Planner, Architect, Tester, Security & Senior Reviewer to debate and decompose… (Enter to start)"
                     : composerMode === "swarm"
                       ? "Enter a mass-change objective (or one independent work unit per line) to fan out across dedicated parallel worktrees…"
-                      : "Describe a task to implement, fix, or refactor… (Enter or Cmd/Ctrl+Enter to submit)"
+                      : "Describe a task to implement, fix or refactor… (Enter to submit)"
                 }
                 rows={composerFocused || composerText.includes("\n") ? 3 : 1}
+                // Collapsed it is empty: the placeholder keeps to its one row (cut, never wrapped).
                 className={`${input} resize-none transition-all duration-150 ${
-                  composerFocused || composerText.includes("\n") ? "h-20" : "h-9"
+                  composerFocused || composerText.includes("\n")
+                    ? "h-20"
+                    : "h-9 overflow-hidden text-ellipsis whitespace-nowrap"
                 }`}
               />
             )}
@@ -1214,9 +1208,9 @@ export function WorkspaceView({
                     type="text"
                     value={sourceBranch}
                     onChange={(e) => setSourceBranch(e.target.value)}
-                    placeholder="source branch (optional)"
-                    aria-label="Source Branch"
-                    className="w-36 rounded border border-zinc-800 bg-zinc-950 px-2 py-0.5 font-mono text-[11px] text-zinc-200 outline-none placeholder:text-zinc-600 focus:border-indigo-500"
+                    placeholder="PR branch (optional)"
+                    aria-label="PR source branch (optional)"
+                    className="w-40 rounded border border-zinc-800 bg-zinc-950 px-2 py-0.5 font-mono text-[11px] text-zinc-200 outline-none placeholder:text-zinc-600 focus:border-indigo-500"
                   />
                 </label>
               )}
@@ -1582,7 +1576,8 @@ export function WorkspaceView({
               {/* Task Header */}
               <div className="shrink-0 border-b border-zinc-800/80 p-3">
                 <div className="flex flex-wrap items-start justify-between gap-2">
-                  <div className="min-w-0 flex-1">
+                  {/* The title takes the whole first row on a phone; the actions wrap under it. */}
+                  <div className="w-full min-w-0 sm:w-auto sm:flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <StatusDot state={selectedStatus?.tone ?? selectedTask.state} />
                       <h2
@@ -1718,23 +1713,6 @@ export function WorkspaceView({
                   onViewChanges={() => setInspectorTab("changes")}
                   onFix={(field) => onOpenView?.("settings", field)}
                 />
-
-                {mergeNotice && (
-                  <div
-                    role="status"
-                    className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-emerald-800/60 bg-emerald-950/50 px-3 py-1.5 text-xs text-emerald-300"
-                  >
-                    <span className="min-w-0 break-words">{mergeNotice}</span>
-                    <button
-                      type="button"
-                      onClick={() => setMergeNotice(null)}
-                      aria-label="Dismiss"
-                      className={`shrink-0 rounded text-emerald-400 hover:text-emerald-200 ${FOCUS_RING}`}
-                    >
-                      ✕
-                    </button>
-                  </div>
-                )}
 
                 {taskCompactBanner && (
                   <div className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-emerald-800/60 bg-emerald-950/50 px-3 py-1.5 text-xs text-emerald-300">
@@ -1969,6 +1947,7 @@ export function WorkspaceView({
                     state={diffState}
                     taskState={selectedTask.state}
                     merged={selectedTask.merged || lastMerge?.task_id === selectedTask.id}
+                    branch={selectedTask.branch ?? null}
                     target={selectedTarget}
                     onRefresh={() => void loadDiff(selectedTask.id)}
                   />
@@ -2330,7 +2309,7 @@ export function WorkspaceView({
                 status={streamStatus}
                 filter={streamFilter}
                 onFilterChange={setStreamFilter}
-                emptyHint="Select a task or plan on the left, or watch live project events stream here."
+                emptyHint="Select a task or plan to inspect it, or watch the project's live events here."
               />
             </div>
           )}
@@ -3626,7 +3605,7 @@ function LiveStreamTerminal({
   }, [events, filter]);
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: "smooth" });
+    scrollToEnd(endRef.current);
   }, [filtered.length]);
 
   const isLive = status === "live";

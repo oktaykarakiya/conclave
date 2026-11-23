@@ -7,7 +7,7 @@ full guide once per session before acting.
 
 **Golden rules**
 - Never let work land unreviewed: `auto_merge` is off by default, so a green task waits on its
-  branch (`merged: false`). Read every change with `conclave_get_task_diff`, then
+  branch (`ready_to_merge: true`). Read every change with `conclave_get_task_diff`, then
   `conclave_merge_task` (if you turn auto-merge on, arm a checkpoint before the merge).
 - A project without a test command has no gate, so its tasks fail at once (`no_test_command`):
   give `baseline_test_command` to `conclave_attach_project` (or set

@@ -58,7 +58,7 @@ from ..engine.task_diff import (
     TaskDiffError,
     compute_task_diff,
 )
-from ..engine.task_merge import TaskMergeError, merge_task
+from ..engine.task_merge import TaskMergeError, merge_task, with_merge_state
 from ..engine.workflow_evolver import (
     REASON_MAX_CHARS,
     decide_workflow_proposal,
@@ -557,8 +557,9 @@ MCP_TOOLS: list[dict[str, Any]] = [
     _tool(
         "conclave_list_tasks",
         "List tasks for a project, newest first, optionally filtered by state. Each task's "
-        "merged is true once its change was merged into the target branch (a done task with "
-        "merged false waits on its branch for conclave_merge_task).",
+        "merged is true once its change was merged into the target branch; ready_to_merge is "
+        "true for a done task whose branch still holds a change the target lacks, waiting for "
+        "conclave_merge_task.",
         {
             "project_id": _prop("string", "Project ID."),
             "state": _prop(
@@ -605,8 +606,9 @@ MCP_TOOLS: list[dict[str, Any]] = [
         "conclave_get_task",
         'Get a task and its review state. Returns {"task": {...}, "checkpoints": [...], '
         '"verdicts": [...], "usage": {...}, "hitl": {...}}: the task itself (state, merged, '
-        "branch, request, plan, result_summary, ...; merged is true once its change was merged "
-        "into the target branch); its step checkpoints, each with only node_id, "
+        "ready_to_merge, branch, request, plan, result_summary, ...; merged is true once its "
+        "change was merged into the target branch, ready_to_merge while a done task's branch "
+        "still holds a change the target lacks); its step checkpoints, each with only node_id, "
         "attempt, status and git_tree_sha (include_checkpoints=true returns the full rows, "
         "artifacts included); its reviewer verdicts without their evidence (at most 100, oldest "
         "first; include_evidence=true adds each one's evidence, and conclave_get_task_verdicts "
@@ -2154,7 +2156,7 @@ async def call_mcp_tool(daemon: Daemon, name: str, args: dict[str, Any]) -> Any:
         state = TaskState(raw_state) if raw_state else None
         limit = max(1, min(_opt_int(args, "limit", 50), 500))
         tasks = await repo.list_tasks(daemon.db, project.id, state, limit=limit)
-        return [t.model_dump(mode="json") for t in await repo.with_merged(daemon.db, tasks)]
+        return [t.model_dump(mode="json") for t in await with_merge_state(daemon.db, tasks)]
 
     if name == "conclave_create_task":
         project = await _require_project(daemon, _opt_str(args, "project_id"))
@@ -2196,7 +2198,7 @@ async def call_mcp_tool(daemon: Daemon, name: str, args: dict[str, Any]) -> Any:
 
     if name == "conclave_get_task":
         task = await _require_task(daemon, _opt_str(args, "task_id"))
-        task = (await repo.with_merged(daemon.db, [task]))[0]
+        task = (await with_merge_state(daemon.db, [task]))[0]
         checkpoints = await repo.list_task_checkpoints(daemon.db, task.id)
         verdicts = await repo.list_verdicts(daemon.db, task.id, limit=100)
         usage = await repo.get_task_usage(daemon.db, task.id)
@@ -2997,7 +2999,7 @@ async def call_mcp_tool(daemon: Daemon, name: str, args: dict[str, Any]) -> Any:
         swarm_id = _opt_str(args, "swarm_id")
         if not swarm_id:
             raise McpToolError("swarm_id is required")
-        tasks = await repo.with_merged(
+        tasks = await with_merge_state(
             daemon.db, await repo.list_swarm_tasks(daemon.db, project.id, swarm_id)
         )
         counts: dict[str, int] = {}

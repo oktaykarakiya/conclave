@@ -128,12 +128,15 @@ export function TaskChanges({
   state,
   taskState,
   merged,
+  branch,
   target,
   onRefresh,
 }: {
   state: DiffState;
   taskState: string;
   merged: boolean;
+  /** The task's recorded branch, if it had one. */
+  branch: string | null;
   target: string;
   onRefresh: () => void;
 }) {
@@ -175,7 +178,9 @@ export function TaskChanges({
         ? "Nothing yet: the task has not started."
         : taskState === "failed" || taskState === "cancelled"
           ? "No change to show: the task's branch was removed when it stopped."
-          : "No change to show: the task has no worktree or branch.";
+          : taskState === "done" && branch
+            ? `Nothing left to merge: the branch ${branch} was merged or deleted outside Conclave.`
+            : "No change to show: the task has no worktree or branch.";
     return (
       <div className="rounded-lg border border-zinc-800 bg-zinc-950/50 px-3 py-6 text-center text-xs text-zinc-400">
         {why}

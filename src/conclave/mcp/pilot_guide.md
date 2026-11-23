@@ -674,9 +674,12 @@ add guidance with `conclave_interject_planning_message`, then `conclave_approve_
   ran, or at its gate when the command was removed while it ran (nothing was committed). Set
   `execution.baseline_test_command` (or `allow_no_test_command: true`) and approve it again
   (`conclave_approve_task`).
-- A `done` task with `merged: false` (in `conclave_get_task` and `conclave_list_tasks`; its
-  summary says `merged=False`) waits for you; `merged` turns true once a `task.merged` event (or a
-  `task.done` with `merged: true`) records the merge. `auto_merge` is off by default,
+- A `done` task with `ready_to_merge: true` (in `conclave_get_task` and `conclave_list_tasks`;
+  `merged: false`, its summary says `merged=False`) waits for you; `merged` turns true once a
+  `task.merged` event (or a `task.done` with `merged: true`) records the merge.
+  `ready_to_merge` is true only while its branch still holds a commit the target branch lacks: a
+  branch merged or deleted outside Conclave (by hand in git) leaves `merged: false` and
+  `ready_to_merge: false`, nothing to merge. `auto_merge` is off by default,
   so a green task stays on its branch until you read the diff and call `conclave_merge_task`. To
   merge automatically again, set `execution.auto_merge: true` in the global settings or per
   project. With `not auto-merged` in the summary, `test_integrity: block` held it even though
@@ -758,8 +761,8 @@ group for the first time.
   engines this host has.
 
 ### Tasks
-- `conclave_list_tasks` — find tasks, optionally filtered by state; `merged` tells a done task
-  that waits on its branch from one already merged.
+- `conclave_list_tasks` — find tasks, optionally filtered by state; `ready_to_merge` marks a
+  done task that waits on its branch, `merged` one already merged.
 - `conclave_create_task` — queue a coding or PR-review task (auto_approve=true runs it now).
 - `conclave_get_task` — read state, branch, result summary, checkpoint summaries and verdicts
   for one task (`include_checkpoints`, `include_evidence` for the bulk).

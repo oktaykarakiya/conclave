@@ -217,6 +217,83 @@ async def test_a_list_reads_the_merge_state_in_one_query(
     assert len(event_reads) == 1
 
 
+async def _done_on_branch(
+    db: Database, wm: WorktreeManager, client: httpx.AsyncClient, pid: str, title: str
+) -> str:
+    """A done, unmerged task whose branch ``conclave/<id>`` adds one commit to main."""
+    tid = await _new_task(client, pid, title)
+    worktree = await wm.create(tid, "main", f"conclave/{tid}")
+    (worktree / f"{title}.txt").write_text(f"{title}\n", encoding="utf-8")
+    await _git(worktree, "add", "-A")
+    await _git(worktree, "commit", "-m", title)
+    await wm.cleanup(tid)
+    await repo.finalize_task(
+        db, tid, state=TaskState.done, result_summary="completed in 1 attempt(s); merged=False"
+    )
+    await db.execute("UPDATE tasks SET branch = ? WHERE id = ?", (f"conclave/{tid}", tid))
+    return tid
+
+
+async def test_ready_to_merge_needs_a_branch_with_a_change_the_target_lacks(
+    client: httpx.AsyncClient, db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo_path, pid = await _project(client, tmp_path)
+    wm = WorktreeManager(repo_path, tmp_path / "home" / "projects" / pid / "worktrees")
+    waiting = await _done_on_branch(db, wm, client, pid, "waiting")
+    by_git = await _done_on_branch(db, wm, client, pid, "merged-in-git")
+    deleted = await _done_on_branch(db, wm, client, pid, "branch-deleted")
+    via_conclave = await _done_on_branch(db, wm, client, pid, "merged-by-conclave")
+    queued = await _new_task(client, pid, "queued")
+    # Merged by hand in git (the branch is kept), and a branch deleted outside Conclave.
+    await _git(repo_path, "merge", "--no-ff", "-m", "by hand", f"conclave/{by_git}")
+    await _git(repo_path, "branch", "-D", f"conclave/{deleted}")
+    resp = await client.post(f"/api/tasks/{via_conclave}/merge")
+    assert resp.status_code == 200, resp.text
+
+    git_calls: list[tuple[str, ...]] = []
+    from conclave.engine import task_merge
+
+    real_run_git = task_merge.run_git
+
+    async def counting(cwd: Path, *args: str, **kw: Any) -> Any:
+        git_calls.append(args)
+        return await real_run_git(cwd, *args, **kw)
+
+    monkeypatch.setattr(task_merge, "run_git", counting)
+    resp = await client.get(f"/api/projects/{pid}/tasks")
+    assert resp.status_code == 200, resp.text
+    rest = {t["id"]: (t["merged"], t["ready_to_merge"]) for t in resp.json()}
+    assert rest == {
+        waiting: (False, True),
+        by_git: (False, False),
+        deleted: (False, False),
+        via_conclave: (True, False),
+        queued: (False, False),
+    }
+    # One git call for the whole list.
+    assert [c[0] for c in git_calls] == ["for-each-ref"]
+    # MCP answers the same, for the list and for one task.
+    mcp = await _tool(client, "conclave_list_tasks", {"project_id": pid})
+    assert {t["id"]: (t["merged"], t["ready_to_merge"]) for t in mcp} == rest
+    for tid, (merged, ready) in rest.items():
+        one = (await client.get(f"/api/tasks/{tid}")).json()
+        assert (one["merged"], one["ready_to_merge"]) == (merged, ready)
+        task = (await _tool(client, "conclave_get_task", {"task_id": tid}))["task"]
+        assert (task["merged"], task["ready_to_merge"]) == (merged, ready)
+
+
+async def test_ready_to_merge_falls_back_to_the_branch_when_git_cannot_tell(
+    client: httpx.AsyncClient, db: Database, tmp_path: Path
+) -> None:
+    repo_path, pid = await _project(client, tmp_path)
+    wm = WorktreeManager(repo_path, tmp_path / "home" / "projects" / pid / "worktrees")
+    tid = await _done_on_branch(db, wm, client, pid, "no-target")
+    # The target branch is gone (renamed), so git cannot compare: a branch counts as ready.
+    await _git(repo_path, "branch", "-m", "main", "trunk")
+    one = (await client.get(f"/api/tasks/{tid}")).json()
+    assert (one["merged"], one["ready_to_merge"]) == (False, True)
+
+
 async def test_unknown_task_or_project_is_404_and_tool_error(client: httpx.AsyncClient) -> None:
     assert (await client.get("/api/tasks/nope")).status_code == 404
     assert (await client.get("/api/projects/nope/tasks")).status_code == 404

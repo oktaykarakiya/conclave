@@ -66,6 +66,8 @@ export interface Task {
   updated_at: string;
   /** Whether the task's change reached its target branch (from its merge events). */
   merged: boolean;
+  /** Done, not merged, and its branch still holds a change the target lacks (from git). */
+  ready_to_merge: boolean;
 }
 
 export interface EventRow {

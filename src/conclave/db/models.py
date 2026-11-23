@@ -225,6 +225,9 @@ class Task(BaseModel):
     # task API sets it from the task's events (repositories.with_merged); a row alone reads
     # False.
     merged: bool = False
+    # Whether the task waits for a merge: done, not merged, its branch still holding a commit the
+    # target lacks. Computed like merged (engine.task_merge.with_merge_state); a row reads False.
+    ready_to_merge: bool = False
 
     @classmethod
     def from_row(cls, row: Any) -> Task:
