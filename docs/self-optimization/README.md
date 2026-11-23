@@ -89,25 +89,28 @@ full gate is green.
   - W25: Claude Code is the only engine. opencode, its sandbox and its settings are removed; every
     model is `claude-code/<model>` (anything else is refused with a 4xx); migration 15 cleans
     every stored config (`specs/w25_remove_opencode.md`).
+- Run 3, part 7 (2026-11-23), the UI audit's blockers, done in chat (`RESULTS.md`, run 3 part 7):
+  - U1: a task's change and its merge in the UI (Changes tab, Merge into `<target>`), task states
+    in words with "Ready to merge" and "Merged" decided from the events and from git, built-in
+    presets without auto-merge (migration 16), a test command when attaching, failure banners in
+    plain words with the fix, keyboard access to tasks and nodes, no live controls on a finished
+    task, and a clear reason when Claude Code does not start.
 
 ## Remaining work, in order
 
 From 2026-11-23 the pilot does this work in chat rather than as Conclave tasks (owner's choice, for
 speed): the same gate, hidden tests and headless-browser checks, one change at a time.
 
-1. **UX blockers** from the UI audit:
-   - the diff and the merge in the UI;
-   - presets that turn auto-merge on;
-   - a model picker that is never sent;
-   - attaching without a test command;
-   - keyboard access to tasks and nodes.
-2. **Flows run as drawn.** Optional steps trigger on changed-file path patterns or visible size
+1. **Flows run as drawn.** Optional steps trigger on changed-file path patterns or visible size
    rules, never on words in the diff. No hidden per-task adding or dropping of steps.
-3. **The Conclave flow:** Conclave-specific knowledge per agent, and a last flow-review step whose
+2. **The Conclave flow:** Conclave-specific knowledge per agent, and a last flow-review step whose
    proposals are the user's decision. The rule-based evolver is removed.
-4. **`.conclave/`:** flows and knowledge saved in the repository, so a reinstall loses nothing.
-5. **MCP registry and grants:** each step is a full session with only the MCP servers it is granted.
-6. **Per-agent access:** today a worker's commands can read anything the operator can.
+3. **`.conclave/`:** flows and knowledge saved in the repository, so a reinstall loses nothing.
+4. **MCP registry and grants:** each step is a full session with only the MCP servers it is granted.
+5. **Per-agent access:** today a worker's commands can read anything the operator can.
+6. **The rest of the UI audit** (U2 to U5): a shared confirm dialog, focus-trapping dialogs and
+   drawers, contrast and text size, unsaved-changes guards, settings errors in view, phone layouts
+   for Agent Studio and History, the canvas's fit and overlays, and a light theme (owner's call).
 7. **The two open items in `backlog.md`:**
    - a persona-first prompt-order A/B, which needs a second engine;
    - staggered parallel reviewers, which needs a usage measurement first.
@@ -143,6 +146,7 @@ then merges; deploy between waves when the daemon's other project is idle):
 | F | W24 sandboxed opencode workers (`specs/w24_opencode_home_sandbox.md`) | found while checking the owner's isolation requirement: opencode workers filed their sessions in the operator's own opencode history (1,507 of 3,560 sessions), loaded the operator's global config and instructions, and could read every stored credential |
 | F | W24b sandbox hardening (`specs/w24b_sandbox_hardening.md`) | an automated security review of W24, checked by the pilot: other providers' credential copies readable, host processes visible, the daemon's opencode config passed through; found while checking: a stopped worker's or gate command's detached and SIGTERM-ignoring processes survived |
 | G | W25 remove opencode (`specs/w25_remove_opencode.md`) | owner decision 2026-11-23: Claude Code is the only engine; opencode's provider, sandbox, settings and stored values go, and every model names its engine |
+| H | U1 UX blockers (in chat, no task spec) | the pilot's audit of the web UI (217 screenshots, desktop and phone, dark and light): no diff or merge in the UI, presets that merged unreviewed, a model picker that was never sent, a first task that failed without saying why, no keyboard access to tasks and nodes |
 
 Deferred with reasons: persona-first prompt order (it only helps prefix-cached engines; Claude Code
 sends the prompt as one block, so there is nothing to gain there, and a DeepSeek A/B needs a funded

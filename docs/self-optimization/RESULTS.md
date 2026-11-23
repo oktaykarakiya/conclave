@@ -444,3 +444,69 @@ The pilot's checks:
 Run 3 in all: 22 tasks, 637.68 reported. The flow work, the UX waves, the `.conclave/` copy, MCP
 grants and per-agent access continue in chat (owner, 2026-11-23): faster than a full review panel
 per change, with the same gate and the pilot's browser checks.
+
+## Run 3, part 7 (2026-11-23) — the UI audit's blockers (U1, in chat)
+
+The owner asked for an impeccable UI and for the remaining work to be done in chat. The pilot
+audited the web UI first (217 screenshots: every view at 1440 and 390 px, dark and light, plus
+keyboard, contrast and console measurements) and found 5 blockers and 19 major issues. This part
+fixes the blockers and three of the major ones. A helper agent implemented them in a worktree;
+the pilot reviewed the diff, ran the gate and checked every changed screen in headless Chromium,
+then fixed what those checks found.
+
+What changed:
+- **The last step of a task is in the UI.** A Changes tab shows the files, their +/- counts and a
+  unified diff per file; a done task opens on a "Ready to merge" banner with **Merge into
+  `<target>`**, confirmed in a dialog that names the branch and the target and shows the server's
+  refusal (a conflict says what to do next). Cards and the header say Ready to merge, Merged or
+  Done, and every other state in words (Running, Failed, Cancelled).
+- **Merge state comes from the server:** each task has `merged` (from its merge events, or a merge
+  summary once events are pruned; one query per list) and `ready_to_merge` (done, not merged, and
+  its branch still holds a commit the target lacks: one `git for-each-ref --no-merged` per list).
+  A branch merged or deleted outside Conclave reads "Done · nothing to merge". REST and MCP agree.
+- **Built-in presets no longer turn auto-merge on** (migration 16 fixes the stored rows by name;
+  operator-published presets and every project's own settings are untouched). The Settings hint
+  says what On and Off do and that the built-in default is Off.
+- **Attaching asks for the green gate:** a test command, an optional setup command, or "Run
+  without a test command" on purpose (REST and `conclave_attach_project` take the same fields).
+- **Failures say why, where and what next:** a banner with the reason in plain words (settings by
+  their labels, never their keys), the stage it stopped at, the engine's own words, the stages
+  that ran, Retry with what it reuses, and a fix button ("Set a test command" opens Settings on the
+  field). A finished task shows no live controls.
+- **Claude Code that does not start** (a broken binary, a refused flag, no login) fails the task at
+  once as `engine_not_started` with its first line of output and what to check, instead of an
+  unhandled exception from writing the prompt to a closed pipe.
+- **The composer's model picker is gone** (it was never sent): a read-only "Developer model" line
+  links to Agent Studio.
+- **Keyboard:** task and plan cards are buttons, canvas nodes open with Enter or Space, dialogs
+  keep Tab inside, close on Escape and give focus back.
+
+Found and fixed by the pilot's browser checks, after the helper's own:
+- On a phone the Workspace opened scrolled to its bottom: four live logs autoscrolled with
+  `scrollIntoView`, which also scrolls the page. They now scroll only their own box.
+- A task merged by hand in git still showed "Ready to merge" on its card (the cards only knew a
+  branch name was recorded): hence `ready_to_merge` from git, above. One such task was in the live
+  data.
+- On a phone the inspector's title was cut to two letters and its badge wrapped onto three lines.
+- After a conflict the dialog still offered the merge that had just failed.
+- Raw states (`in_progress`) beside the new labels; a wrapped composer placeholder; a clipped
+  PR-branch placeholder; a duplicate merge notice.
+
+The pilot's checks:
+- **Full gate** on the committed branch: ruff and mypy clean, 1523 passed and 1 skipped (32 new),
+  tsc clean, vitest 54 passed (39 new); the SPA bundle rebuilt byte-identical.
+- **Scratch daemon** with a stand-in `claude` CLI that completes tasks without a model (planner,
+  reviewers and a developer that edits files), so every outcome ran for real: ready to merge,
+  merged through the UI, a merge conflict, a branch deleted outside Conclave, Claude Code not
+  starting, out of attempts, cancelled, running, and a project without a test command.
+- **Headless Chromium**, all of those screens at 1440 and 390 px, dark and light: no console
+  errors (except the browser's log of the deliberate 409), failed requests or horizontal overflow,
+  and no banner text below WCAG AA contrast or under 11 px. Keyboard: Tab reaches a card and
+  Enter opens it, Tab reaches Merge, the dialog keeps focus and Escape returns it; a canvas node
+  opens with Enter. The Attach dialog checks its gate and focuses the field. Settings and Agent
+  Studio were re-checked for regressions.
+- **Migration 16 on a copy of the live data:** the three built-in presets lose `auto_merge` (one
+  description reworded), `global-defaults` and every project's settings are unchanged, and the
+  merged state of 33 tasks is right (one task merged outside Conclave reads Done).
+
+Still open from the audit (U2 to U5): see the README's remaining work.
