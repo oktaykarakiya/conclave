@@ -14,15 +14,16 @@ from .config import workflow_templates
 from .db import Database, StoreItemKind
 from .db import repositories as repo
 
+# No built-in preset sets execution.auto_merge: attaching with one keeps the built-in default
+# (off), so a green task waits on its branch for a person to read the diff and merge it.
 _BUILT_IN_CONFIG_PRESETS: dict[str, tuple[str, list[str], dict[str, Any]]] = {
     "default-balanced": (
-        "Balanced single-flight execution with auto-merge and full green-gate enforcement.",
+        "Balanced single-flight execution with full green-gate enforcement.",
         ["default", "balanced", "green-gate"],
         {
             "execution": {
                 "max_parallel_tasks": 1,
                 "parallel_reviewers": False,
-                "auto_merge": True,
                 "require_full_green": True,
             }
         },
@@ -34,7 +35,6 @@ _BUILT_IN_CONFIG_PRESETS: dict[str, tuple[str, list[str], dict[str, Any]]] = {
             "execution": {
                 "max_parallel_tasks": 4,
                 "parallel_reviewers": True,
-                "auto_merge": True,
                 "require_full_green": True,
             }
         },
@@ -46,7 +46,6 @@ _BUILT_IN_CONFIG_PRESETS: dict[str, tuple[str, list[str], dict[str, Any]]] = {
             "execution": {
                 "max_parallel_tasks": 2,
                 "parallel_reviewers": True,
-                "auto_merge": True,
                 "require_full_green": True,
             },
             "experimental": {

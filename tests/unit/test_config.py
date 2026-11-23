@@ -202,7 +202,9 @@ def test_interaction_log_retention_is_a_bounded_strict_integer() -> None:
             load_project_config({"system": {"interaction_log_retention_days": bad}})
 
 
-def test_builtin_config_presets_keep_auto_merge_on() -> None:
+def test_builtin_config_presets_leave_auto_merge_off() -> None:
+    """No built-in preset sets auto_merge, so attaching with one keeps the built-in default (off):
+    a green task waits on its branch to be read and merged."""
     from conclave.bootstrap import _BUILT_IN_CONFIG_PRESETS
 
     assert set(_BUILT_IN_CONFIG_PRESETS) == {
@@ -210,9 +212,10 @@ def test_builtin_config_presets_keep_auto_merge_on() -> None:
         "high-throughput-swarm",
         "strict-tdd-audit",
     }
-    for name, (_, _, payload) in _BUILT_IN_CONFIG_PRESETS.items():
-        assert payload["execution"]["auto_merge"] is True, name
-        assert load_project_config(payload).execution.auto_merge is True, name
+    for name, (description, _, payload) in _BUILT_IN_CONFIG_PRESETS.items():
+        assert "auto_merge" not in payload["execution"], name
+        assert "auto-merge" not in description, name
+        assert load_project_config(payload).execution.auto_merge is False, name
 
 
 # --- context (prompt bulk limits) --------------------------------------------

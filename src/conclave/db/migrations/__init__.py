@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ...config import GLOBAL_DEFAULTS_PRESET, apply_project_overrides
+from ...util import now_iso
 
 logger = logging.getLogger("conclave.db.migrations")
 
@@ -702,6 +703,67 @@ async def _claude_code_only_configs(conn: Any) -> None:
     logger.info("cleaned stored configs for the Claude Code engine: %d row(s) changed", changed)
 
 
+# Migration 16 — the built-in config presets no longer turn auto-merge on: a data step removes
+# execution.auto_merge from each one still as seeded (see _builtin_presets_without_auto_merge).
+_SQL_016 = """
+INSERT OR IGNORE INTO pending_data_migrations(version) VALUES (16);
+"""
+
+# The config presets the daemon seeds (bootstrap._BUILT_IN_CONFIG_PRESETS), as of v16.
+_V16_PRESETS = ("default-balanced", "high-throughput-swarm", "strict-tdd-audit")
+# A seeded description that named auto-merge, and what it reads without it.
+_V16_DESCRIPTIONS = {
+    "Balanced single-flight execution with auto-merge and full green-gate enforcement.": (
+        "Balanced single-flight execution with full green-gate enforcement."
+    ),
+}
+
+
+async def _builtin_presets_without_auto_merge(conn: Any) -> None:
+    """v16: remove ``execution.auto_merge`` from each built-in config preset.
+
+    The seeded presets set it to ``true``, so attaching with one (the attach dialog's default)
+    merged every green task unreviewed. Seeding only inserts what is missing, so the rows an
+    older daemon seeded are fixed here: each ``config_preset`` store item still flagged
+    ``built_in`` and named like a seeded preset loses the key (and an ``execution`` section left
+    empty), and a seeded description that named auto-merge is reworded. A preset an operator
+    published under one of those names is no longer built-in and is left as it is, as are
+    ``global-defaults`` and every project's stored settings: a project that stores
+    ``auto_merge`` keeps it. Idempotent: a second run finds nothing to change.
+    """
+    marks = ", ".join("?" * len(_V16_PRESETS))
+    cur = await conn.execute(
+        "SELECT id, name, description, payload_json FROM store_items "
+        f"WHERE kind = 'config_preset' AND built_in = 1 AND name IN ({marks})",
+        _V16_PRESETS,
+    )
+    changed = 0
+    for row in list(await cur.fetchall()):
+        payload = _json_object(row["payload_json"])
+        execution = payload.get("execution") if payload is not None else None
+        removed = isinstance(execution, dict) and "auto_merge" in execution
+        if payload is not None and isinstance(execution, dict) and removed:
+            del execution["auto_merge"]
+            if not execution:
+                del payload["execution"]
+        description = _V16_DESCRIPTIONS.get(row["description"], row["description"])
+        if not removed and description == row["description"]:
+            continue
+        await conn.execute(
+            "UPDATE store_items SET payload_json = ?, description = ?, updated_at = ? "
+            "WHERE id = ?",
+            (
+                json.dumps(payload) if removed else row["payload_json"],
+                description,
+                now_iso(),
+                row["id"],
+            ),
+        )
+        changed += 1
+        logger.info("built-in config preset %s: removed execution.auto_merge", row["name"])
+    logger.info("built-in config presets without auto-merge: %d row(s) changed", changed)
+
+
 MIGRATIONS: list[Migration] = [
     Migration(version=1, name="initial_schema", sql=_SQL_001),
     Migration(version=2, name="add_ai_enriched_to_repo_knowledge", sql=_SQL_002),
@@ -727,5 +789,11 @@ MIGRATIONS: list[Migration] = [
         name="claude_code_only_configs",
         sql=_SQL_015,
         run=_claude_code_only_configs,
+    ),
+    Migration(
+        version=16,
+        name="builtin_presets_without_auto_merge",
+        sql=_SQL_016,
+        run=_builtin_presets_without_auto_merge,
     ),
 ]

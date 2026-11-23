@@ -112,7 +112,9 @@ async def _database_at_v14(path: Path, monkeypatch: pytest.MonkeyPatch) -> Datab
     database = Database(path)
     await database.connect()
     assert await database.fetchval("SELECT MAX(version) FROM schema_version") == 14
-    monkeypatch.setattr("conclave.db.database.MIGRATIONS", MIGRATIONS)
+    # Up to this migration: later ones (16 changes the built-in presets) have tests of their own.
+    up_to_15 = [m for m in MIGRATIONS if m.version <= 15]
+    monkeypatch.setattr("conclave.db.database.MIGRATIONS", up_to_15)
     return database
 
 
