@@ -26,7 +26,7 @@ from typing import Any, Protocol
 
 from .base import UNKNOWN_SESSION_RE, AgentResult, OnChunk, Provider, QuotaExhausted
 from .profiles import ResolvedProfile
-from .router import Engine, resolve_engine
+from .router import current_router, resolve_engine
 
 logger = logging.getLogger("conclave.providers.quota")
 
@@ -58,18 +58,14 @@ def iso_utc(value: datetime | None) -> str | None:
     return value.astimezone(UTC).isoformat() if value is not None else None
 
 
-def quota_key(provider: Provider, profile: ResolvedProfile) -> tuple[str, str]:
-    """``(engine, key)`` of the account a dispatch of *profile* on *provider* draws on.
+def quota_key(profile: ResolvedProfile) -> tuple[str, str]:
+    """``(engine, key)`` of the account a dispatch of *profile* draws on.
 
     Every Claude Code dispatch runs as the router's one ``claude-code`` profile on the host's
-    login, so they all share a key. opencode dispatches share one per profile and model provider
-    (``opencode/deepseek``): each provider has its own account and limits.
+    login, so they all share a key.
     """
-    engine, model = resolve_engine(profile.model, getattr(provider, "default", Engine.opencode))
-    if engine == Engine.claude:
-        return str(Engine.claude), "claude-code"
-    provider_prefix = model.split("/", 1)[0] if model and "/" in model else "default"
-    return str(Engine.opencode), f"{profile.name}/{provider_prefix}"
+    engine, _ = resolve_engine(profile.model)
+    return str(engine), "claude-code"
 
 
 @dataclass(frozen=True)
@@ -308,8 +304,12 @@ async def dispatch_with_quota(
     session is this function's job. It knows only the totals of the runs it made itself, so a
     session the caller's profile already continued would have its first run charged the whole
     running total of that session's earlier runs.
+
+    Every run goes to :func:`~conclave.providers.router.current_router` of *provider*: a router a
+    hot reload kept (the daemon's) is replaced by one of the reloaded code.
     """
-    engine, key = quota_key(provider, profile)
+    provider = current_router(provider)
+    engine, key = quota_key(profile)
     session_id: str | None = None  # the interrupted session to continue
     interrupted: AgentResult | None = None
     reported: float | None = None  # the running total the session's last run reported

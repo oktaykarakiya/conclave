@@ -10,7 +10,7 @@ from typing import IO, Any
 import uvicorn
 
 from .db import Database
-from .providers import EngineRouter, Provider, parse_engine
+from .providers import EngineRouter, Provider
 from .runtime import Daemon
 from .web import create_app
 
@@ -70,15 +70,9 @@ def acquire_daemon_lock(home: Path) -> IO[str]:
 
 
 def make_provider() -> Provider:
-    """Build the engine router. ``CONCLAVE_ENGINE`` picks the default engine (opencode unless
-    set to ``claude``); an agent whose model is ``claude-code/<model>`` always runs on the
-    Claude Code CLI, so engines can be mixed per agent."""
-    try:
-        default = parse_engine(os.environ.get("CONCLAVE_ENGINE"))
-    except ValueError as exc:
-        print(f"[conclave] error: CONCLAVE_ENGINE: {exc}", file=sys.stderr)
-        raise SystemExit(2) from None
-    return EngineRouter(default)
+    """Build the engine router: each agent runs on the engine its model names
+    (``claude-code/<model>``: the Claude Code CLI, the only engine)."""
+    return EngineRouter()
 
 
 def cli() -> None:

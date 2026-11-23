@@ -1,17 +1,17 @@
 """A stopped agent CLI or shell command leaves no process behind, and stops nothing else.
 
-A cancel or a timeout of an opencode dispatch (in the worker sandbox and without it), of a Claude
-Code dispatch and of a ``run_shell`` command ends every process the stopped command started:
+A cancel or a timeout of a Claude Code dispatch and of a ``run_shell`` command ends every process
+the stopped command started:
 
-- a child in a session of its own, while its parent lives on (as opencode's bash tool starts a
-  command);
+- a child in a session of its own, while its parent lives on (as an agent's shell tool may start
+  a command);
 - a daemonized child, whose parent has exited;
 - a child that ignores SIGTERM.
 
 A concurrent command's processes (another run token) and a process Conclave did not start live
-on. A fake ``opencode``, a fake ``claude`` and a shell command each start those three children,
-and every process carries a mark (``processes.MARK_ENV``) by which the test finds it on the
-host, also inside the sandbox's own PID namespace. The real CLIs never start. Linux only.
+on. A fake ``claude`` and a shell command each start those three children, and every process
+carries a mark (``processes.MARK_ENV``) by which the test finds it on the host. The real CLI
+never starts. Linux only.
 """
 
 from __future__ import annotations
@@ -28,23 +28,15 @@ from typing import Any
 
 import pytest
 
-from conclave.config import ArgMode, WorkerSandbox
+from conclave.config import ArgMode
 from conclave.engine.gitio import CANCELLED_EXIT_CODE, run_shell
-from conclave.providers import AgentResult, opencode_cli
+from conclave.providers import AgentResult
 from conclave.providers.claude_cli import ClaudeCliProvider
-from conclave.providers.opencode_cli import OpenCodeCliProvider
 from conclave.providers.profiles import ResolvedProfile
-from conclave.providers.sandbox import sandbox_status
 from processes import MARK_ENV, Process, alive, ignores_sigterm, kill_marked, marked
 from waits import wait_until
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="finds processes in /proc")
-
-_SANDBOX = sandbox_status() if sys.platform == "linux" else None
-needs_bwrap = pytest.mark.skipif(
-    _SANDBOX is None or not _SANDBOX.available,
-    reason=f"the worker sandbox is unavailable here: {_SANDBOX.reason if _SANDBOX else ''}",
-)
 
 _SLEEP = "import time; time.sleep(300)"
 # Starts the three children, each marked "<the command's mark>:<kind>"; its process lives on.
@@ -59,7 +51,7 @@ def start(kind, code, **options):
     return subprocess.Popen([sys.executable, "-c", code], env=env, **options)
 
 
-# In a session of its own, as opencode's bash tool starts a command; this process lives on.
+# In a session of its own, as an agent's shell tool may start a command; this process lives on.
 start("session", {_SLEEP!r}, start_new_session=True)
 # Daemonized: the launcher starts it in a session of its own and exits.
 daemon = {{**os.environ, {MARK_ENV!r}: MARK + ":daemon"}}
@@ -80,8 +72,7 @@ _CHILD_KINDS = ("session", "daemon", "stubborn")
 class _Host:
     root: Path
     worktree: Path
-    opencode: Path  # the fake CLIs
-    claude: Path
+    claude: Path  # the fake CLI
     children: Path  # the shell command's script
     # Unique to this test, also across test sessions running at once on this host.
     run_id: str = field(default_factory=lambda: uuid.uuid4().hex)
@@ -91,20 +82,7 @@ class _Host:
 
 
 @pytest.fixture
-def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Host]:
-    # Temporary operator folders: a sandboxed dispatch mounts Conclave's own over them.
-    for var in [name for name in os.environ if name.startswith("OPENCODE_")]:
-        monkeypatch.delenv(var)
-    monkeypatch.delenv("CONCLAVE_BWRAP_BIN", raising=False)
-    for var, folder in (
-        ("HOME", "home"),
-        ("XDG_CONFIG_HOME", "config"),
-        ("XDG_DATA_HOME", "data"),
-        ("XDG_STATE_HOME", "state"),
-        ("CONCLAVE_HOME", "conclave"),
-    ):
-        (tmp_path / folder).mkdir()
-        monkeypatch.setenv(var, str(tmp_path / folder))
+def host(tmp_path: Path) -> Iterator[_Host]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     header = f"#!{sys.executable}\nimport json, sys, time\n"
@@ -112,18 +90,13 @@ def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Host]:
     host = _Host(
         root=tmp_path,
         worktree=tmp_path / "worktree",
-        opencode=bin_dir / "opencode",
         claude=bin_dir / "claude",
         children=bin_dir / "children.py",
     )
     host.worktree.mkdir()
-    debug = "if sys.argv[1:3] == ['debug', 'config']:\n    print('{}')\n    sys.exit(0)\n"
-    host.opencode.write_text(header + debug + run, encoding="utf-8")
     host.claude.write_text(header + run, encoding="utf-8")
     host.children.write_text(_CHILDREN + "\ntime.sleep(300)\n", encoding="utf-8")
-    for script in (host.opencode, host.claude):
-        script.chmod(0o755)
-    monkeypatch.setattr(opencode_cli, "_OPENCODE_BIN", str(host.opencode))
+    host.claude.chmod(0o755)
     yield host
     kill_marked(host.mark(""))  # whatever a failed test left behind
 
@@ -137,7 +110,7 @@ def _agent(profile: ResolvedProfile, provider: Any) -> _Command:
         host: _Host, mark: str, cancel: asyncio.Event, timeout_seconds: int
     ) -> AgentResult:
         result: AgentResult = await provider().run_agent(
-            # The mark reaches the CLI as a profile's extra_env does; cli is Claude Code's only.
+            # The mark reaches the CLI as a profile's extra_env does.
             profile=replace(profile, extra_env={MARK_ENV: mark}, cli=str(host.claude)),
             prompt="hi",
             timeout_seconds=timeout_seconds,
@@ -147,17 +120,6 @@ def _agent(profile: ResolvedProfile, provider: Any) -> _Command:
         return result
 
     return run
-
-
-def _opencode(sandbox: WorkerSandbox) -> _Command:
-    profile = ResolvedProfile(
-        name="opencode",
-        arg_mode=ArgMode.inherit,
-        model="deepseek/deepseek-chat",
-        isolated=True,
-        sandbox=sandbox,
-    )
-    return _agent(profile, OpenCodeCliProvider)
 
 
 async def _shell(
@@ -176,8 +138,6 @@ _CLAUDE = _agent(
     ResolvedProfile(name="claude-code", arg_mode=ArgMode.flag, model="opus"), ClaudeCliProvider
 )
 _COMMANDS = [
-    pytest.param(_opencode(WorkerSandbox.required), id="opencode-sandboxed", marks=needs_bwrap),
-    pytest.param(_opencode(WorkerSandbox.off), id="opencode"),
     pytest.param(_CLAUDE, id="claude-code"),
     pytest.param(_shell, id="run_shell"),
 ]
@@ -212,8 +172,7 @@ def _start_the_timeout_once_ready(
 
     async def exec_(*args: Any, **kwargs: Any) -> asyncio.subprocess.Process:
         process = await spawn_exec(*args, **kwargs)
-        if "debug" not in args:  # not an opencode discovery
-            await when_ready(kwargs)
+        await when_ready(kwargs)
         return process
 
     async def shell(*args: Any, **kwargs: Any) -> asyncio.subprocess.Process:
@@ -256,7 +215,7 @@ async def test_a_stop_ends_every_process_of_the_command_and_no_other(
     try:
         cancel = asyncio.Event()
         stopped = asyncio.create_task(command(host, mark, cancel, 1 if how == "timeout" else 120))
-        # The CLI or shell (and bubblewrap) with its children, once they all run.
+        # The CLI or shell with its children, once they all run.
         processes = await wait_until(lambda: seen.get("all"), "the command never ran")
         if how == "cancel":
             cancel.set()

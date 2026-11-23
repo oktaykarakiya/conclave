@@ -67,32 +67,36 @@ def test_global_layer_sits_between_builtin_and_project() -> None:
 
 
 def test_agent_overrides_merge_key_by_key_across_layers() -> None:
-    global_layer = {"agent_overrides": {"tester": {"model": "g/tester", "effort": "max"}}}
-    project_layer = {"agent_overrides": {"tester": {"model": "p/tester"}}}
+    global_layer = {
+        "agent_overrides": {"tester": {"model": "claude-code/g-tester", "effort": "max"}}
+    }
+    project_layer = {"agent_overrides": {"tester": {"model": "claude-code/p-tester"}}}
 
     tester = resolve_agent(load_layered_config(global_layer, project_layer), "tester")
 
-    assert tester.model == "p/tester"
+    assert tester.model == "claude-code/p-tester"
     assert tester.effort == "max"
 
 
 def test_global_agent_defaults_reach_every_agent() -> None:
-    cfg = load_layered_config({"agent_defaults": {"model": "g/default", "effort": "high"}}, {})
+    cfg = load_layered_config(
+        {"agent_defaults": {"model": "claude-code/g-default", "effort": "high"}}, {}
+    )
 
     reviewer = resolve_agent(cfg, "reviewer")
-    assert (reviewer.model, reviewer.effort) == ("g/default", "high")
+    assert (reviewer.model, reviewer.effort) == ("claude-code/g-default", "high")
 
 
 def test_a_global_agent_override_beats_the_project_agent_defaults() -> None:
     """Per-agent overrides apply last, so a global agent_overrides entry wins over any layer's
     agent_defaults for that agent; other agents get the project's defaults."""
     cfg = load_layered_config(
-        {"agent_overrides": {"reviewer": {"model": "g/reviewer"}}},
-        {"agent_defaults": {"model": "p/default"}},
+        {"agent_overrides": {"reviewer": {"model": "claude-code/g-reviewer"}}},
+        {"agent_defaults": {"model": "claude-code/p-default"}},
     )
 
-    assert resolve_agent(cfg, "reviewer").model == "g/reviewer"
-    assert resolve_agent(cfg, "tester").model == "p/default"
+    assert resolve_agent(cfg, "reviewer").model == "claude-code/g-reviewer"
+    assert resolve_agent(cfg, "tester").model == "claude-code/p-default"
 
 
 @pytest.mark.parametrize(
@@ -109,7 +113,7 @@ def test_an_agent_override_that_does_not_validate_is_refused(override: dict[str,
     with pytest.raises(ValueError, match=r"agent_overrides\.reviewer"):
         apply_global_overrides(None, patch)
 
-    valid = {"agent_overrides": {"reviewer": {"timeout_minutes": 5, "model": "x/y"}}}
+    valid = {"agent_overrides": {"reviewer": {"timeout_minutes": 5, "model": "claude-code/x-y"}}}
     _, delta = apply_project_overrides(None, None, valid)
     assert delta == valid
     _, payload = apply_global_overrides(None, valid)
@@ -205,7 +209,7 @@ def test_only_a_patch_naming_another_branch_moves_the_project() -> None:
 
 GLOBAL = {
     "execution": {"review_rounds_max": 7},
-    "agent_defaults": {"model": "g/default"},
+    "agent_defaults": {"model": "claude-code/g-default"},
     "agent_overrides": {"tester": {"effort": "max"}},
 }
 
@@ -254,12 +258,12 @@ def test_lists_and_the_workflow_are_compared_whole() -> None:
 
 
 def test_a_new_map_entry_is_kept_whole() -> None:
-    effective = load_layered_config(None, {"agent_overrides": {"pm": {"model": "a/b"}}})
+    effective = load_layered_config(None, {"agent_overrides": {"pm": {"model": "claude-code/a-b"}}})
     inherited = ConclaveConfig().model_dump(mode="json")
 
     delta = config_delta(effective.model_dump(mode="json"), inherited)
 
-    assert delta == {"agent_overrides": {"pm": {"model": "a/b"}}}
+    assert delta == {"agent_overrides": {"pm": {"model": "claude-code/a-b"}}}
 
 
 def test_null_is_a_value_not_a_delete_marker() -> None:
@@ -286,7 +290,7 @@ def test_resetting_the_workflow_over_a_global_one_is_stored_as_null() -> None:
 
 
 def test_unset_removes_a_project_only_entry_and_prunes_emptied_parents() -> None:
-    stored = {"agent_overrides": {"reviewer": {"model": "p/reviewer"}}}
+    stored = {"agent_overrides": {"reviewer": {"model": "claude-code/p-reviewer"}}}
 
     _, delta = apply_project_overrides(GLOBAL, stored, unset=["agent_overrides.reviewer"])
 
@@ -295,7 +299,7 @@ def test_unset_removes_a_project_only_entry_and_prunes_emptied_parents() -> None
 
 def test_unset_removes_a_single_field_so_it_inherits_again() -> None:
     stored = {
-        "agent_overrides": {"tester": {"model": "p/tester", "effort": "low"}},
+        "agent_overrides": {"tester": {"model": "claude-code/p-tester", "effort": "low"}},
         "execution": {"review_rounds_max": 9},
     }
 
@@ -305,7 +309,7 @@ def test_unset_removes_a_single_field_so_it_inherits_again() -> None:
         unset=["agent_overrides.tester.effort", "execution.review_rounds_max"],
     )
 
-    assert delta == {"agent_overrides": {"tester": {"model": "p/tester"}}}
+    assert delta == {"agent_overrides": {"tester": {"model": "claude-code/p-tester"}}}
     assert resolve_agent(effective, "tester").effort == "max"  # inherited from global
     assert effective.execution.review_rounds_max == 7
 
@@ -354,8 +358,8 @@ def test_patch_leaf_paths() -> None:
 NORMALISE_GLOBAL: dict[str, Any] = {
     "execution": {"target_branch": "develop", "review_rounds_max": 6},
     "experimental": {"auto_planner_char_threshold": 250},
-    "agent_defaults": {"model": "g/default", "effort": "high"},
-    "agent_overrides": {"reviewer": {"model": "g/reviewer"}},
+    "agent_defaults": {"model": "claude-code/g-default", "effort": "high"},
+    "agent_overrides": {"reviewer": {"model": "claude-code/g-reviewer"}},
 }
 
 
@@ -372,10 +376,10 @@ LEGACY_SHAPES: dict[str, dict[str, Any]] = {
         "experimental": {"auto_planner_char_threshold": 250},
     },
     "agent_overrides": {
-        "agent_defaults": {"model": "g/default", "timeout_minutes": 30},
+        "agent_defaults": {"model": "claude-code/g-default", "timeout_minutes": 30},
         "agent_overrides": {
-            "reviewer": {"model": "g/reviewer", "effort": "max"},
-            '"architect-as-planner"': {"model": "p/planner"},
+            "reviewer": {"model": "claude-code/g-reviewer", "effort": "max"},
+            '"architect-as-planner"': {"model": "claude-code/p-planner"},
         },
     },
     "custom_workflow": {"workflow": _workflow("tdd_loop"), "agent_defaults": {"effort": "high"}},

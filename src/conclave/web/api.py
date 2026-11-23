@@ -1,8 +1,8 @@
 """REST API — the sole control surface for Conclave.
 
-Thin handlers over the repository layer + runtime. Model/provider selection and auth
-are owned by opencode; repo context comes from each project's AGENTS.md, so there are
-no engine-profile, secret, or repo-knowledge endpoints here.
+Thin handlers over the repository layer + runtime. Claude Code authenticates through its own
+login; repo context comes from each project's AGENTS.md, so there are no engine-profile,
+secret, or repo-knowledge endpoints here.
 """
 
 from __future__ import annotations
@@ -31,13 +31,13 @@ from ..config import (
     create_project_with_config,
     deep_merge,
     load_global_overrides,
-    load_project_config,
     normalize_config_keys,
     patched_branch,
     resolve_project_config,
     save_global_config,
     save_project_config,
     save_project_workflow,
+    validate_config_preset,
     workflow_templates,
 )
 from ..db import (
@@ -1500,12 +1500,12 @@ async def publish_store_item(
         try:
             WorkflowGraph.model_validate(clean_payload)
         except ValidationError as exc:
-            raise HTTPException(status_code=422, detail=exc.errors()) from exc
+            raise _invalid_config(exc) from exc
     elif body.kind == StoreItemKind.config_preset:
         try:
-            load_project_config(clean_payload)
-        except ValidationError as exc:
-            raise HTTPException(status_code=422, detail=exc.errors()) from exc
+            validate_config_preset(clean_payload)
+        except ValueError as exc:
+            raise _invalid_config(exc) from exc
     elif body.kind == StoreItemKind.agent:
         role = str(clean_payload.get("role") or "conditional")
         persona_md = str(clean_payload.get("persona_md") or "").strip()

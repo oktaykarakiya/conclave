@@ -614,7 +614,7 @@ export default function App() {
 
 type ClosedGate = EngineQuotaGate & { resumes_at: string };
 
-/** "Claude Code" for the Claude Code account, else the gate's key (e.g. "opencode/deepseek"). */
+/** "Claude Code" for the Claude Code account, else the gate's key. */
 function engineLabel(key: string): string {
   return key === "claude-code" ? "Claude Code" : key;
 }

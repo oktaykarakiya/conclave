@@ -674,19 +674,12 @@ def _bash_timeout_env(timeout_seconds: int) -> dict[str, str]:
 
 def _resolve_cli_exec(cli: str, args: list[str]) -> tuple[str, list[str]]:
     """On Windows, invoke ``.py`` CLI scripts through ``sys.executable`` if present,
-    and resolve PATH commands (preferring native ``.exe`` over ``.cmd`` shims)."""
+    and resolve PATH commands (a ``.cmd`` or ``.bat`` shim included) to their full path."""
     if os.name == "nt" and cli.lower().endswith(".py") and Path(cli).is_file():
         return sys.executable, [cli, *args]
     if os.name == "nt" and not Path(cli).is_file():
         resolved = shutil.which(cli)
         if resolved:
-            res_path = Path(resolved)
-            if res_path.suffix.lower() in (".cmd", ".bat"):
-                native_exe = (
-                    res_path.parent / "node_modules" / "opencode-ai" / "bin" / "opencode.exe"
-                )
-                if native_exe.is_file():
-                    return str(native_exe), args
             return resolved, args
     return cli, args
 

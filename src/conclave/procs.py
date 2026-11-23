@@ -1,11 +1,11 @@
 """Stopping a process completely: every process of a stopped agent CLI or shell command.
 
-Each process Conclave starts and may stop early (an agent CLI run, its retries and resumes, an
-opencode discovery or effort probe, a ``run_shell`` command) starts in a session of its own, so it
-leads its own process group, with :data:`RUN_TOKEN_ENV` set to a fresh random value, last in its
-environment (:func:`tagged_env`). Its descendants inherit both, until one starts a session of its
-own (as opencode's bash tool does for every command) or leaves the tree (a server that daemonized
-itself). :func:`stop_process` ends them all on POSIX systems:
+Each process Conclave starts and may stop early (an agent CLI run, its retries and resumes, a
+``run_shell`` command) starts in a session of its own, so it leads its own process group, with
+:data:`RUN_TOKEN_ENV` set to a fresh random value, last in its environment (:func:`tagged_env`).
+Its descendants inherit both, until one starts a session of its own (as an agent's shell tool may
+do for each command) or leaves the tree (a server that daemonized itself). :func:`stop_process`
+ends them all on POSIX systems:
 
 1. it records the process and its descendants (its children, theirs, and so on), each with its
    start time, from the process table: ``/proc/<pid>/stat`` on Linux (the parent is field 4, the

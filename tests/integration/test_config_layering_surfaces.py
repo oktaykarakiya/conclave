@@ -41,7 +41,7 @@ from conclave.web import create_app
 
 GLOBAL: dict[str, Any] = {
     "execution": {"review_rounds_max": 7, "baseline_test_command": "pytest -q"},
-    "agent_defaults": {"model": "g/default"},
+    "agent_defaults": {"model": "claude-code/g-default"},
 }
 
 
@@ -337,14 +337,14 @@ async def test_saves_never_move_the_branch_tasks_merge_into(
         is_error, _ = await _mcp(
             daemon,
             "conclave_configure_agent",
-            {"project_id": pid, "agent": "reviewer", "model": "p/reviewer"},
+            {"project_id": pid, "agent": "reviewer", "model": "claude-code/p-reviewer"},
         )
         assert is_error is False
 
     assert {pid: await _merge_branch(db, pid) for pid in expected} == expected
     rows = await _raw_rows(db)
     assert (rows[legacy.id][0], rows[plain.id][0]) == ("main", "main")  # columns untouched
-    reviewer = {"agent_overrides": {"reviewer": {"model": "p/reviewer"}}}
+    reviewer = {"agent_overrides": {"reviewer": {"model": "claude-code/p-reviewer"}}}
     assert await _stored(db, legacy.id) == {
         "execution": {"target_branch": "release", "max_parallel_tasks": 2},
         **reviewer,
@@ -383,8 +383,8 @@ async def test_unset_removes_overrides_over_rest_and_mcp(
         "unset",
         {
             "agent_overrides": {
-                "reviewer": {"model": "p/reviewer", "effort": "max"},
-                "tester": {"model": "p/tester"},
+                "reviewer": {"model": "claude-code/p-reviewer", "effort": "max"},
+                "tester": {"model": "claude-code/p-tester"},
             },
             "execution": {"setup_command": "make venv"},
         },
@@ -396,7 +396,7 @@ async def test_unset_removes_overrides_over_rest_and_mcp(
     )
     assert res.status_code == 200, res.text
     assert await _stored(db, project.id) == {
-        "agent_overrides": {"reviewer": {"model": "p/reviewer"}},
+        "agent_overrides": {"reviewer": {"model": "claude-code/p-reviewer"}},
         "execution": {"setup_command": "make venv"},
     }
 
@@ -500,7 +500,7 @@ async def test_apply_to_all_projects_clears_the_patched_keys_from_every_project(
         default_branch="dev",
         config={
             "execution": {"review_rounds_max": 3, "target_branch": "dev"},
-            "agent_defaults": {"model": "p/a"},
+            "agent_defaults": {"model": "claude-code/p-a"},
         },
     )
     b = await _project(db, tmp_path, "b", {"execution": {"auto_merge": True}})
@@ -518,7 +518,7 @@ async def test_apply_to_all_projects_clears_the_patched_keys_from_every_project(
     a_row = await repo.get_project(db, a.id)
     b_row = await repo.get_project(db, b.id)
     assert a_row is not None and b_row is not None
-    assert a_row.config == {"agent_defaults": {"model": "p/a"}}
+    assert a_row.config == {"agent_defaults": {"model": "claude-code/p-a"}}
     assert b_row.config == {"execution": {"auto_merge": True}}
     assert (a_row.default_branch, b_row.default_branch) == ("release", "release")
     effective = await resolve_project_config(db, a_row)
@@ -528,7 +528,10 @@ async def test_apply_to_all_projects_clears_the_patched_keys_from_every_project(
     is_error, _ = await _mcp(
         daemon,
         "conclave_patch_config",
-        {"config": {"agent_defaults": {"model": "g/default"}}, "apply_to_all_projects": True},
+        {
+            "config": {"agent_defaults": {"model": "claude-code/g-default"}},
+            "apply_to_all_projects": True,
+        },
     )
     assert is_error is False
     assert await _stored(db, a.id) == {}
@@ -543,28 +546,30 @@ async def test_global_configure_agent_clears_the_field_in_every_project(
         tmp_path,
         "a",
         {
-            "agent_defaults": {"model": "p/a", "effort": "low"},
-            "agent_overrides": {"reviewer": {"model": "p/reviewer-a"}},
+            "agent_defaults": {"model": "claude-code/p-a", "effort": "low"},
+            "agent_overrides": {"reviewer": {"model": "claude-code/p-reviewer-a"}},
         },
     )
     b = await _project(
         db,
         tmp_path,
         "b",
-        {"agent_overrides": {"reviewer": {"model": "p/reviewer-b", "effort": "max"}}},
+        {"agent_overrides": {"reviewer": {"model": "claude-code/p-reviewer-b", "effort": "max"}}},
     )
 
     is_error, _ = await _mcp(
-        daemon, "conclave_configure_agent", {"agent": "reviewer", "model": "g/reviewer"}
+        daemon, "conclave_configure_agent", {"agent": "reviewer", "model": "claude-code/g-reviewer"}
     )
     assert is_error is False
-    assert await _stored(db, a.id) == {"agent_defaults": {"model": "p/a", "effort": "low"}}
+    assert await _stored(db, a.id) == {
+        "agent_defaults": {"model": "claude-code/p-a", "effort": "low"}
+    }
     assert await _stored(db, b.id) == {"agent_overrides": {"reviewer": {"effort": "max"}}}
     b_effective = await resolve_project_config(db, await repo.get_project(db, b.id))
-    assert resolve_agent(b_effective, "reviewer").model == "g/reviewer"
+    assert resolve_agent(b_effective, "reviewer").model == "claude-code/g-reviewer"
     assert resolve_agent(b_effective, "reviewer").effort == "max"
 
-    is_error, _ = await _mcp(daemon, "conclave_configure_agent", {"model": "g/default"})
+    is_error, _ = await _mcp(daemon, "conclave_configure_agent", {"model": "claude-code/g-default"})
     assert is_error is False
     assert await _stored(db, a.id) == {"agent_defaults": {"effort": "low"}}
 
@@ -608,8 +613,8 @@ async def test_layers_are_inspectable_over_rest_and_mcp(
 LEGACY_GLOBAL: dict[str, Any] = {
     "execution": {"target_branch": "develop", "review_rounds_max": 6},
     "experimental": {"auto_planner_char_threshold": 250},
-    "agent_defaults": {"model": "g/default", "effort": "high"},
-    "agent_overrides": {"reviewer": {"model": "g/reviewer"}},
+    "agent_defaults": {"model": "claude-code/g-default", "effort": "high"},
+    "agent_overrides": {"reviewer": {"model": "claude-code/g-reviewer"}},
 }
 # attach copied the global settings in, then a Settings save froze the full document
 _FROZEN = load_project_config(
@@ -623,8 +628,8 @@ LEGACY_ROWS: dict[str, dict[str, Any]] = {
         "experimental": {"auto_planner_char_threshold": 250},
     },
     "agents": {
-        "agent_defaults": {"model": "g/default", "timeout_minutes": 30},
-        "agent_overrides": {"reviewer": {"model": "g/reviewer", "effort": "max"}},
+        "agent_defaults": {"model": "claude-code/g-default", "timeout_minutes": 30},
+        "agent_overrides": {"reviewer": {"model": "claude-code/g-reviewer", "effort": "max"}},
     },
     "workflow": {
         "workflow": workflow_templates()["tdd_loop"].model_dump(mode="json"),
@@ -815,7 +820,7 @@ async def test_an_invalid_agent_override_is_refused_over_rest_and_mcp(
     nothing; before the fix it was stored and then failed every dispatch of that agent. One
     stored earlier can still be unset."""
     project = await _project(
-        db, tmp_path, "agents", {"agent_overrides": {"tester": {"model": "p/tester"}}}
+        db, tmp_path, "agents", {"agent_overrides": {"tester": {"model": "claude-code/p-tester"}}}
     )
     rows_before = await _raw_rows(db)
     bad = {"reviewer": {"timeout_minutes": 0, "bogus": 1}}

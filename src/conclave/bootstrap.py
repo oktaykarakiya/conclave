@@ -56,25 +56,6 @@ _BUILT_IN_CONFIG_PRESETS: dict[str, tuple[str, list[str], dict[str, Any]]] = {
             },
         },
     ),
-    "gemini-flash-lite-swarm": (
-        (
-            "Ultra-low-cost parallel swarm powered by google/gemini-2.5-flash-lite "
-            "with pre-dispatch compaction."
-        ),
-        ["gemini", "flash-lite", "swarm", "low-cost"],
-        {
-            "agent_defaults": {
-                "model": "google/gemini-2.5-flash-lite",
-                "compact_before_start": True,
-            },
-            "execution": {
-                "max_parallel_tasks": 3,
-                "parallel_reviewers": True,
-                "auto_merge": True,
-                "require_full_green": True,
-            },
-        },
-    ),
 }
 
 

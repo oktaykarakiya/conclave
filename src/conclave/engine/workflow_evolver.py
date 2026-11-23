@@ -521,9 +521,7 @@ _DESCRIBED_NODE_FIELDS: tuple[str, ...] = (
     "triggers",
     "model",
     "effort",
-    "cli_agent",
     "skills",
-    "thinking",
     "compact_before_start",
     "pause_after",
 )

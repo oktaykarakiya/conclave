@@ -25,7 +25,7 @@ from ..db.planning_models import (
     PlanningTaskNode,
 )
 from ..engine.project_rules import read_project_rules, rules_for_dispatch
-from ..engine.runner import QuotaEvents, effort_clamped_payload, sandbox_fallback_payload
+from ..engine.runner import QuotaEvents, effort_clamped_payload
 from ..engine.verdict import parse_verdict
 from ..events import EventBus, EventType
 from ..observability.parquet_sync import log_agent_interaction
@@ -371,20 +371,6 @@ class PlanningOrchestrator:
                     planning_session_id=session.id,
                     payload={"planning_session_id": session.id},
                 )
-                # Isolated workers that run without the worker sandbox are reported once per
-                # session.
-                project = await repo.get_project(self._db, session.project_id)
-                sandbox_notice = await sandbox_fallback_payload(
-                    await resolve_project_config(self._db, project)
-                )
-                if sandbox_notice is not None:
-                    await self._bus.emit(
-                        type=EventType.log,
-                        project_id=session.project_id,
-                        planning_session_id=session.id,
-                        payload=sandbox_notice,
-                    )
-
                 # Sticky approvals: a reviewer's verdict stays valid until the
                 # planner next changes the tree.  We clear them whenever the
                 # planner mutates the breakdown, so only reviewers whose approval
@@ -568,7 +554,7 @@ class PlanningOrchestrator:
             project = await repo.get_project(self._db, session.project_id)
             cfg = await resolve_project_config(self._db, project)
             settings = resolve_agent(cfg, agent_name)
-            choice = await resolve_dispatch_effort(self._provider, settings.model, settings.effort)
+            choice = resolve_dispatch_effort(settings.model, settings.effort)
             if choice.clamped:
                 await self._bus.emit(
                     type=EventType.log,
@@ -580,15 +566,11 @@ class PlanningOrchestrator:
                     ),
                 )
             profile = ResolvedProfile(
-                name="opencode",
-                arg_mode=ArgMode.inherit,
+                name="claude-code",
+                arg_mode=ArgMode.flag,
                 model=settings.model,
                 effort=choice.used,
-                cli_agent=settings.cli_agent,
-                thinking=settings.thinking,
-                pure=settings.pure,
                 isolated=cfg.execution.worker_isolation,
-                sandbox=cfg.execution.worker_sandbox,
             )
             project_cwd: Path | None = None
             context_parts: list[str] = [system_prompt]
@@ -599,7 +581,7 @@ class PlanningOrchestrator:
                 project_cwd = Path(project.path)
                 # The checkout's rule files, less those this turn's engine loads natively.
                 rules = rules_for_dispatch(
-                    read_project_rules(project_cwd, repo_path=project_cwd), self._provider, profile
+                    read_project_rules(project_cwd, repo_path=project_cwd), profile
                 )
                 if rules:
                     context_parts.append(f"PROJECT RULES:\n{rules}")
@@ -657,7 +639,7 @@ class PlanningOrchestrator:
                             f"{(session.title or session.prompt)[:60]}"
                         ),
                         directory=project.path if project else "",
-                        model=profile.model or "opencode/default",
+                        model=profile.model or "unknown",
                         agent=agent_name,
                         prompt=user_message,
                         result=dispatch_result,

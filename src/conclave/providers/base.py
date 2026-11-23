@@ -21,8 +21,8 @@ from .profiles import ResolvedProfile
 
 OnChunk = Callable[[str], Awaitable[None]]
 
-# A resume of a session the engine no longer has: Claude Code's and opencode's wording.
-UNKNOWN_SESSION_RE = re.compile(r"(?i)(no conversation found with session id|session not found)")
+# A resume of a session the engine no longer has, in Claude Code's wording.
+UNKNOWN_SESSION_RE = re.compile(r"(?i)no conversation found with session id")
 
 
 QuotaKind = Literal["rate_limit", "billing"]
@@ -56,7 +56,7 @@ class AgentResult(BaseModel):
     model_reported: str | None = None
     cost_usd: float | None = None
     # The engine's fact about cost_usd: True when it is the session's running total (Claude Code,
-    # whose --resume run continues the total), False when it is this run's own cost (opencode).
+    # whose --resume run continues the total), False when it is this run's own cost.
     cost_is_session_total: bool = False
     num_turns: int | None = None
     input_tokens: int | None = None

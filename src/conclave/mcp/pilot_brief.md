@@ -28,4 +28,4 @@ full guide once per session before acting.
 - Resource: `conclave://guide/pilot` (markdown).
 - Tool: `conclave_get_pilot_guide` — omit `section` for everything, or pass a section number
   (`"6"`) or a title substring (`"monitoring"`) for just that section. Each call ends with a
-  generated live-environment footer (version, default engine, engines on this host, tool count).
+  generated live-environment footer (version, engines on this host, tool count).

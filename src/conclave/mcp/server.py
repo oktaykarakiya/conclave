@@ -38,33 +38,12 @@ _OBSERVABILITY_READ_TOOLS: frozenset[str] = frozenset(
 
 
 def mcp_connect_snippets(base_url: str = "http://127.0.0.1:8700") -> dict[str, Any]:
-    """Return ready-to-copy MCP configuration snippets for OpenCode and Claude Code."""
+    """Return ready-to-copy MCP configuration snippets for Claude Code."""
     mcp_url = f"{base_url.rstrip('/')}/mcp"
     return {
         "mcp_url": mcp_url,
         "tool_count": len(MCP_TOOLS),
         "tools": [t["name"] for t in MCP_TOOLS],
-        "opencode_remote_json": {
-            "$schema": "https://opencode.ai/config.json",
-            "mcp": {
-                "conclave": {
-                    "type": "remote",
-                    "url": mcp_url,
-                    "enabled": True,
-                }
-            },
-        },
-        "opencode_stdio_json": {
-            "$schema": "https://opencode.ai/config.json",
-            "mcp": {
-                "conclave": {
-                    "type": "local",
-                    "command": ["python", "-m", "conclave.mcp"],
-                    "environment": {"CONCLAVE_URL": base_url.rstrip("/")},
-                    "enabled": True,
-                }
-            },
-        },
         "claude_code_http_cli": f"claude mcp add --transport http conclave {mcp_url}",
         "claude_code_stdio_cli": "claude mcp add conclave -- python -m conclave.mcp",
         "claude_mcp_json": {

@@ -3,17 +3,12 @@
 A dispatch's PROJECT RULES (:func:`~conclave.engine.runner.assemble_prompt`) come from the
 workspace-level ``AGENTS.md`` beside the attached checkout (``repo_path.parent``) and from the
 rule file of the checkout's root: the first of ``AGENTS.md``, ``CONCLAVE.md`` and ``CLAUDE.md``
-that exists. No engine reaches the workspace file (a task worktree is its own git root, where
-native loading stops), but both engines load root rule files themselves, and a file the prompt
+that exists. The engine never reaches the workspace file (a task worktree is its own git root,
+where native loading stops), but it may load root rule files itself, and a file the prompt
 repeats reaches the model twice. :func:`read_project_rules` reads the files once (per task, or
 per planning turn) and :func:`rules_for_dispatch` picks, for each dispatch, the files its engine
-does not load; a task can mix engines between agents. Nothing is cut: a file is left out only
-for an engine that receives it already.
+does not load. Nothing is cut: a file is left out only for an engine that receives it already.
 
-- opencode (1.19.5) loads the first of ``AGENTS.md``, ``CLAUDE.md`` and ``CONTEXT.md`` at the
-  root: not ``CLAUDE.md`` under ``OPENCODE_DISABLE_CLAUDE_CODE`` or
-  ``OPENCODE_DISABLE_CLAUDE_CODE_PROMPT``, and none of them under
-  ``OPENCODE_DISABLE_PROJECT_CONFIG``.
 - Claude Code loads ``CLAUDE.md`` with the files it imports (``@path``) and, through a built-in
   plugin, ``AGENTS.md``; ``CLAUDE_CODE_DISABLE_CLAUDE_MDS`` turns both off. Worker isolation sets
   it, so an isolated worker gets the selected file, the root ``CLAUDE.md`` and its imports from
@@ -31,19 +26,16 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..providers import Engine, Provider, ResolvedProfile, build_invocation, resolve_engine
+from ..providers import ResolvedProfile, build_invocation
 
 # The root rule file Conclave sends is the first of these that exists.
 _ROOT_RULE_FILES = ("AGENTS.md", "CONCLAVE.md", "CLAUDE.md")
 _AGENTS_MD = "AGENTS.md"
 _CLAUDE_MD = "CLAUDE.md"
 
-# Variables that turn an engine's own rule-file loading off.
+# The variable that turns Claude Code's own rule-file loading off.
 _CLAUDE_MDS_OFF = "CLAUDE_CODE_DISABLE_CLAUDE_MDS"
-_OPENCODE_CLAUDE_MD_OFF = ("OPENCODE_DISABLE_CLAUDE_CODE", "OPENCODE_DISABLE_CLAUDE_CODE_PROMPT")
-_OPENCODE_PROJECT_FILES_OFF = "OPENCODE_DISABLE_PROJECT_CONFIG"
-# Every value either CLI reads as true. A value only one of them takes keeps the file in the
-# prompt, so a doubt costs a duplicate, never a file.
+# Every value read as true. A doubt costs a duplicate in the prompt, never a file.
 _TRUE_VALUES = frozenset({"1", "true", "yes", "on", "y"})
 
 # Claude Code's imports (2.1.326): ``@path`` at the start of a line or after whitespace, ``\ `` for
@@ -82,20 +74,17 @@ class ProjectRules:
     imports: tuple[tuple[str, str], ...] = ()  # CLAUDE.md's imports: (root-relative path, text)
     extra: str = ""  # appended for every engine (the orchestrator's worktree environment notes)
 
-    def select(self, engine: Engine, env: Mapping[str, str]) -> str:
-        """The PROJECT RULES of a dispatch on *engine* whose environment is *env* (pure): the
-        workspace file, the root files *engine* does not load itself, each import under a
+    def select(self, env: Mapping[str, str]) -> str:
+        """The PROJECT RULES of a Claude Code dispatch whose environment is *env* (pure): the
+        workspace file, the root files Claude Code does not load itself, each import under a
         ``# <path>`` heading, then :attr:`extra`. A section that is empty, or whose stripped
         text (for an import, its file's) was sent already, is dropped."""
         sections = [self.workspace]
         imports: tuple[tuple[str, str], ...] = ()
-        if engine == Engine.claude:
-            if _truthy(env.get(_CLAUDE_MDS_OFF)):  # no native loading: Conclave is the only source
-                sections += [self.selected_text, self.claude_md]
-                imports = self.imports
-            elif self.selected != _CLAUDE_MD:  # Claude Code loads CLAUDE.md itself
-                sections.append(self.selected_text)
-        elif not _opencode_loads(self.selected, env):
+        if _truthy(env.get(_CLAUDE_MDS_OFF)):  # no native loading: Conclave is the only source
+            sections += [self.selected_text, self.claude_md]
+            imports = self.imports
+        elif self.selected != _CLAUDE_MD:  # Claude Code loads CLAUDE.md itself
             sections.append(self.selected_text)
         parts = [(text, text) for text in sections]
         parts += [(text, f"# {path}\n{text}") for path, text in imports]
@@ -135,15 +124,11 @@ def read_project_rules(root: Path, repo_path: Path | None = None) -> ProjectRule
     )
 
 
-def rules_for_dispatch(rules: ProjectRules, provider: Provider, profile: ResolvedProfile) -> str:
-    """The PROJECT RULES of one dispatch of *profile* on *provider*. The engine is picked as for
-    the dispatch itself (:func:`~conclave.providers.resolve_engine`), and the environment is what
-    that engine's provider passes for these variables: the daemon's own, then the overrides of
-    :func:`~conclave.providers.build_invocation` for Claude Code (isolation, then ``extra_env``)
-    or the profile's ``extra_env`` for opencode, whose isolation sets none of them."""
-    engine, _ = resolve_engine(profile.model, getattr(provider, "default", Engine.opencode))
-    overrides = build_invocation(profile).env if engine == Engine.claude else profile.extra_env
-    return rules.select(engine, {**os.environ, **overrides})
+def rules_for_dispatch(rules: ProjectRules, profile: ResolvedProfile) -> str:
+    """The PROJECT RULES of one dispatch of *profile*, on Claude Code. The environment is what its
+    provider passes for these variables: the daemon's own, then the overrides of
+    :func:`~conclave.providers.build_invocation` (isolation, then ``extra_env``)."""
+    return rules.select({**os.environ, **build_invocation(profile).env})
 
 
 def _read(path: Path) -> str:
@@ -152,17 +137,6 @@ def _read(path: Path) -> str:
 
 def _truthy(value: str | None) -> bool:
     return value is not None and value.strip().lower() in _TRUE_VALUES
-
-
-def _opencode_loads(name: str, env: Mapping[str, str]) -> bool:
-    """Whether opencode loads the selected root rule file *name* itself. It loads the first of
-    AGENTS.md, CLAUDE.md and CONTEXT.md, and Conclave selects CLAUDE.md only when the root has no
-    AGENTS.md: the two match for AGENTS.md, and for CLAUDE.md while opencode reads that."""
-    if _truthy(env.get(_OPENCODE_PROJECT_FILES_OFF)):
-        return False
-    if name == _AGENTS_MD:
-        return True
-    return name == _CLAUDE_MD and not any(_truthy(env.get(var)) for var in _OPENCODE_CLAUDE_MD_OFF)
 
 
 def _imports(root: Path, claude_path: Path, claude_md: str) -> tuple[tuple[str, str], ...]:

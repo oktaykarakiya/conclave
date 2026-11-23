@@ -4,8 +4,8 @@ One :class:`ProjectWorker` per active project claims approved tasks and runs the
 through the orchestrator. The :class:`Daemon` owns the shared db/bus/provider and the
 worker registry, and is reachable from the web layer via ``app.state.daemon``.
 
-Repo context comes from each project's AGENTS.md (read natively by opencode), so there
-is no onboarding/analysis step on project creation or startup.
+Repo context comes from each project's rule files (AGENTS.md and the like, sent with each
+dispatch), so there is no onboarding/analysis step on project creation or startup.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import (
+    CLAUDE_CODE_PREFIX,
     ConclaveConfig,
     resolve_bug_fixer_session,
     resolve_project_config,
@@ -33,14 +34,13 @@ from .events import EventBus, EventType
 from .hot_reload import HotReloader
 from .planning.session import PlanningOrchestrator
 from .providers import (
-    CLAUDE_CODE_PREFIX,
-    Engine,
     Provider,
     QuotaGate,
     WaitTracker,
     engine_status,
     resolve_engine,
 )
+from .startup_cleanup import run_startup_cleanup
 from .util import new_id
 
 logger = logging.getLogger("conclave.runtime")
@@ -93,26 +93,14 @@ def engine_quota_report(daemon: Daemon) -> dict[str, Any]:
     return {"gates": gate.snapshot() if gate is not None else []}
 
 
-# Offered when ui.model_choices is empty, limited to the engines available on this host.
+# Offered when ui.model_choices is empty, limited to the engines available on this host. The
+# Claude Code CLI's aliases (claude-code/opus, sonnet, haiku, default) are accepted, not offered.
 _BUILTIN_MODEL_CHOICES: list[str] = [
-    "deepseek/deepseek-flash",  # supersedes deepseek-v4-pro, which is intentionally not offered
-    "google/gemini-2.5-flash-lite",
-    "google/gemini-3.1-flash-lite-preview",
-    "google/gemini-2.5-flash",
-    "google/gemini-2.5-pro",
-    "google/gemini-3-flash-preview",
-    "google/gemini-3.1-pro-preview",
-    "deepseek/deepseek-chat",
-    "deepseek/deepseek-reasoner",
-    "anthropic/claude-sonnet-4-5",
-    # Claude Code CLI engine (its own login/subscription), routed by the prefix.
-    f"{CLAUDE_CODE_PREFIX}default",
-    f"{CLAUDE_CODE_PREFIX}opus",
-    f"{CLAUDE_CODE_PREFIX}sonnet",
-    f"{CLAUDE_CODE_PREFIX}haiku",
+    f"{CLAUDE_CODE_PREFIX}claude-opus-5-5",
+    f"{CLAUDE_CODE_PREFIX}claude-sonnet-5-5",
+    f"{CLAUDE_CODE_PREFIX}claude-haiku-5-5",
 ]
 _EFFORT_VARIANTS: list[str] = ["low", "medium", "high", "xhigh", "max"]
-_CLI_AGENTS: list[str] = ["build", "general", "explore", "plan"]
 _SKILL_TEMPLATES: list[str] = [
     "tdd-strict",
     "minimal-diff",
@@ -143,11 +131,11 @@ async def models_catalog(daemon: Daemon, project: Project | None) -> dict[str, A
     function for the same hot-reload reason as :func:`reload_status_report`.
     """
     config = await resolve_project_config(daemon.db, project)
-    engines = engine_status(daemon.provider)
+    engines = engine_status()
     offered = list(config.ui.model_choices) or [
         model
         for model in _BUILTIN_MODEL_CHOICES
-        if engines["available"].get(str(resolve_engine(model, Engine.opencode)[0]), False)
+        if engines["available"].get(str(resolve_engine(model)[0]), False)
     ]
     models = list(dict.fromkeys([*offered, *_configured_models(config)]))
     return {
@@ -156,7 +144,6 @@ async def models_catalog(daemon: Daemon, project: Project | None) -> dict[str, A
         "recommended_models": list(models),
         "efforts": list(_EFFORT_VARIANTS),
         "effort_variants": list(_EFFORT_VARIANTS),
-        "cli_agents": list(_CLI_AGENTS),
         "skills": list(_SKILL_TEMPLATES),
         "skill_templates": list(_SKILL_TEMPLATES),
         "engines": engines,
@@ -416,6 +403,8 @@ class Daemon:
         return await self.reloader.reload_now(self, app=self.app, force=force)
 
     async def start(self) -> None:
+        # What the removed engine left outside the database (see startup_cleanup).
+        await asyncio.to_thread(run_startup_cleanup, self.home, dict(os.environ))
         if not self._workers_enabled:
             return
         await self._interaction_log_retention_tick()

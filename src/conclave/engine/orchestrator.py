@@ -49,7 +49,7 @@ from .graph_executor import (
 )
 from .memory import AttemptMemory
 from .project_rules import ProjectRules, read_project_rules
-from .runner import AgentRunner, sandbox_fallback_payload
+from .runner import AgentRunner
 from .test_integrity import (
     IntegrityFinding,
     collect_integrity_findings,
@@ -817,14 +817,6 @@ class Orchestrator:
             await self._task_housekeeping(project.id, task.id, config)
             return False
 
-        # Isolated workers that run without the worker sandbox are reported once per task, as
-        # its run starts (a task its config stopped above runs no worker).
-        sandbox_notice = await sandbox_fallback_payload(config)
-        if sandbox_notice is not None:
-            await self._bus.emit(
-                type=EventType.log, project_id=project.id, task_id=task.id, payload=sandbox_notice
-            )
-
         try:
             worktree = await wm.create(task.id, checkout_branch, task_branch)
         except Exception as exc:
@@ -1288,9 +1280,7 @@ class Orchestrator:
                         node_id=dev_node_id,
                         model_override=dev_node.model if dev_node else None,
                         effort_override=dev_node.effort if dev_node else None,
-                        cli_agent_override=dev_node.cli_agent if dev_node else None,
                         skills_override=(dev_node.skills or None) if dev_node else None,
-                        thinking_override=dev_node.thinking if dev_node else None,
                     )
                     if not dev.ok:
                         feedback = f"Developer agent error: {dev.error}"
@@ -1782,9 +1772,7 @@ class Orchestrator:
                         node_id=pg_node.id,
                         model_override=pg_node.model,
                         effort_override=pg_node.effort,
-                        cli_agent_override=pg_node.cli_agent,
                         skills_override=pg_node.skills or None,
-                        thinking_override=pg_node.thinking,
                     )
                     pg_status = (
                         CheckpointStatus.completed if pg_result.ok else CheckpointStatus.failed
@@ -2195,9 +2183,7 @@ class Orchestrator:
                 node_id=planner_node.id,
                 model_override=planner_node.model,
                 effort_override=planner_node.effort,
-                cli_agent_override=planner_node.cli_agent,
                 skills_override=planner_node.skills or None,
-                thinking_override=planner_node.thinking,
             )
             made += 1
             plan_preamble, failure = await self._plan_from_reply(task, config, result)
@@ -2361,9 +2347,7 @@ class Orchestrator:
                 "node_id": node.id,
                 "model_override": node.model,
                 "effort_override": node.effort,
-                "cli_agent_override": node.cli_agent,
                 "skills_override": node.skills or None,
-                "thinking_override": node.thinking,
             }
         tries = _REVIEWER_DISPATCH_RETRIES + 1
         for attempt in range(tries):

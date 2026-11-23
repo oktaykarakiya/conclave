@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from .graph import (
+    CLAUDE_CODE_PREFIX,
     EdgeCondition,
     NodeKind,
     OutputContract,
@@ -10,6 +11,7 @@ from .graph import (
     WorkflowGraph,
     WorkflowNode,
     build_default_workflow,
+    check_model,
     workflow_templates,
 )
 from .models import (
@@ -33,7 +35,6 @@ from .models import (
     SystemSettings,
     UiSettings,
     Verdict,
-    WorkerSandbox,
 )
 from .resolver import (
     GLOBAL_DEFAULTS_PRESET,
@@ -59,11 +60,13 @@ from .resolver import (
     save_global_config,
     save_project_config,
     save_project_workflow,
+    validate_config_preset,
     validate_unset_paths,
 )
 from .schema import agent_schema, config_schema, default_config_dict
 
 __all__ = [
+    "CLAUDE_CODE_PREFIX",
     "GLOBAL_DEFAULTS_PRESET",
     "AgentRole",
     "AgentSettings",
@@ -89,7 +92,6 @@ __all__ = [
     "SystemSettings",
     "UiSettings",
     "Verdict",
-    "WorkerSandbox",
     "WorkflowEdge",
     "WorkflowGraph",
     "WorkflowNode",
@@ -98,6 +100,7 @@ __all__ = [
     "apply_global_overrides",
     "apply_project_overrides",
     "build_default_workflow",
+    "check_model",
     "config_delta",
     "config_schema",
     "create_project_with_config",
@@ -118,6 +121,7 @@ __all__ = [
     "save_global_config",
     "save_project_config",
     "save_project_workflow",
+    "validate_config_preset",
     "validate_unset_paths",
     "workflow_templates",
 ]

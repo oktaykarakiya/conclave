@@ -12,9 +12,16 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+)
 
-from .graph import WorkflowGraph
+from .graph import WorkflowGraph, check_model
 
 
 class Effort(StrEnum):
@@ -75,50 +82,30 @@ class DeclineConsensus(StrEnum):
     any_two = "any_two"  # at least two agents concur
 
 
-class WorkerSandbox(StrEnum):
-    """Whether an isolated worker runs in the bubblewrap worker sandbox
-    (``execution.worker_sandbox``; opencode workers only for now)."""
-
-    auto = "auto"  # when bubblewrap works on this host, else without it (with a warning)
-    required = "required"  # always: a dispatch fails when bubblewrap does not work
-    off = "off"  # never: worker isolation alone
-
-
 class AgentSettings(BaseModel):
     """Per-agent execution settings (the layer resolved per dispatch)."""
 
     model_config = ConfigDict(extra="forbid", protected_namespaces=())
 
     model: str | None = Field(
-        default="deepseek/deepseek-flash",
+        default="claude-code/claude-opus-5-5",
         description=(
-            "Model identifier: an opencode provider/model, or claude-code/<model> for the "
-            "Claude Code CLI. Defaults to deepseek/deepseek-flash (DeepSeek V4.1 Flash)."
+            "Model identifier, claude-code/<model> (the Claude Code CLI, the only engine): e.g. "
+            "claude-code/claude-sonnet-5-5, or the CLI's aliases claude-code/opus, sonnet, "
+            "haiku; claude-code/default (or None) is the logged-in Claude Code default. Defaults "
+            "to claude-code/claude-opus-5-5."
         ),
     )
     effort: Effort | None = Field(
         default=None,
         description=(
-            "Reasoning effort/variant tier. None = auto: xhigh on Claude Code, the model's "
-            "highest reported variant on opencode, no flag when unknown. A level the model does "
+            "Reasoning effort tier. None = auto: xhigh on Claude Code. A level the model does "
             "not support is clamped to the nearest one it does (the lower one on a tie)."
         ),
-    )
-    cli_agent: str | None = Field(
-        default=None,
-        description="Optional CLI agent name passed via --agent (e.g. build, general, explore).",
     )
     skills: list[str] = Field(
         default_factory=list,
         description="Skills or capability instructions injected into the agent system prompt.",
-    )
-    thinking: bool = Field(
-        default=False,
-        description="Enable reasoning/thinking output (--thinking) during dispatch.",
-    )
-    pure: bool = Field(
-        default=False,
-        description="Run opencode in --pure mode without external plugins.",
     )
     compact_before_start: bool | None = Field(
         default=None,
@@ -135,6 +122,11 @@ class AgentSettings(BaseModel):
         default="system-default",
         description="Name of the Engine Profile to dispatch under.",
     )
+
+    @field_validator("model")
+    @classmethod
+    def _check_model(cls, value: str | None) -> str | None:
+        return None if value is None else check_model(value)
 
 
 class ExecutionSettings(BaseModel):
@@ -178,39 +170,13 @@ class ExecutionSettings(BaseModel):
     worker_isolation: bool = Field(
         default=True,
         description=(
-            "Run workers without the host's own agent setup. Claude Code workers: no MCP servers, "
-            "no user-level settings (nor the plugins and hooks they enable), no skills or slash "
+            "Run Claude Code workers without the host's own agent setup: no MCP servers, no "
+            "user-level settings (nor the plugins and hooks they enable), no skills or slash "
             "commands, no auto-memory. Only the built-in tools a coding task needs (none that "
             "message other sessions, schedule agents, send notifications, start workflows or "
             "leave the worktree) and no background tasks: long commands run in the foreground, "
             "up to the agent's timeout. The repository's project and local settings still apply. "
-            "opencode workers: no MCP servers (every one their resolved config names, the "
-            "repository's own included, is disabled) and no skills from .claude or .agents "
-            "folders; the rest of the opencode config, the repository's included, still applies. "
-            "In the worker sandbox (worker_sandbox) an isolated opencode worker also gets its "
-            "own opencode folders and processes: none of the operator's sessions, global config "
-            "or instructions, only its provider's config block and credential; its commands "
-            "still run as the operator and can read the operator's other files."
-        ),
-    )
-    worker_sandbox: WorkerSandbox = Field(
-        default=WorkerSandbox.auto,
-        description=(
-            "Run each isolated opencode worker in a bubblewrap sandbox with its own opencode "
-            "folders per model provider (sessions, config, credentials) and its own PID "
-            "namespace. Guaranteed: opencode loads only that provider's block of the operator's "
-            "opencode config and its API-key credential, never the operator's sessions, other "
-            "config or global instructions; the operator's opencode folders are never written; "
-            "Conclave's copies of other providers' credentials and the host's other processes "
-            "are hidden from the worker; every process of a stopped worker ends. Not covered: "
-            "the worker's commands run as the operator and can read any other file the operator "
-            "can (SSH keys, cloud logins, other repositories, Conclave's database), and keys in "
-            "the daemon's environment reach the worker; per-agent scoped access is planned. "
-            "Every other path, and the HOME and XDG values the worker's commands see, is "
-            "unchanged. auto: when bubblewrap works on this host, its own PID namespace and "
-            "/proc included, else without the sandbox (a warning per task); required: a "
-            "dispatch fails when bubblewrap does not work; off: never. A provider signed in with "
-            "OAuth cannot be sandboxed. Claude Code workers are not sandboxed yet."
+            "The worker's commands run as the operator and can read the operator's other files."
         ),
     )
     setup_command: str | None = Field(
@@ -577,8 +543,12 @@ class SystemSettings(BaseModel):
     )
 
 
-# One offered model string (e.g. "deepseek/deepseek-flash", "claude-code/opus").
-ModelChoice = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+# One offered model string (e.g. "claude-code/claude-sonnet-5-5"); it names its engine.
+ModelChoice = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=200),
+    AfterValidator(check_model),
+]
 
 
 class UiSettings(BaseModel):
@@ -590,9 +560,9 @@ class UiSettings(BaseModel):
         default_factory=list,
         max_length=200,
         description=(
-            "Models the model pickers offer. Empty: the built-in list, limited to the engines "
-            "available on this host. Models set in agent settings or workflow nodes are always "
-            "offered."
+            "Models the model pickers offer, each claude-code/<model>. Empty: the built-in list "
+            "when Claude Code is available on this host. Models set in agent settings or workflow "
+            "nodes are always offered."
         ),
     )
 

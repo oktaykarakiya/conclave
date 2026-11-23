@@ -61,8 +61,6 @@ export function SettingsView({
   const [mcpInfo, setMcpInfo] = useState<{
     mcp_url: string;
     tool_count: number;
-    opencode_remote_json: Record<string, unknown>;
-    opencode_stdio_json: Record<string, unknown>;
     claude_code_http_cli: string;
     claude_code_stdio_cli: string;
   } | null>(null);
@@ -479,30 +477,10 @@ export function SettingsView({
             <span className="space-y-0.5">
               <span className="block text-xs text-zinc-300">Isolate workers</span>
               <span className="block text-[11px] text-zinc-500">
-                On (default): no MCP servers and no .claude or .agents skills; Claude Code workers
-                also skip user plugins, settings, all skills and auto-memory; opencode workers run
-                in the worker sandbox below.
+                On (default): Claude Code workers run without MCP servers, user settings and the
+                plugins they enable, skills and auto-memory, with only the tools a coding task
+                needs. Their commands still run as you and can read your other files.
               </span>
-            </span>
-          </label>
-
-          <label className="block space-y-1">
-            <span className="text-xs font-medium text-zinc-400">Worker sandbox</span>
-            <select
-              className={input}
-              value={String(execution.worker_sandbox ?? "auto")}
-              onChange={(e) => updateSection("execution", "worker_sandbox", e.target.value)}
-            >
-              <option value="auto">Auto</option>
-              <option value="required">Required</option>
-              <option value="off">Off</option>
-            </select>
-            <span className="block text-[11px] text-zinc-500">
-              Isolated opencode workers run under bubblewrap with their own opencode folders and
-              processes: opencode gets none of your sessions or config and only its provider's
-              credential, and every process ends with a stopped task. Their commands still run as
-              you and can read your other files (SSH keys, other repositories). Auto runs without
-              it (warning) where bubblewrap does not work, Required fails instead.
             </span>
           </label>
 
@@ -679,7 +657,7 @@ export function SettingsView({
                   updateSection("agent_defaults", "effort", e.target.value || null)
                 }
               >
-                <option value="">Auto (highest sensible per engine)</option>
+                <option value="">Auto (xhigh on Claude Code)</option>
                 {["low", "medium", "high", "xhigh", "max"].map((level) => (
                   <option key={level} value={level}>
                     {level}
@@ -687,7 +665,7 @@ export function SettingsView({
                 ))}
               </select>
               <span className="block text-[11px] text-zinc-500">
-                Auto: xhigh on Claude Code, the model's top variant on opencode; others are clamped.
+                Auto: xhigh on Claude Code; a level the model lacks is clamped.
               </span>
             </label>
 
@@ -710,10 +688,11 @@ export function SettingsView({
                       .filter(Boolean),
                   );
                 }}
-                placeholder={"deepseek/deepseek-flash\nclaude-code/opus"}
+                placeholder={"claude-code/claude-opus-5-5\nclaude-code/claude-sonnet-5-5"}
               />
               <span className="block text-[11px] text-zinc-500">
-                Empty: the built-in list for this host's engines. Models in use are always offered.
+                Each {"claude-code/<model>"}. Empty: the built-in list. Models in use are always
+                offered.
               </span>
             </label>
           </div>
@@ -869,13 +848,13 @@ export function SettingsView({
         )}
       </Card>
 
-      {/* Section 3: MCP Connect (OpenCode & Claude Code) */}
+      {/* Section 3: MCP Connect (Claude Code) */}
       {mcpInfo && (
         <Card className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 pb-3">
             <div>
               <h2 className="text-sm font-semibold text-zinc-100">
-                MCP Server · Connect OpenCode or Claude Code
+                MCP Server · Connect Claude Code
               </h2>
               <p className="text-xs text-zinc-500">
                 Control projects, tasks, live steer, workflow diagrams, and personas directly from your CLI LLM.
@@ -887,31 +866,7 @@ export function SettingsView({
             />
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="space-y-1.5 rounded-lg border border-zinc-800/80 bg-zinc-950/60 p-3">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-zinc-300">
-                  OpenCode (`opencode.json` Remote HTTP)
-                </span>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    navigator.clipboard?.writeText(
-                      JSON.stringify(mcpInfo.opencode_remote_json, null, 2),
-                    );
-                    setCopiedKey("opencode_http");
-                    setTimeout(() => setCopiedKey(null), 1800);
-                  }}
-                >
-                  {copiedKey === "opencode_http" ? "Copied ✓" : "Copy"}
-                </Button>
-              </div>
-              <pre className="overflow-x-auto font-mono text-[11px] text-zinc-400">
-                {JSON.stringify(mcpInfo.opencode_remote_json, null, 2)}
-              </pre>
-            </div>
-
+          <div className="grid grid-cols-1 gap-3">
             <div className="space-y-2 rounded-lg border border-zinc-800/80 bg-zinc-950/60 p-3">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-medium text-zinc-300">

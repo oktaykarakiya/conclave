@@ -44,8 +44,8 @@ from conclave.web import create_app
 from waits import wait_until, within
 
 T0 = datetime(2026, 11, 17, 12, 0, tzinfo=UTC)
-# The key every FakeProvider dispatch draws on: the built-in model is deepseek/deepseek-flash.
-_KEY = "opencode/deepseek"
+# The key every FakeProvider dispatch draws on: the built-in model runs on Claude Code.
+_KEY = "claude-code"
 _GATED = {"target_branch": "main", "baseline_test_command": "echo ok"}
 
 
@@ -123,7 +123,7 @@ def _assert_waited_and_resumed(
     """One wait for *agent*'s refused run, then a resume of its *session*."""
     (waiting,) = [e for e in _of(events, "quota.waiting") if e.agent == agent]
     assert waiting.payload == {
-        "engine": "opencode",
+        "engine": "claude",
         "key": _KEY,
         "kind": "rate_limit",
         "window": "five_hour",
@@ -139,7 +139,7 @@ def _assert_waited_and_resumed(
     (resumed,) = [e for e in _of(events, "quota.resumed") if e.agent == agent]
     assert resumed.payload["resumed_session"] is True
     assert resumed.payload["waited_seconds"] >= 15 * 60
-    assert {resumed.payload[k] for k in ("engine", "key")} == {"opencode", _KEY}
+    assert {resumed.payload[k] for k in ("engine", "key")} == {"claude", _KEY}
     resumes = [
         (profile.resume_session_id, prompt)
         for profile, prompt in zip(provider.profiles, provider.prompts, strict=True)

@@ -126,76 +126,22 @@ lands. This guide is model-agnostic usage knowledge; read it once per session be
      daemon's HTTP API from its shell. It needs Claude Code 2.1.101 or later. A CLI older than
      2.1.98 rejects a flag, and the dispatch fails with that error in `agent.result.error`;
      2.1.98 to 2.1.100 accept the flags but can delete Claude Code conversation history older
-     than 30 days when user settings are not loaded. An isolated opencode worker
-     (`provider/model`) gets no MCP servers, the repository's own included. opencode has no
-     switch for that: the first isolated dispatch in a worktree runs `opencode debug config`
-     there (about a second; the names are kept for that worktree until the daemon restarts) and
-     disables every server the resolved config names through `OPENCODE_CONFIG_CONTENT`
-     (`{"mcp": {"<name>": {"enabled": false}}}`, merged into the daemon's own value when that
-     is a JSON object; in the worker sandbox that object alone, next bullet). It loads no
-     skills from `.claude/skills` or `.agents/skills`, the user's or the repository's
-     (`OPENCODE_DISABLE_CLAUDE_CODE_SKILLS=1`,
-     `OPENCODE_DISABLE_EXTERNAL_SKILLS=1`): only opencode's built-in skill and those in
-     opencode's own folders (`~/.config/opencode/skills`, the repository's `.opencode/skills`).
-     The repository's opencode config still applies; of your global opencode config (providers,
-     model, agents, commands, plugins, instructions) an isolated worker gets all without the
-     worker sandbox and only its provider's block in it (next bullet). When the discovery fails,
-     a warning in the daemon log names why, and that dispatch keeps its MCP servers but still
-     loads none of those skills. To opt out, for a project whose workers need any of that setup
-     (an MCP server such as Playwright for UI tests, a skill), another tool or background tasks,
-     set `execution.worker_isolation: false` (§11).
-   - `execution.worker_sandbox` (`auto` by default, `required` or `off`): an isolated opencode
-     worker runs under bubblewrap (`bwrap --dev-bind / / --unshare-pid --proc /proc <mounts>
-     --die-with-parent`) with opencode folders of its own, one set per model provider (the
-     model's part before its first `/`): `$CONCLAVE_HOME/opencode-homes/<provider>/config`,
-     `data` and `state`, mounted over this host's opencode config, data and state folders for
-     the worker and the commands it runs (where those folders are symlinks, as in a dotfiles
-     setup, over the folders they lead to). `$CONCLAVE_HOME/opencode-homes` itself is an empty
-     folder in the sandbox, so no other provider's folders (Conclave's copies of your other
-     credentials) are there. The sandbox has its own PID namespace and `/proc`: the worker and
-     its commands see only each other, and when the worker ends, every process in the sandbox
-     ends with it. Its sessions stay there, where a retry or a resume after a usage-limit wait
-     finds them, never in your `opencode.db` or your projects' session lists. Its config folder
-     holds only that provider's block of your opencode config, and its data folder only your
-     credential for that provider (an `api` or `wellknown` entry of your `auth.json`, or of the
-     daemon's `OPENCODE_AUTH_CONTENT` when that is set), both refreshed at each dispatch: no
-     default model, permission rules, MCP servers, agents, commands, plugins, instructions,
-     other providers or other credentials. A key in the environment still reaches it. Your
-     `~/.claude/CLAUDE.md` does not exist in the sandbox (opencode loads it as a global
-     instruction); the repository's own rule files reach the worker as before. The daemon's
-     `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR`, `OPENCODE_AUTH_CONTENT`, `OPENCODE_DB` and
-     `OPENCODE_CONFIG_CONTENT` are dropped (an engine profile's `extra_env` may set them again),
-     so the worker's `OPENCODE_CONFIG_CONTENT` only disables its MCP servers. Every other path
-     stays where it is (the worktree, the repository, `/tmp`, toolchains, caches, your other
-     config and data), and the worker's commands see the same `HOME` and `XDG_*` values as
-     before. A dispatch whose agent names no `provider/model` runs the default `model` of your
-     opencode config (passed as `--model`); without one it fails, asking for a model. Your
-     provider blocks and default model are read once per daemon, with `opencode debug config` in
-     a sandbox of its own (your config folder read-only, its data and state in
-     `opencode-homes/.discovery`, the daemon's `OPENCODE_CONFIG_CONTENT` applied, so a provider
-     block it defines still counts), so a change to your opencode config reaches workers after a
-     daemon restart; values that command prints redacted (`***`: keys, tokens, headers, URLs
-     with credentials) are left out of the block. MCP discovery runs inside the worker's
-     sandbox, so exactly the servers it would start (the repository's own) are disabled. What
-     the sandbox guarantees: opencode itself loads only its provider's block and credential,
-     never your sessions, global config or instructions; your opencode folders are never
-     written; Conclave's copies of your other providers' credentials and the host's other
-     processes are hidden from the worker; every process of a stopped worker ends. What it does
-     not cover: the worker's commands run as you and can read any other file you can (SSH keys,
-     cloud logins, other repositories, Conclave's database with its secrets), and keys in the
-     daemon's environment reach the worker. Per-agent scoped access is planned. `auto` uses the
-     sandbox when bubblewrap works on this host (its own PID namespace and `/proc` included) and
-     otherwise runs the worker as without it, with a warning in the daemon log and a `log` event
-     (`stage: worker_sandbox`) at the start of each task and planning session that names the
-     cause; `required` fails each dispatch before anything starts instead; `off` never
-     sandboxes. Claude Code workers are not sandboxed yet. Pitfalls in §11.
+     than 30 days when user settings are not loaded. What isolation does not cover: the
+     worker's commands run as you and can read any file you can (SSH keys, cloud logins,
+     other repositories, Conclave's database with its secrets), and keys in the daemon's
+     environment reach the worker; per-agent scoped access is planned. To opt out, for a
+     project whose workers need any of that setup (an MCP server such as Playwright for UI
+     tests, a skill), another tool or background tasks, set
+     `execution.worker_isolation: false` (§11).
    - `agent_defaults` (applies to every agent) and `agent_overrides.<agent>`:
      `model`, `effort`, `timeout_minutes`, `max_retries`, `compact_before_start`, `skills`
    - `experimental.planner_enabled`, `experimental.auto_planner_char_threshold` (default `0`: the
      planner runs for every task; a task's `use_planner` wins either way)
-   - `ui.model_choices` (default `[]`): the models the UI pickers offer. Empty offers a built-in
-     list limited to the engines available on this host; models the settings already use (agent
-     defaults, overrides, workflow nodes) are always offered. `conclave_list_models(project_id)`
+   - `ui.model_choices` (default `[]`): the models the UI pickers offer, each
+     `claude-code/<model>`. Empty offers the built-in list (`claude-code/claude-opus-5-5`,
+     `claude-code/claude-sonnet-5-5`, `claude-code/claude-haiku-5-5`) when Claude Code is on this
+     host; models the settings already use (agent defaults, overrides, workflow nodes) are always
+     offered. `conclave_list_models(project_id)`
      (REST `GET /api/models?project_id=<id>`) returns that project's list and its
      `agent_defaults.model` as `default_model`; without `project_id`, the global settings' list.
    - `system.hot_reload_watch` (default `false`): daemon-wide, so only the global settings count
@@ -216,8 +162,8 @@ lands. This guide is model-agnostic usage knowledge; read it once per session be
      Conclave caches per target commit is stored fitted to `bulk_max_chars`, marker included.
    - `compact_before_start` (on an agent or a workflow node): `true` turns compaction on for that
      agent, `false` turns it off, `null` defers to the next layer: node → `agent_overrides.<agent>`
-     → `agent_defaults` → `context.compaction_enabled`. A stored `true` (older saved settings and
-     the `gemini-flash-lite-swarm` preset) therefore means compaction is on; to follow
+     → `agent_defaults` → `context.compaction_enabled`. A stored `true` (older saved settings)
+     therefore means compaction is on; to follow
      `context.compaction_enabled` instead, set it to `null` with `conclave_patch_config`
      (`conclave_configure_agent` ignores null values).
 3. Personas: `conclave_list_agents` / `conclave_upsert_agent(name, role, persona_md, project_id)`.
@@ -250,9 +196,11 @@ lands. This guide is model-agnostic usage knowledge; read it once per session be
 - An `agent_overrides.<agent>` entry must be valid agent settings: a write that would leave an
   unknown field or a value out of range (e.g. `timeout_minutes: 0`) in the effective config is
   refused with `isError` (REST `422`) naming each `agent_overrides.<agent>.<field>`, and stores
-  nothing. An invalid override stored earlier makes every write that resolves it fail until it
-  is fixed or unset in the layer that holds it (`include_layers: true` shows which); `unset`
-  runs before the check, so removing it always works.
+  nothing. Publishing a Store config preset (`conclave_store_publish`, `POST`/`PUT /api/store`)
+  runs the same check on its overrides. An invalid override stored earlier makes every write
+  that resolves it fail until it is fixed or unset in the layer that holds it
+  (`include_layers: true` shows which); `unset` runs before the check, so removing it always
+  works.
 - Dicts merge key by key; lists and `workflow` are replaced whole. A project `workflow: null`
   (or the `standard` template) derives the graph from the agents policy even when the global
   settings hold a custom workflow; unset `workflow` to inherit the global graph instead.
@@ -273,41 +221,35 @@ lands. This guide is model-agnostic usage knowledge; read it once per session be
   the global target, `{effective, global}`). REST: `GET /api/projects/{id}/config?layers=true`.
 
 ### Engines and model strings
-- `provider/model` (e.g. `deepseek/deepseek-flash`) runs on the **opencode** CLI with that
-  provider's credentials.
-- `claude-code/<model>` (e.g. `claude-code/claude-opus-5-5`, `claude-code/sonnet`,
-  `claude-code/default`) runs on the **Claude Code** CLI with its own login. Under
-  `execution.worker_isolation` (on by default) the user settings are not read, so
+- Claude Code is the only engine: every model is `claude-code/<model>` (e.g.
+  `claude-code/claude-opus-5-5`, the built-in default, or `claude-code/claude-sonnet-5-5`) and
+  runs on the **Claude Code** CLI with its own login. The CLI's aliases (`claude-code/opus`,
+  `claude-code/sonnet`, `claude-code/haiku`, `claude-code/default`) are accepted too, but not
+  offered. Under `execution.worker_isolation` (on by default) the user settings are not read, so
   `claude-code/default` is Claude Code's own default model, not the `model` in
-  `~/.claude/settings.json`: name the model (`claude-code/<model>`) to pin one.
-- A model without `/` and without the `claude-code/` prefix is ignored by opencode (it uses its
-  own default) — always use a full model string.
+  `~/.claude/settings.json`: name the model to pin one.
+- Any other model string is refused where it is saved, naming the accepted form: `isError` here,
+  `422` over REST, for `agent_defaults`, `agent_overrides.<agent>`, workflow nodes,
+  `ui.model_choices` and Store presets and workflows. A workflow node with no `model` inherits.
 - `effort` (`low` | `medium` | `high` | `xhigh` | `max`) is passed to the engine. Unset (the
-  default) means **auto**, the highest sensible level for the engine: `xhigh` on Claude Code
-  (`max` only when you set it), and on opencode the highest variant the model reports
-  (`opencode models <provider> --verbose`, read once per provider and cached; no variant flag
-  when none is known). Models support different subsets (some only `low`/`high`/`max`): an
-  explicit level the model lacks is clamped to the nearest one it has (the lower one on a tie),
-  with one `log` event `stage: "effort_clamped"` (§6), and never fails the dispatch. Claude Code
-  also falls back on its own when a model lacks the level passed, without a Conclave event. To
-  go back to auto, unset the field: `conclave_patch_config(unset: ["agent_defaults.effort"])`
-  (or `agent_overrides.<agent>.effort`).
-- Only configure models whose engine and credentials actually work on this host; a quick
-  low-cost task is the cheapest way to confirm a new model string end to end.
-  `conclave_list_models` returns `engines`: `default` (the default engine), `available` (whether
-  each engine's CLI is on this host) and `claude_code_prefix` (`claude-code/`).
+  default) means **auto**: `xhigh` on Claude Code (`max` only when you set it). A level the model
+  lacks (a workflow node's effort is free text) is clamped to the nearest one it has (the lower
+  one on a tie), with one `log` event `stage: "effort_clamped"` (§6), and never fails the
+  dispatch. Claude Code also falls back on its own when a model lacks the level passed, without
+  a Conclave event. To go back to auto, unset the field:
+  `conclave_patch_config(unset: ["agent_defaults.effort"])` (or `agent_overrides.<agent>.effort`).
+- Only configure models that actually work with this host's Claude Code login; a quick low-cost
+  task is the cheapest way to confirm a new model string end to end. `conclave_list_models`
+  returns `engines`: `available` (whether each engine's CLI is on this host) and
+  `claude_code_prefix` (`claude-code/`).
 
 ### Project rule files
 - Every agent prompt has a PROJECT RULES section built from the workspace-level `AGENTS.md` (in
   the directory that holds the attached checkout) and the checkout's root rule file: the first of
   `AGENTS.md`, `CONCLAVE.md` and `CLAUDE.md` that exists, even an empty one. A task reads them from
   its worktree once; a planning turn reads them from the checkout.
-- The engines load rule files themselves too, so each dispatch gets only the files its engine does
-  not load, and every file reaches the model once:
-  - opencode (`provider/model`) loads the root `AGENTS.md`, or `CLAUDE.md` when there is no
-    `AGENTS.md`; Conclave leaves that file out. It sends it after all when opencode would skip it:
-    `CLAUDE.md` under `OPENCODE_DISABLE_CLAUDE_CODE` or `OPENCODE_DISABLE_CLAUDE_CODE_PROMPT`,
-    any root file under `OPENCODE_DISABLE_PROJECT_CONFIG` (in the daemon's environment).
+- Claude Code loads rule files itself too, so each dispatch gets only the files its engine does not
+  load, and every file reaches the model once:
   - An isolated Claude Code worker (`claude-code/<model>`, `execution.worker_isolation`) loads none
     (`CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`) and gets them all: the workspace `AGENTS.md`, the root
     rule file, the root `CLAUDE.md` when that is not the root rule file, and the files `CLAUDE.md`
@@ -493,11 +435,10 @@ raise the threshold so that only longer requests are planned. Prefer several sma
   `reset_ignored: true` and still shows the reported `resets_at`. A Claude Code request refused
   while its rate-limit info still reads `allowed` (or extra usage serves it) hit a short burst
   limit, not an exhausted window, so it waits `quota_retry_minutes`, not until the window's
-  reset. There is one gate per engine account, `claude-code` for every Claude Code dispatch and
-  `opencode/<provider>` (e.g. `opencode/deepseek`) per opencode model provider: while it is
-  closed, every dispatch on that account, in every project, waits for it.
-- The interrupted session is continued (Claude Code `--resume`, opencode `--session`) with a
-  short continuation prompt; without a session, or when the engine no longer has it, the
+  reset. There is one gate per engine account, `claude-code` for every Claude Code dispatch (the
+  host's one login): while it is closed, every dispatch on that account, in every project, waits
+  for it.
+- The interrupted session is continued (Claude Code `--resume`) with a short continuation prompt; without a session, or when the engine no longer has it, the
   original prompt runs again.
 - Where to see it: the task's (or planning session's) `quota.waiting` event (`engine`, `key`,
   `kind`: `rate_limit` | `billing`, `window`, `resets_at`, `reset_ignored`, `resumes_at`,
@@ -516,7 +457,7 @@ raise the threshold so that only longer requests are planned. Prefer several sma
   only when its process exits normally, so a run Conclave stopped (after a refused limit, or at
   its timeout) may leave none to restore: a resumed total below the one already reported is that
   run's own cost, charged in full, and the session's later runs are counted from it. A session
-  the engine no longer has starts afresh and counts in full. opencode reports each run's own cost.
+  the engine no longer has starts afresh and counts in full.
 - To stop a wait, cancel as usual: `conclave_cancel_task` or `conclave_cancel_planning_session`
   ends it at once. A daemon restart during a wait puts the task back to `approved`; it runs
   again and waits again.
@@ -666,9 +607,11 @@ add guidance with `conclave_interject_planning_message`, then `conclave_approve_
   editing that checkout while tasks run.
 - `conclave_get_reload_status` shows `watcher_enabled`, `reload_pending` and `changed_files`
   without reloading.
-- A hot reload keeps the running daemon objects (the watcher loop, the retention loop, the engine
-  router), so a change to them takes effect after a restart; restart the daemon once after
-  deploying such a change.
+- A hot reload keeps the running daemon objects (the watcher loop, the retention loop), so a
+  change to them takes effect after a restart; restart the daemon once after deploying such a
+  change. It keeps the daemon's engine router too, but every dispatch after the reload runs on a
+  router of the reloaded code. What the daemon does only at its start (the warning about unused
+  environment variables, deleting the folders of the removed engine) waits for the next restart.
 
 ## 11. Pitfalls and response shapes
 
@@ -727,6 +670,11 @@ add guidance with `conclave_interject_planning_message`, then `conclave_approve_
   candidate whose fix task ends `done` is marked fixed while the fix waits on its branch.
 - If a model's `model_reported` differs from the configured one, stop and investigate before
   trusting results (wrong engine, wrong model string, or routing problem).
+- Settings saved before Claude Code became the only engine were cleaned at the upgrade: a stored
+  model that was not `claude-code/<model>` was removed, so that agent, node or picker now
+  inherits (an agent the built-in default `claude-code/claude-opus-5-5`, unless the global
+  settings name another). Read `conclave_get_config(include_layers: true)` and set a cheaper
+  `claude-code/<model>` where an agent should not run the default.
 - Claude Code workers are isolated by default (§3): a worker that needs an MCP server, a skill or
   slash command, a user plugin, a user-level setting (such as an `env` block or `apiKeyHelper`
   in `~/.claude/settings.json`), a built-in tool outside the allowlist, a background task or a
@@ -736,42 +684,10 @@ add guidance with `conclave_interject_planning_message`, then `conclave_approve_
   `conclave_patch_config` with `config: {"execution": {"worker_isolation": false}}`. Do the same
   on a host with an administrator's `managed-mcp.json`: Claude Code refuses `--strict-mcp-config`
   there and exits at startup, so every isolated dispatch fails.
-- opencode workers are isolated by default too (§3): a worker that needs an MCP server from the
-  global or the repository's opencode config (for example Playwright, to drive a browser for UI
-  tests) or a skill from a `.claude/skills` or `.agents/skills` folder does not get it. Turn
-  isolation off for that project the same way (`"worker_isolation": false`), or move such a
-  skill to the repository's `.opencode/skills`, which isolated workers still load.
-- The worker sandbox (`execution.worker_sandbox`, §3) needs bubblewrap: `bwrap` on the daemon's
-  `PATH` (or `CONCLAVE_BWRAP_BIN`) and unprivileged user namespaces. Ubuntu 24.04's AppArmor
-  restricts those (`kernel.apparmor_restrict_unprivileged_userns=1`), so the probe
-  `bwrap --dev-bind / / --unshare-pid --proc /proc -- true` fails there until bwrap gets an
-  AppArmor profile that allows them or the restriction is lifted. The probe also fails where
-  bubblewrap cannot give the sandbox its own PID namespace and `/proc` (in a container whose
-  `/proc` is partly masked, say). Under `auto` the workers then run without the sandbox (the
-  `worker_sandbox` log event of each task names the cause and quotes bubblewrap's message);
-  under `required` every isolated opencode dispatch fails. Set `worker_sandbox: off` to silence
-  the event where you accept that.
-- A sandboxed worker's commands see only the sandbox's processes: `ps`, `kill` and `/proc` reach
-  nothing of the host's (no other worker, no daemon, none of your processes). A task whose
-  commands must see or signal the host's processes needs `worker_sandbox: off` for its project.
 - Stopping a task, or a gate or setup command (its cancel or its timeout), ends every process it
   started, including a server it started in a session of its own or that daemonized itself: a
   dev server, database or test fixture started by an agent or a command does not outlive it.
   Each such process carries `CONCLAVE_RUN_TOKEN`, by which the stop finds it.
-- A dispatch that fails with "bubblewrap could not set up the worker sandbox" quotes the path
-  bubblewrap refused (a mount point it cannot create, say): fix that path, or set
-  `worker_sandbox: off` for the project.
-- A provider whose opencode credential is an OAuth login (`type: oauth` in `auth.json`, such as
-  a subscription login) cannot be sandboxed: opencode refreshes such a login and writes it back,
-  which could sign you out. Its dispatches fail, naming the provider. Store an API key for it
-  (`opencode auth login`) or set `worker_sandbox: off` for that project.
-- A key written in your opencode config itself (a provider's `options.apiKey`, or a header)
-  does not reach sandboxed workers: `opencode debug config` prints it redacted. Keep provider keys
-  in opencode's credentials (`opencode auth login`) or in the daemon's environment.
-- opencode always reads `~/.opencode/` as a config folder (its installer also keeps the binary
-  there), sandbox or not: keep no config there, or every worker gets it.
-- A change to your opencode config (a provider block, the default model) reaches sandboxed
-  workers after a daemon restart; a changed credential reaches the next dispatch.
 - Frequent `context_truncated` events mean diffs or test output exceed the limit (§3): agents can
   still run the command named in the marker, but for whole-diff review raise
   `context.bulk_max_chars` (or `compaction_max_chars`), or make the task smaller or the test

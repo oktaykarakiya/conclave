@@ -45,8 +45,9 @@ climb a maturity ladder.
 
 A portable, web-driven autonomous AI coding team: a FastAPI + Uvicorn daemon that serves a React
 SPA, orchestrates agents (plan → develop → review → grounded verdict → green-gate → merge) in
-isolated git worktrees, and persists everything to a local SQLite database. Model/provider auth
-is **delegated to the `opencode` CLI** — Conclave itself ships no model keys.
+isolated git worktrees, and persists everything to a local SQLite database. Model auth is
+**delegated to the Claude Code CLI** (`claude`, the host's login) — Conclave itself ships no model
+keys.
 
 - **Single-user / unauthenticated** — "it can configure and run shell commands on the host
   (that's the point)" (`README.md:81-82`).

@@ -196,19 +196,21 @@ async def test_get_pilot_guide_unknown_section_lists_headings(
     assert "12. Tool index" in text
 
 
+@pytest.mark.parametrize("installed", [True, False])
 async def test_get_pilot_guide_live_footer(
-    db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, installed: bool
 ) -> None:
-    monkeypatch.setenv("CONCLAVE_OPENCODE_BIN", str(tmp_path / "missing-opencode"))
-    monkeypatch.setenv("CONCLAVE_CLAUDE_BIN", sys.executable)
+    claude = sys.executable if installed else str(tmp_path / "missing-claude")
+    monkeypatch.setenv("CONCLAVE_CLAUDE_BIN", claude)
     daemon = Daemon(db, tmp_path, _StubProvider(), workers_enabled=False)
     text = _text(await _call_tool(daemon, "conclave_get_pilot_guide", {"section": "6"}))
-    assert "Live environment" in text
-    assert __version__ in text
-    assert "Default engine: opencode" in text
-    assert "opencode: not found" in text
-    assert "claude: available" in text
-    assert f"MCP tools: {len(MCP_TOOLS)}" in text
+    footer = text[text.index("**Live environment**") :]
+    assert footer == (
+        "**Live environment** (generated at call time)\n\n"
+        f"- Conclave version: {__version__}\n"
+        f"- Engines on this host: claude: {'available' if installed else 'not found'}\n"
+        f"- MCP tools: {len(MCP_TOOLS)}\n"
+    )
 
 
 def test_drift_guard_every_mentioned_tool_exists() -> None:

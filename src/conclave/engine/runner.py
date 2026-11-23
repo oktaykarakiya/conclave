@@ -1,12 +1,11 @@
 """Agent runner: turns a (persona, task) into a provider dispatch with events + usage.
 
-opencode owns model/provider selection and auth through its own config, so a dispatch
-no longer resolves an Engine Profile from the database — it uses a fixed ``opencode``
-profile carrying only the per-agent model/effort overrides. The runner assembles the
-full prompt (persona + repo knowledge + project rules + task), invokes the provider through
-the usage-limit wait (:func:`~conclave.providers.dispatch_with_quota`), records usage, and
-emits dispatch/result events. The project rules are chosen per dispatch, for the engine that runs
-it (:func:`~conclave.engine.project_rules.rules_for_dispatch`).
+Claude Code authenticates through its own login, so a dispatch resolves no Engine Profile from
+the database: it uses the fixed ``claude-code`` profile carrying the per-agent model and effort.
+The runner assembles the full prompt (persona + repo knowledge + project rules + task), invokes
+the provider through the usage-limit wait (:func:`~conclave.providers.dispatch_with_quota`),
+records usage, and emits dispatch/result events. The project rules are chosen per dispatch, for
+the engine that runs it (:func:`~conclave.engine.project_rules.rules_for_dispatch`).
 """
 
 from __future__ import annotations
@@ -16,7 +15,7 @@ import logging
 import time
 from pathlib import Path
 
-from ..config import ArgMode, ConclaveConfig, Effort, WorkerSandbox, resolve_agent
+from ..config import ArgMode, ConclaveConfig, Effort, resolve_agent
 from ..db import Database
 from ..db import repositories as repo
 from ..events import EventBus, EventType, build_notification_sink
@@ -32,7 +31,6 @@ from ..providers import (
     dispatch_with_quota,
     resolve_dispatch_effort,
 )
-from ..providers.sandbox import fallback_message, sandbox_status
 from .project_rules import ProjectRules, rules_for_dispatch
 
 logger = logging.getLogger("conclave.engine.runner")
@@ -64,25 +62,6 @@ def effort_clamped_payload(
             f"{agent}: {model or 'the default model'} does not support effort "
             f"{choice.requested}; using {choice.used or 'no effort flag'}"
         ),
-    }
-
-
-async def sandbox_fallback_payload(config: ConclaveConfig) -> dict[str, object] | None:
-    """Payload of the ``log`` event a task or a planning session records at its start when its
-    isolated workers run without the worker sandbox: ``execution.worker_isolation`` is on,
-    ``execution.worker_sandbox`` is ``auto`` and the sandbox is unavailable on this host. The
-    message names the cause and the fixes. ``None`` otherwise."""
-    execution = config.execution
-    if not execution.worker_isolation or execution.worker_sandbox != WorkerSandbox.auto:
-        return None
-    status = await asyncio.to_thread(sandbox_status)  # its first probe may take a moment
-    if status.available:
-        return None
-    return {
-        "stage": "worker_sandbox",
-        "reason": status.reason,
-        # The Live tab renders log rows as "[stage] message".
-        "message": fallback_message(status),
     }
 
 
@@ -309,9 +288,7 @@ class AgentRunner:
         node_id: str | None = None,
         model_override: str | None = None,
         effort_override: str | None = None,
-        cli_agent_override: str | None = None,
         skills_override: list[str] | None = None,
-        thinking_override: bool | None = None,
     ) -> AgentResult:
         persona = await repo.get_agent(self._db, agent, self._project_id)
         system = (
@@ -324,14 +301,12 @@ class AgentRunner:
         effort: Effort | str | None = (
             effort_override if effort_override is not None else settings.effort
         )
-        cli_agent = cli_agent_override if cli_agent_override is not None else settings.cli_agent
         skills = (
             list(dict.fromkeys([*settings.skills, *skills_override]))
             if skills_override
             else list(settings.skills)
         )
-        thinking = thinking_override if thinking_override is not None else settings.thinking
-        choice = await resolve_dispatch_effort(self._provider, model, effort)
+        choice = resolve_dispatch_effort(model, effort)
         if choice.clamped:
             await self._bus.emit(
                 type=EventType.log,
@@ -340,18 +315,8 @@ class AgentRunner:
                 agent=agent,
                 payload=effort_clamped_payload(choice, model, agent, node_id=node_id or agent),
             )
-        profile = self._resolve_profile(
-            model,
-            choice.used,
-            cli_agent=cli_agent,
-            thinking=thinking,
-            pure=settings.pure,
-        )
-        rules = (
-            rules_for_dispatch(project_rules, self._provider, profile)
-            if project_rules is not None
-            else ""
-        )
+        profile = self._resolve_profile(model, choice.used)
+        rules = rules_for_dispatch(project_rules, profile) if project_rules is not None else ""
         full_prompt = assemble_prompt(system, repo_knowledge, rules, prompt, skills=skills)
 
         # Once cancelled, no dispatch starts: no agent.dispatched, provider run or usage row.
@@ -419,7 +384,7 @@ class AgentRunner:
                 session_id=result.session_id,
                 title=f"[{agent}] {first_line[:72]}",
                 directory=str(worktree),
-                model=profile.model or "opencode/default",
+                model=profile.model or "unknown",
                 agent=agent,
                 prompt=prompt,
                 result=result,
@@ -459,32 +424,15 @@ class AgentRunner:
         )
         return result
 
-    def _resolve_profile(
-        self,
-        model: str | None,
-        effort: Effort | str | None,
-        *,
-        cli_agent: str | None = None,
-        thinking: bool = False,
-        pure: bool = False,
-    ) -> ResolvedProfile:
-        """Build the fixed ``opencode`` dispatch profile for this agent.
-
-        opencode selects the model/provider and handles auth through its own config, so
-        Conclave no longer looks up a stored Engine Profile. Only the per-agent model and
-        effort overrides are carried through (``arg_mode=inherit`` adds no CLI flags; the
-        opencode provider ignores a model that is not an opencode-format ``provider/model``),
-        plus the project's ``execution.worker_isolation`` as ``isolated`` and
-        ``execution.worker_sandbox`` as ``sandbox``.
-        """
+    def _resolve_profile(self, model: str | None, effort: Effort | str | None) -> ResolvedProfile:
+        """Build the fixed ``claude-code`` dispatch profile for this agent: its model
+        (``claude-code/<model>``, which the router turns into ``--model``) and effort as flags,
+        plus the project's ``execution.worker_isolation`` as ``isolated``. Claude Code
+        authenticates through its own login, so no stored Engine Profile is looked up."""
         return ResolvedProfile(
-            name="opencode",
-            arg_mode=ArgMode.inherit,
+            name="claude-code",
+            arg_mode=ArgMode.flag,
             model=model,
             effort=str(effort) if effort is not None else None,
-            cli_agent=cli_agent,
-            thinking=thinking,
-            pure=pure,
             isolated=self._config.execution.worker_isolation,
-            sandbox=self._config.execution.worker_sandbox,
         )

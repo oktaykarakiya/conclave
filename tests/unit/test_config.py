@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 from pydantic import ValidationError
 
@@ -16,6 +18,7 @@ from conclave.config import (
     load_project_config,
     resolve_agent,
     resolve_bug_fixer_session,
+    workflow_templates,
 )
 
 
@@ -164,17 +167,18 @@ def test_new_sections_validate_their_values() -> None:
     cfg = load_project_config(
         {
             "system": {"hot_reload_watch": True},
-            "ui": {"model_choices": [" deepseek/deepseek-flash ", "claude-code/opus"]},
+            "ui": {"model_choices": [" claude-code/claude-sonnet-5-5 ", "claude-code/opus"]},
         }
     )
     assert cfg.system.hot_reload_watch is True
-    assert cfg.ui.model_choices == ["deepseek/deepseek-flash", "claude-code/opus"]
+    assert cfg.ui.model_choices == ["claude-code/claude-sonnet-5-5", "claude-code/opus"]
     for bad in (
         {"system": {"hot_reload_watch": "maybe"}},
         {"system": {"watch": True}},
         {"ui": {"model_choices": "claude-code/opus"}},
         {"ui": {"model_choices": ["  "]}},
-        {"ui": {"model_choices": ["m" * 201]}},
+        {"ui": {"model_choices": ["claude-code/" + "m" * 189]}},
+        {"ui": {"model_choices": ["deepseek/deepseek-flash"]}},
     ):
         with pytest.raises(ValidationError):
             load_project_config(bad)
@@ -201,7 +205,11 @@ def test_interaction_log_retention_is_a_bounded_strict_integer() -> None:
 def test_builtin_config_presets_keep_auto_merge_on() -> None:
     from conclave.bootstrap import _BUILT_IN_CONFIG_PRESETS
 
-    assert len(_BUILT_IN_CONFIG_PRESETS) == 4
+    assert set(_BUILT_IN_CONFIG_PRESETS) == {
+        "default-balanced",
+        "high-throughput-swarm",
+        "strict-tdd-audit",
+    }
     for name, (_, _, payload) in _BUILT_IN_CONFIG_PRESETS.items():
         assert payload["execution"]["auto_merge"] is True, name
         assert load_project_config(payload).execution.auto_merge is True, name
@@ -283,3 +291,64 @@ def test_quota_retry_minutes_defaults_to_15_and_is_bounded() -> None:
         assert excinfo.value.errors()[0]["loc"] == ("execution", "quota_retry_minutes")
     prop = config_schema()["$defs"]["ExecutionSettings"]["properties"]["quota_retry_minutes"]
     assert (prop["default"], prop["minimum"], prop["maximum"]) == (15, 1, 1440)
+
+
+# --- Claude Code is the only engine: every model names it ----------------------------
+
+
+def test_the_built_in_default_model_runs_on_claude_code() -> None:
+    assert AgentSettings().model == "claude-code/claude-opus-5-5"
+    assert ConclaveConfig().agent_defaults.model == "claude-code/claude-opus-5-5"
+    for retired in ("cli_agent", "thinking", "pure"):
+        assert retired not in AgentSettings.model_fields
+    assert "worker_sandbox" not in ConclaveConfig().execution.model_dump()
+
+
+@pytest.mark.parametrize(
+    "model",
+    [
+        "claude-code/claude-opus-5-5",
+        "claude-code/claude-haiku-5-5",
+        # The CLI's aliases stay accepted.
+        "claude-code/opus",
+        "claude-code/sonnet",
+        "claude-code/haiku",
+        "claude-code/default",
+    ],
+)
+def test_a_claude_code_model_is_accepted_everywhere(model: str) -> None:
+    cfg = load_project_config(
+        {
+            "agent_defaults": {"model": model},
+            "agent_overrides": {"reviewer": {"model": model}},
+            "ui": {"model_choices": [model]},
+            "workflow": _workflow_with_node_model(model),
+        }
+    )
+    assert cfg.agent_defaults.model == model
+    assert resolve_agent(cfg, "reviewer").model == model
+    assert cfg.ui.model_choices == [model]
+    assert cfg.workflow is not None and cfg.workflow.nodes[0].model == model
+
+
+@pytest.mark.parametrize(
+    "model", ["deepseek/deepseek-flash", "opus", "anthropic/claude-opus-5-5", "claude-code", ""]
+)
+@pytest.mark.parametrize("where", ["agent_defaults", "agent_overrides", "ui", "workflow"])
+def test_a_model_that_names_no_engine_is_refused_everywhere(model: str, where: str) -> None:
+    layer: dict[str, Any] = {
+        "agent_defaults": {"agent_defaults": {"model": model}},
+        "agent_overrides": {"agent_overrides": {"reviewer": {"model": model}}},
+        "ui": {"ui": {"model_choices": [model or "x"]}},
+        "workflow": {"workflow": _workflow_with_node_model(model)},
+    }[where]
+    with pytest.raises(ValueError, match="claude-code/<model>"):
+        cfg = load_project_config(layer)
+        resolve_agent(cfg, "reviewer")  # an override is checked when it resolves
+
+
+def _workflow_with_node_model(model: str) -> dict[str, Any]:
+    graph = workflow_templates()["fast_track"].model_dump(mode="json")
+    graph["nodes"][0]["model"] = model
+    return graph
+

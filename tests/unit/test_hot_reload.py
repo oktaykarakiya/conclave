@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import importlib
+import json
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +13,7 @@ import pytest
 from httpx import ASGITransport
 
 import conclave
-from conclave.config import save_global_config
+from conclave.config import ArgMode, save_global_config
 from conclave.db import Database, TaskState
 from conclave.db import repositories as repo
 from conclave.events import EventType
@@ -22,7 +24,15 @@ from conclave.hot_reload import (
     py_file_to_module_name,
 )
 from conclave.mcp.tools import call_mcp_tool
-from conclave.providers import AgentResult, OnChunk, Provider, ResolvedProfile
+from conclave.providers import (
+    AgentResult,
+    OnChunk,
+    Provider,
+    ResolvedProfile,
+    dispatch_with_quota,
+)
+from conclave.providers import router as router_module
+from conclave.providers.router import current_router
 from conclave.runtime import Daemon, ProjectWorker, reload_status_report
 from conclave.web import create_app
 
@@ -74,8 +84,7 @@ def test_discover_conclave_modules_covers_100_percent_in_topological_order() -> 
     assert idx["conclave.db"] < idx["conclave.verification.quarantine"]
     assert idx["conclave.verification"] < idx["conclave.observability.parquet_sync"]
     assert idx["conclave.observability"] < idx["conclave.providers.base"]
-    assert idx["conclave.providers.sandbox"] < idx["conclave.providers.opencode_cli"]
-    assert idx["conclave.providers.opencode_cli"] < idx["conclave.providers.effort"]
+    assert idx["conclave.providers.claude_cli"] < idx["conclave.providers.router"]
     assert idx["conclave.providers.effort"] < idx["conclave.providers.router"]
     assert idx["conclave.providers"] < idx["conclave.bootstrap"]
     assert idx["conclave.bootstrap"] < idx["conclave.engine.orchestrator"]
@@ -344,3 +353,109 @@ async def test_reload_status_reports_whether_the_watcher_is_enabled(
             mcp = await call_mcp_tool(daemon, "conclave_get_reload_status", {})
             assert mcp["watcher_enabled"] is enabled
             assert mcp["reload_count"] == 0  # reading the status never reloads
+
+
+# --- the daemon's router, kept across a reload ------------------------------------------------
+
+# The daemon's router as the code with two engines (before Claude Code became the only one)
+# defined it, reduced to what a dispatch runs. It is defined in the router module's namespace, as
+# an earlier load of the module defined it, so its methods look up the names of the module's
+# latest load, as they do after an in-place reload.
+_ROUTER_OF_TWO_ENGINES = """
+class EngineRouter:
+    def __init__(self, default):
+        self.default = default
+
+    async def run_agent(
+        self, *, profile, prompt, timeout_seconds, cwd=None, on_chunk=None, cancel_event=None
+    ):
+        engine, model = resolve_engine(profile.model, self.default)
+        if engine == Engine.opencode:
+            raise AssertionError("dispatched to the removed engine")
+        raise AssertionError("dispatched on the router of an earlier load")
+"""
+
+
+def _router_of_an_earlier_load() -> Provider:
+    """The router a daemon started before Claude Code became the only engine still holds after
+    the reload that brought that change in: every reload keeps ``Daemon.provider``."""
+    namespace: dict[str, Any] = {}
+    exec(_ROUTER_OF_TWO_ENGINES, vars(router_module), namespace)
+    router: Provider = namespace["EngineRouter"]("opencode")
+    return router
+
+
+def _claude_code_profile() -> ResolvedProfile:
+    return ResolvedProfile(
+        name="claude-code", arg_mode=ArgMode.flag, model="claude-code/claude-opus-5-5"
+    )
+
+
+async def test_a_router_an_earlier_load_built_is_replaced_by_one_of_the_latest_load() -> None:
+    kept = _router_of_an_earlier_load()
+    # Its own methods run the old routing against the module's new names: every dispatch fails.
+    with pytest.raises(TypeError, match="resolve_engine"):
+        await kept.run_agent(profile=_claude_code_profile(), prompt="p", timeout_seconds=5)
+
+    successor = current_router(kept)
+
+    assert type(successor) is router_module.EngineRouter
+    assert current_router(successor) is successor
+    stub = _StubProvider()
+    assert current_router(stub) is stub
+
+
+async def test_dispatches_after_a_hot_reload_run_on_a_router_of_the_reloaded_code(
+    db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The reload after a self-merge keeps ``Daemon.provider``, which the code before it built,
+    and builds the new orchestrators with it: their dispatches and the daemon's own still run, on
+    a router of the reloaded code."""
+    kept = _router_of_an_earlier_load()
+    daemon = Daemon(db, tmp_path / "home", kept, workers_enabled=False)
+    create_app(daemon, manage_lifecycle=False)
+    project = await repo.create_project(
+        db, name="demo", path=str(tmp_path), default_branch="main"
+    )
+
+    assert (await daemon.reload_now())["reloaded"] is True
+    assert daemon.provider is kept
+    assert daemon.orchestrator._provider is kept
+    assert daemon.planning_orchestrator._provider is kept
+
+    # The reloaded Claude Code provider, faked: no CLI runs.
+    claude_cli = importlib.import_module("conclave.providers.claude_cli")
+    models: list[str | None] = []
+    units = {"units": [{"title": t, "request": f"do {t}"} for t in ("one", "two")]}
+
+    async def run_agent(
+        self: Any,
+        *,
+        profile: ResolvedProfile,
+        prompt: str,
+        timeout_seconds: int,
+        cwd: Path | None = None,
+        on_chunk: OnChunk | None = None,
+        cancel_event: asyncio.Event | None = None,
+    ) -> AgentResult:
+        models.append(profile.model)
+        return AgentResult(ok=True, text=f"```json\n{json.dumps(units)}\n```")
+
+    monkeypatch.setattr(claude_cli.ClaudeCliProvider, "run_agent", run_agent)
+
+    # The orchestrators' dispatches (a task's agents, a planning turn) ...
+    for provider in (daemon.orchestrator._provider, daemon.planning_orchestrator._provider):
+        result = await dispatch_with_quota(
+            provider,
+            daemon.quota_gate,
+            profile=_claude_code_profile(),
+            prompt="p",
+            timeout_seconds=5,
+            retry_minutes=1,
+        )
+        assert result.ok, result.error
+    # ... and the daemon's own (a swarm's planner, through an AgentRunner of daemon.provider).
+    swarm = await daemon.launch_swarm(project.id, prompt="split this")
+
+    assert swarm["count"] == 2
+    assert models == ["claude-opus-5-5"] * 3

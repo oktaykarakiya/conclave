@@ -25,13 +25,13 @@ from ..config import (
     deep_merge,
     graph_edit_lock,
     load_global_overrides,
-    load_project_config,
     normalize_config_keys,
     patched_branch,
     resolve_project_config,
     save_global_config,
     save_project_config,
     save_project_workflow,
+    validate_config_preset,
     workflow_templates,
 )
 from ..db import (
@@ -125,8 +125,7 @@ def _match_guide_section(
 
 def _live_environment_footer(daemon: Daemon) -> str:
     """Markdown footer describing the daemon this tool call actually reached."""
-    status = engine_status(daemon.provider)
-    available = status["available"]
+    available = engine_status()["available"]
     engines = ", ".join(
         f"{name}: {'available' if ok else 'not found'}" for name, ok in available.items()
     )
@@ -134,7 +133,6 @@ def _live_environment_footer(daemon: Daemon) -> str:
         "---\n\n"
         "**Live environment** (generated at call time)\n\n"
         f"- Conclave version: {__version__}\n"
-        f"- Default engine: {status['default']}\n"
         f"- Engines on this host: {engines}\n"
         f"- MCP tools: {len(MCP_TOOLS)}\n"
     )
@@ -404,16 +402,6 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "block (default; flag to reviewers, never auto-merge), warn (flag only) or off.",
                 enum=["block", "warn", "off"],
             ),
-            "worker_sandbox": _prop(
-                "string",
-                "Optional worker sandbox of isolated opencode workers (bubblewrap: their own "
-                "opencode folders per model provider and their own processes; no other "
-                "provider's credentials or host processes, though their commands still run as "
-                "the operator and read the operator's other files): auto (default; without it, "
-                "with a warning, where bubblewrap does not work), required (a dispatch fails "
-                "there instead) or off.",
-                enum=["auto", "required", "off"],
-            ),
             "wall_clock_budget_minutes": _prop(
                 "integer", "Optional task timeout budget in minutes."
             ),
@@ -535,10 +523,10 @@ MCP_TOOLS: list[dict[str, Any]] = [
         "Get the model pickers' catalog for a project or the global settings (REST GET "
         "/api/models): default_model (agent_defaults.model); models and recommended_models "
         "(ui.model_choices when set, else the built-in list for the engines on this host, plus "
-        "every model the settings already use); efforts and effort_variants; cli_agents; skills "
-        "and skill_templates; and engines: default (the default engine), claude_code_prefix (a "
-        "model with this prefix runs on Claude Code, any other on the default engine) and "
-        "available (whether each engine's CLI is on this host).",
+        "every model the settings already use); efforts and effort_variants; skills and "
+        "skill_templates; and engines: claude_code_prefix (every model is "
+        "claude-code/<model>: Claude Code is the only engine) and available (whether each "
+        "engine's CLI is on this host).",
         {
             "project_id": _prop(
                 "string",
@@ -839,23 +827,19 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "position_y": _prop("number", "Canvas Y position.", default=220.0),
             "model": _prop(
                 "string",
-                "Optional per-node model override (e.g. 'google/gemini-2.5-flash-lite').",
+                "Optional per-node model override, claude-code/<model> (e.g. "
+                "'claude-code/claude-sonnet-5-5'); any other value is refused.",
             ),
             "effort": _prop(
                 "string",
                 "Optional per-node reasoning effort override.",
                 enum=["low", "medium", "high", "xhigh", "max"],
             ),
-            "cli_agent": _prop(
-                "string",
-                "Optional per-node CLI --agent override (e.g. 'build', 'general', 'explore').",
-            ),
             "skills": {
                 "type": "array",
                 "items": {"type": "string"},
                 "description": "Per-node skills injected into dispatch.",
             },
-            "thinking": _prop("boolean", "Optional per-node thinking toggle."),
             "compact_before_start": _prop(
                 "boolean",
                 "Optional per-node compaction of recoverable bulk (diffs, gate/test output) to "
@@ -1179,8 +1163,8 @@ MCP_TOOLS: list[dict[str, Any]] = [
     # --- Agent Execution Settings, Context Compaction & Observability ---
     _tool(
         "conclave_configure_agent",
-        "Configure an agent's execution settings (model, effort, cli_agent, skills, thinking, "
-        "pure, compact_before_start, timeout_minutes, max_retries) in agent_defaults or "
+        "Configure an agent's execution settings (model, effort, skills, compact_before_start, "
+        "timeout_minutes, max_retries) in agent_defaults or "
         "agent_overrides[agent] for a project, or globally if project_id is omitted/'global' "
         "(the configured fields are then cleared from every project, which inherits them).",
         {
@@ -1194,27 +1178,21 @@ MCP_TOOLS: list[dict[str, Any]] = [
             ),
             "model": _prop(
                 "string",
-                "Model identifier (provider/model), e.g. 'google/gemini-2.5-flash-lite'.",
+                "Model identifier, claude-code/<model> (e.g. 'claude-code/claude-sonnet-5-5'); "
+                "any other value is refused.",
             ),
             "effort": _prop(
                 "string",
-                "Reasoning effort/variant tier. Unset is auto: xhigh on Claude Code, the model's "
-                "highest variant on opencode; a level the model lacks is clamped (an "
-                "effort_clamped log event). To go back to auto, unset it with "
-                "conclave_patch_config.",
+                "Reasoning effort tier. Unset is auto: xhigh on Claude Code; a level the model "
+                "lacks is clamped (an effort_clamped log event). To go back to auto, unset it "
+                "with conclave_patch_config.",
                 enum=["low", "medium", "high", "xhigh", "max"],
-            ),
-            "cli_agent": _prop(
-                "string",
-                "Optional CLI agent name passed via --agent (e.g. 'build', 'general', 'explore').",
             ),
             "skills": {
                 "type": "array",
                 "items": {"type": "string"},
                 "description": "Skills or capability instructions injected into the prompt.",
             },
-            "thinking": _prop("boolean", "Enable reasoning/thinking output (--thinking)."),
-            "pure": _prop("boolean", "Run opencode in --pure mode without external plugins."),
             "compact_before_start": _prop(
                 "boolean",
                 "Fit this agent's recoverable bulk (diffs, gate/test and setup output) to "
@@ -1316,8 +1294,9 @@ MCP_TOOLS: list[dict[str, Any]] = [
     ),
     _tool(
         "conclave_get_engine_quota",
-        "Get each engine account's usage-limit gate: gates[] with key (claude-code, or "
-        "opencode/<provider>), engine, closed, resumes_at, kind (rate_limit or billing), window, "
+        "Get each engine account's usage-limit gate: gates[] with key (claude-code: every "
+        "dispatch draws on the host's Claude Code login), engine, closed, resumes_at, kind "
+        "(rate_limit or billing), window, "
         "resets_at, reset_ignored (true when the reported reset was more than 8 days ahead, so "
         "the gate closed for execution.quota_retry_minutes instead), message, and rate_limit "
         "(the latest rate-limit info Claude Code reported: "
@@ -1674,16 +1653,6 @@ async def _edit_workflow_graph(daemon: Daemon, name: str, args: dict[str, Any]) 
             if args.get("effort") is not None
             else (existing_node.effort if existing_node else None)
         )
-        cli_agent_val = (
-            _opt_str(args, "cli_agent") or None
-            if args.get("cli_agent") is not None
-            else (existing_node.cli_agent if existing_node else None)
-        )
-        thinking_val = (
-            bool(args["thinking"])
-            if isinstance(args.get("thinking"), bool)
-            else (existing_node.thinking if existing_node else None)
-        )
         compact_val = (
             bool(args["compact_before_start"])
             if isinstance(args.get("compact_before_start"), bool)
@@ -1752,9 +1721,7 @@ async def _edit_workflow_graph(daemon: Daemon, name: str, args: dict[str, Any]) 
             position_y=pos_y,
             model=model_val,
             effort=effort_val,
-            cli_agent=cli_agent_val,
             skills=skills,
-            thinking=thinking_val,
             compact_before_start=compact_val,
             pause_after=pause_val,
             await_human_approval=pause_val,
@@ -2032,7 +1999,6 @@ async def call_mcp_tool(daemon: Daemon, name: str, args: dict[str, Any]) -> Any:
             "baseline_test_command",
             "allow_no_test_command",
             "test_integrity",
-            "worker_sandbox",
             "wall_clock_budget_minutes",
             "review_rounds_max",
             "stop_on_failure",
@@ -2834,7 +2800,7 @@ async def call_mcp_tool(daemon: Daemon, name: str, args: dict[str, Any]) -> Any:
         if store_kind == StoreItemKind.workflow:
             WorkflowGraph.model_validate(payload)
         elif store_kind == StoreItemKind.config_preset:
-            load_project_config(payload)
+            validate_config_preset(payload)
         elif store_kind == StoreItemKind.agent:
             ag_role = str(payload.get("role") or "conditional")
             ag_md = str(payload.get("persona_md") or "").strip()
@@ -3022,10 +2988,7 @@ async def call_mcp_tool(daemon: Daemon, name: str, args: dict[str, Any]) -> Any:
         for field_name in (
             "model",
             "effort",
-            "cli_agent",
             "skills",
-            "thinking",
-            "pure",
             "compact_before_start",
             "timeout_minutes",
             "max_retries",

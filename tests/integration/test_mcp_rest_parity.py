@@ -10,7 +10,6 @@ Deterministic: the FakeProvider, no LLM.
 from __future__ import annotations
 
 import json
-import sys
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -97,8 +96,7 @@ def _graphs(payload: Any) -> int:
 
 
 def _engines(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """opencode present (the test interpreter), claude missing, on this "host"."""
-    monkeypatch.setenv("CONCLAVE_OPENCODE_BIN", sys.executable)
+    """claude missing on this "host"."""
     monkeypatch.setenv("CONCLAVE_CLAUDE_BIN", str(tmp_path / "no-claude"))
 
 
@@ -132,7 +130,7 @@ async def _seed(daemon: Daemon, client: httpx.AsyncClient, db: Database, tmp_pat
         json={
             "config": {
                 "execution": {"baseline_test_command": "echo ok"},
-                "agent_defaults": {"model": "p/proj"},  # the project's catalog differs
+                "agent_defaults": {"model": "claude-code/p-proj"},  # the project's catalog differs
             }
         },
     )
@@ -252,14 +250,14 @@ async def test_each_new_tool_returns_its_rest_endpoints_json(
     glob = answers["conclave_list_models:{}"]
     assert glob == answers['conclave_list_models:{"project_id": "global"}']
     proj = answers[f'conclave_list_models:{{"project_id": "{pid}"}}']
-    assert proj["default_model"] == "p/proj" != glob["default_model"]
-    assert "p/proj" in proj["models"] and "p/proj" not in glob["models"]
+    assert proj["default_model"] == "claude-code/p-proj" != glob["default_model"]
+    assert "claude-code/p-proj" in proj["models"] and "claude-code/p-proj" not in glob["models"]
     assert proj["engines"] == {
-        "default": "opencode",
         "claude_code_prefix": "claude-code/",
-        "available": {"opencode": True, "claude": False},
+        "available": {"claude": False},
     }
-    assert not any(model.startswith("claude-code/") for model in glob["models"])
+    # Without claude on the host only the configured default is offered, no built-in list.
+    assert glob["models"] == ["claude-code/claude-opus-5-5"]
 
     usage = answers[f'conclave_get_task_usage:{{"task_id": "{tid}"}}']
     assert usage["task_id"] == tid

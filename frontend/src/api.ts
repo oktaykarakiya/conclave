@@ -140,8 +140,6 @@ export const api = {
       mcp_url: string;
       tool_count: number;
       tools: string[];
-      opencode_remote_json: Record<string, unknown>;
-      opencode_stdio_json: Record<string, unknown>;
       claude_code_http_cli: string;
       claude_code_stdio_cli: string;
       claude_mcp_json: Record<string, unknown>;

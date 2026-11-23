@@ -1,7 +1,7 @@
 """Record agent interaction logs in SQLite, and export them on request to an archive file.
 
 The archive has the 23-column ``INTERACTION_LOGS`` schema used by ``sync_interaction_logs.py``,
-so Conclave dispatches and OpenCode/Claude sessions share one analytical schema. It is
+so Conclave dispatches and Claude Code sessions share one analytical schema. It is
 ZSTD-compressed Apache Parquet (``INTERACTION_LOGS.parquet``) when the optional ``pyarrow`` is
 installed (``pip install -e ".[observability]"``), else JSON Lines (``INTERACTION_LOGS.jsonl``).
 """
@@ -226,7 +226,7 @@ async def log_agent_interaction(
     updated_str = datetime.fromtimestamp(time_updated / 1000.0, tz=UTC).strftime(
         "%Y-%m-%d %H:%M:%S"
     )
-    effective_model = result.model_reported or model or "opencode/default"
+    effective_model = result.model_reported or model or "unknown"
     assistant_text = result.text or (f"[Error: {result.error}]" if result.error else "")
 
     messages: list[dict[str, Any]] = [

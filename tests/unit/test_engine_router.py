@@ -1,10 +1,10 @@
-"""Engine routing (opencode vs Claude Code) and the Claude CLI's stream-json parsing."""
+"""Engine routing (every model names its engine: Claude Code) and the Claude CLI's stream-json
+parsing."""
 
 from __future__ import annotations
 
 import asyncio
 import json
-from enum import StrEnum
 from pathlib import Path
 
 import pytest
@@ -16,80 +16,37 @@ from conclave.providers import (
     Engine,
     EngineRouter,
     OnChunk,
-    OpenCodeCliProvider,
     ResolvedProfile,
-    parse_engine,
     resolve_engine,
 )
 from conclave.providers.claude_cli import _parse_envelope
 
 
-@pytest.mark.parametrize(
-    ("value", "expected"),
-    [
-        (None, Engine.opencode),
-        ("", Engine.opencode),
-        ("opencode", Engine.opencode),
-        (" Claude ", Engine.claude),
-        ("claude-code", Engine.claude),
-    ],
-)
-def test_parse_engine(value: str | None, expected: Engine) -> None:
-    assert parse_engine(value) is expected
-
-
-def test_parse_engine_rejects_unknown() -> None:
-    with pytest.raises(ValueError, match="unknown engine"):
-        parse_engine("gpt")
-
-
-@pytest.mark.parametrize(
-    ("model", "default", "expected"),
-    [
-        # The prefix always selects Claude Code, whatever the default engine.
-        ("claude-code/opus", Engine.opencode, (Engine.claude, "opus")),
-        ("claude-code/claude-sonnet-4-5", Engine.opencode, (Engine.claude, "claude-sonnet-4-5")),
-        ("claude-code/default", Engine.opencode, (Engine.claude, None)),
-        ("claude-code", Engine.opencode, (Engine.claude, None)),
-        # opencode default: the model is passed through untouched.
-        (
-            "deepseek/deepseek-v4-pro",
-            Engine.opencode,
-            (Engine.opencode, "deepseek/deepseek-v4-pro"),
-        ),
-        (None, Engine.opencode, (Engine.opencode, None)),
-        # claude default: keep what the claude CLI understands, drop opencode-only models.
-        (None, Engine.claude, (Engine.claude, None)),
-        ("sonnet", Engine.claude, (Engine.claude, "sonnet")),
-        ("anthropic/claude-sonnet-4-5", Engine.claude, (Engine.claude, "claude-sonnet-4-5")),
-        ("google/gemini-2.5-flash-lite", Engine.claude, (Engine.claude, None)),
-    ],
-)
-def test_resolve_engine(
-    model: str | None, default: Engine, expected: tuple[Engine, str | None]
-) -> None:
-    assert resolve_engine(model, default) == expected
-
-
-class _ReloadedEngine(StrEnum):
-    """Stand-in for the Engine class as re-created by a hot reload of the router module."""
-
-    opencode = "opencode"
-    claude = "claude"
+def test_claude_code_is_the_only_engine() -> None:
+    assert [engine.value for engine in Engine] == ["claude"]
 
 
 @pytest.mark.parametrize(
     ("model", "expected"),
     [
-        ("deepseek/deepseek-flash", (Engine.opencode, "deepseek/deepseek-flash")),
         ("claude-code/opus", (Engine.claude, "opus")),
+        ("claude-code/claude-sonnet-5-5", (Engine.claude, "claude-sonnet-5-5")),
+        ("claude-code/default", (Engine.claude, None)),
+        # No model at all: the logged-in Claude Code default.
+        (None, (Engine.claude, None)),
     ],
 )
-def test_resolve_engine_survives_hot_reload(model: str, expected: tuple[Engine, str]) -> None:
-    """Regression: after a hot reload the running router held an old-class Engine member,
-    an identity check failed, and every opencode model silently ran on Claude Code."""
-    stale_default = _ReloadedEngine.opencode
-    assert resolve_engine(model, stale_default) == expected  # type: ignore[arg-type]
+def test_resolve_engine(model: str | None, expected: tuple[Engine, str | None]) -> None:
+    assert resolve_engine(model) == expected
+
+
+@pytest.mark.parametrize(
+    "model",
+    ["deepseek/deepseek-v4-pro", "sonnet", "anthropic/claude-sonnet-4-5", "claude-code", ""],
+)
+def test_resolve_engine_refuses_a_model_that_names_no_engine(model: str) -> None:
+    with pytest.raises(ValueError, match="claude-code/<model>"):
+        resolve_engine(model)
 
 
 class _Recorder:
@@ -111,28 +68,22 @@ class _Recorder:
         return AgentResult(ok=True, text=self.label)
 
 
-def _router(default: Engine) -> tuple[EngineRouter, _Recorder, _Recorder]:
-    oc, cc = _Recorder("opencode"), _Recorder("claude")
-    router = EngineRouter(
-        default,
-        opencode=oc,  # type: ignore[arg-type]
-        claude=cc,  # type: ignore[arg-type]
-        claude_bin="/opt/claude",
-    )
-    return router, oc, cc
+def _router() -> tuple[EngineRouter, _Recorder]:
+    cc = _Recorder("claude")
+    router = EngineRouter(claude=cc, claude_bin="/opt/claude")  # type: ignore[arg-type]
+    return router, cc
 
 
 def _profile(model: str | None, effort: str | None = None) -> ResolvedProfile:
-    return ResolvedProfile(name="opencode", arg_mode=ArgMode.inherit, model=model, effort=effort)
+    return ResolvedProfile(name="claude-code", arg_mode=ArgMode.flag, model=model, effort=effort)
 
 
 async def test_router_sends_prefixed_model_to_claude_with_flags() -> None:
-    router, oc, cc = _router(Engine.opencode)
+    router, cc = _router()
     result = await router.run_agent(
         profile=_profile("claude-code/opus", "high"), prompt="p", timeout_seconds=5
     )
     assert result.text == "claude"
-    assert not oc.profiles
     (sent,) = cc.profiles
     assert (sent.arg_mode, sent.model, sent.effort, sent.cli) == (
         ArgMode.flag,
@@ -144,44 +95,39 @@ async def test_router_sends_prefixed_model_to_claude_with_flags() -> None:
     assert result.model_reported == "claude-code/opus"
 
 
-async def test_router_keeps_opencode_profile_untouched() -> None:
-    router, oc, cc = _router(Engine.opencode)
-    profile = _profile("deepseek/deepseek-v4-pro", "max")
-    result = await router.run_agent(profile=profile, prompt="p", timeout_seconds=5)
-    assert result.text == "opencode"
-    assert oc.profiles == [profile]
-    assert not cc.profiles
+async def test_router_labels_the_logged_in_default() -> None:
+    router, cc = _router()
+    result = await router.run_agent(profile=_profile(None), prompt="p", timeout_seconds=5)
+    assert cc.profiles[0].model is None
+    assert result.model_reported == "claude-code/default"
 
 
 @pytest.mark.parametrize("isolated", [True, False])
-async def test_router_keeps_worker_isolation_on_both_engines(isolated: bool) -> None:
-    router, oc, cc = _router(Engine.opencode)
-    for model in ("claude-code/opus", "deepseek/deepseek-flash"):
-        profile = ResolvedProfile(
-            name="opencode", arg_mode=ArgMode.inherit, model=model, isolated=isolated
-        )
-        await router.run_agent(profile=profile, prompt="p", timeout_seconds=5)
+async def test_router_keeps_worker_isolation(isolated: bool) -> None:
+    router, cc = _router()
+    profile = ResolvedProfile(
+        name="claude-code", arg_mode=ArgMode.flag, model="claude-code/opus", isolated=isolated
+    )
+    await router.run_agent(profile=profile, prompt="p", timeout_seconds=5)
     (claude_profile,) = cc.profiles
     assert (claude_profile.name, claude_profile.model) == ("claude-code", "opus")
     assert claude_profile.isolated is isolated
-    (opencode_profile,) = oc.profiles
-    assert opencode_profile.isolated is isolated
 
 
-async def test_router_claude_default_drops_opencode_model() -> None:
-    router, oc, cc = _router(Engine.claude)
-    await router.run_agent(
-        profile=_profile("google/gemini-2.5-flash-lite"), prompt="p", timeout_seconds=5
-    )
-    assert not oc.profiles
-    assert cc.profiles[0].model is None
+async def test_router_refuses_a_model_that_names_no_engine() -> None:
+    """Nothing is routed to another engine or a default model: such a model is refused."""
+    router, cc = _router()
+    with pytest.raises(ValueError, match="claude-code/<model>"):
+        await router.run_agent(
+            profile=_profile("google/gemini-2.5-flash-lite"), prompt="p", timeout_seconds=5
+        )
+    assert cc.profiles == []
 
 
 def test_router_default_instances() -> None:
     router = EngineRouter()
-    assert router.default is Engine.opencode
-    assert isinstance(router._opencode, OpenCodeCliProvider)
     assert isinstance(router._claude, ClaudeCliProvider)
+    assert not hasattr(router, "default")
 
 
 # --- stream-json parsing -------------------------------------------------------------

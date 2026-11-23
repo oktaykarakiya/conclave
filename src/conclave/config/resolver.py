@@ -154,9 +154,20 @@ def load_project_config(overrides: dict[str, Any] | None = None) -> ConclaveConf
     """Built-in defaults + *overrides*, without the global layer.
 
     Runtime code resolves a project through :func:`resolve_project_config`; this stays for
-    validating standalone overrides (store presets) and for tests.
+    tests. A Store config preset is validated with :func:`validate_config_preset`.
     """
     return load_layered_config(None, overrides)
+
+
+def validate_config_preset(payload: dict[str, Any] | None) -> ConclaveConfig:
+    """A Store config preset's *payload* over the built-in defaults, validated as a config write
+    is, every agent override included (a model that is not ``claude-code/<model>``, or a key
+    agent settings lack, raises): installed it becomes a project's layer, and published as
+    ``global-defaults`` it is the global layer. ``ValueError`` (pydantic's
+    ``ValidationError`` among them) names what is refused."""
+    config = load_project_config(payload)
+    _check_agent_overrides(config)
+    return config
 
 
 def config_delta(effective: dict[str, Any], inherited: dict[str, Any]) -> dict[str, Any]:

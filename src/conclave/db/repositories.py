@@ -1954,7 +1954,7 @@ async def delete_store_item(db: Database, item_id: str) -> bool:
         return bool(cur.rowcount > 0)
 
 
-# --- interaction logs (agent / opencode session ledger) ---------------------
+# --- interaction logs (agent session ledger) ---------------------------------
 
 _FORBIDDEN_SQL_RE = re.compile(
     r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|ATTACH|DETACH|PRAGMA|VACUUM|REPLACE)\b",

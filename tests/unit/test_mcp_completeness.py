@@ -269,7 +269,7 @@ async def test_parity_tools_hitl_reload_status_and_observability_stats(
         db,
         session_id="sess-obs-1",
         title="Test Session",
-        model="google/gemini-4-argon",
+        model="claude-code/argon-4",
         agent="developer",
         cost=0.12,
         tokens_input=100,
@@ -305,7 +305,7 @@ async def test_configure_agent_global_preserves_project_overrides(
         name="global-defaults",
         payload={
             "execution": {"target_branch": "main", "max_parallel_tasks": 1},
-            "agent_overrides": {"reviewer": {"model": "global/reviewer-old"}},
+            "agent_overrides": {"reviewer": {"model": "claude-code/reviewer-old"}},
         },
     )
 
@@ -318,8 +318,8 @@ async def test_configure_agent_global_preserves_project_overrides(
         config={
             "execution": {"target_branch": "staging", "max_parallel_tasks": 4},
             "agent_overrides": {
-                "developer": {"model": "project/custom-dev", "timeout_minutes": 90},
-                "reviewer": {"model": "project/custom-reviewer"},
+                "developer": {"model": "claude-code/custom-dev", "timeout_minutes": 90},
+                "reviewer": {"model": "claude-code/custom-reviewer"},
             },
         },
     )
@@ -331,12 +331,12 @@ async def test_configure_agent_global_preserves_project_overrides(
         {
             "project_id": "global",
             "agent": "default",
-            "model": "google/gemini-4-argon",
+            "model": "claude-code/argon-4",
             "effort": "high",
         },
     )
     assert res["project_id"] == "global"
-    assert res["agent_defaults"]["model"] == "google/gemini-4-argon"
+    assert res["agent_defaults"]["model"] == "claude-code/argon-4"
 
     updated_proj = await repo.get_project(db, project.id)
     assert updated_proj is not None
@@ -344,16 +344,17 @@ async def test_configure_agent_global_preserves_project_overrides(
     # equals its default_branch, which it inherits as its branch, so the delta drops it.)
     assert updated_proj.default_branch == "staging"
     assert updated_proj.config["execution"]["max_parallel_tasks"] == 4
-    assert updated_proj.config["agent_overrides"]["developer"]["model"] == "project/custom-dev"
-    assert updated_proj.config["agent_overrides"]["reviewer"]["model"] == "project/custom-reviewer"
+    assert updated_proj.config["agent_overrides"]["developer"]["model"] == "claude-code/custom-dev"
+    reviewer_model = updated_proj.config["agent_overrides"]["reviewer"]["model"]
+    assert reviewer_model == "claude-code/custom-reviewer"
     # ...and the new default is inherited, not frozen into the project.
     assert "agent_defaults" not in updated_proj.config
     effective = await resolve_project_config(db, updated_proj)
     assert effective.execution.target_branch == "staging"  # not the global "main"
-    assert effective.agent_defaults.model == "google/gemini-4-argon"
-    assert resolve_agent(effective, "tester").model == "google/gemini-4-argon"
+    assert effective.agent_defaults.model == "claude-code/argon-4"
+    assert resolve_agent(effective, "tester").model == "claude-code/argon-4"
     assert resolve_agent(effective, "tester").effort == "high"
-    assert resolve_agent(effective, "reviewer").model == "project/custom-reviewer"
+    assert resolve_agent(effective, "reviewer").model == "claude-code/custom-reviewer"
 
     events = await repo.list_events(db, project_id=project.id)
     assert any(e.type == EventType.project_updated for e in events)
@@ -536,15 +537,20 @@ async def test_patch_config_round_trips_the_quality_first_settings(
     await call_mcp_tool(
         daemon,
         "conclave_patch_config",
-        {"project_id": pid, "config": {"ui": {"model_choices": ["a/one", " b/two "]}}},
+        {
+            "project_id": pid,
+            "config": {"ui": {"model_choices": ["claude-code/one", " claude-code/two "]}},
+        },
     )
     cfg = await call_mcp_tool(daemon, "conclave_get_config", {"project_id": pid})
-    assert cfg["ui"]["model_choices"] == ["a/one", "b/two"]
+    assert cfg["ui"]["model_choices"] == ["claude-code/one", "claude-code/two"]
     await call_mcp_tool(
-        daemon, "conclave_patch_config", {"project_id": pid, "ui": {"model_choices": ["c/three"]}}
+        daemon,
+        "conclave_patch_config",
+        {"project_id": pid, "ui": {"model_choices": ["claude-code/three"]}},
     )
     cfg = await call_mcp_tool(daemon, "conclave_get_config", {"project_id": pid})
-    assert cfg["ui"]["model_choices"] == ["c/three"]
+    assert cfg["ui"]["model_choices"] == ["claude-code/three"]
 
     # auto_merge and the planner threshold via their own params
     await call_mcp_tool(

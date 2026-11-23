@@ -51,7 +51,17 @@ async def test_mcp_initialize_tools_and_full_workflow_control(
         info = info_res.json()
         assert info["tool_count"] >= 28
         assert "conclave_workflow_upsert_node" in info["tools"]
-        assert "mcp" in info["opencode_remote_json"]
+        assert info["claude_mcp_json"]["mcpServers"]["conclave"]["type"] == "http"
+        assert info["claude_code_http_cli"].startswith("claude mcp add --transport http conclave")
+        # Only the Claude Code connect snippets: no other engine's.
+        assert set(info) == {
+            "mcp_url",
+            "tool_count",
+            "tools",
+            "claude_code_http_cli",
+            "claude_code_stdio_cli",
+            "claude_mcp_json",
+        }
 
         # 2. JSON-RPC initialize
         init_res = await client.post(
@@ -311,9 +321,8 @@ async def test_observability_compaction_and_agent_config(
 ) -> None:
     from conclave.observability import export_interaction_logs_to_parquet
 
-    # Both engines "installed", whatever this host has: the built-in model list offers only
-    # the models of available engines.
-    monkeypatch.setenv("CONCLAVE_OPENCODE_BIN", sys.executable)
+    # The engine "installed", whatever this host has: the built-in model list offers only the
+    # models of available engines.
     monkeypatch.setenv("CONCLAVE_CLAUDE_BIN", sys.executable)
 
     repo_path = tmp_path / "obs-repo"
@@ -325,15 +334,14 @@ async def test_observability_compaction_and_agent_config(
     transport = ASGITransport(app=app)
 
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
-        # 1. Verify /api/models returns DeepSeek V4.1 Flash as default
+        # 1. Verify /api/models returns Claude Opus 5.5 on Claude Code as default
         models_res = await client.get("/api/models")
         assert models_res.status_code == 200
         models_data = models_res.json()
-        assert models_data["default_model"] == "deepseek/deepseek-flash"
+        assert models_data["default_model"] == "claude-code/claude-opus-5-5"
         assert "tdd-strict" in models_data["skill_templates"]
-        assert "claude-code/opus" in models_data["models"]
-        assert models_data["engines"]["default"] == "opencode"
-        assert set(models_data["engines"]["available"]) == {"opencode", "claude"}
+        assert "claude-code/claude-sonnet-5-5" in models_data["models"]
+        assert set(models_data["engines"]["available"]) == {"claude"}
 
         # 2. Attach project via MCP (this also logs an MCP interaction automatically)
         attach_mcp = await client.post(
@@ -366,11 +374,9 @@ async def test_observability_compaction_and_agent_config(
                     "arguments": {
                         "project_id": pid,
                         "agent": "developer",
-                        "model": "google/gemini-2.5-flash-lite",
+                        "model": "claude-code/claude-haiku-5-5",
                         "effort": "low",
-                        "cli_agent": "build",
                         "skills": ["tdd-strict", "minimal-diff"],
-                        "thinking": False,
                         "compact_before_start": True,
                     },
                 },
@@ -378,8 +384,7 @@ async def test_observability_compaction_and_agent_config(
         )
         cfg_out = json.loads(cfg_mcp.json()["result"]["content"][0]["text"])
         assert cfg_out["agent"] == "developer"
-        assert cfg_out["settings"]["model"] == "google/gemini-2.5-flash-lite"
-        assert cfg_out["settings"]["cli_agent"] == "build"
+        assert cfg_out["settings"]["model"] == "claude-code/claude-haiku-5-5"
         assert cfg_out["settings"]["skills"] == ["tdd-strict", "minimal-diff"]
 
         # 4. Create a task with a large request and compact its context via MCP & REST
@@ -477,10 +482,10 @@ async def test_mcp_attach_hyphenated_store_keys_refuses_reattach_and_global_sett
                         "name": "acme-quality-argon",
                         "description": "Argon quality preset",
                         "payload": {
-                            "agent_defaults": {"model": "google/gemini-2.5-flash-lite"},
+                            "agent_defaults": {"model": "claude-code/claude-haiku-5-5"},
                             "agent_overrides": {
-                                '"architect-as-planner"': {"model": "google/gemini-2.5-pro"},
-                                '\\"test-architect\\"': {"model": "google/gemini-2.5-flash"},
+                                '"architect-as-planner"': {"model": "claude-code/opus"},
+                                '\\"test-architect\\"': {"model": "claude-code/sonnet"},
                                 "'repo-analyst'": {"timeout_minutes": 45},
                             },
                         },

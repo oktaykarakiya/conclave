@@ -453,6 +453,12 @@ CREATE TABLE workflow_proposals (
 CREATE INDEX idx_workflow_proposals_project ON workflow_proposals(project_id, state, created_at);
 """
 
+# Migration 15 — Claude Code is the only engine: a data step cleans every stored config of the
+# settings only the removed engine read (see _claude_code_only_configs).
+_SQL_015 = """
+INSERT OR IGNORE INTO pending_data_migrations(version) VALUES (15);
+"""
+
 
 def _json_object(raw: Any) -> dict[str, Any] | None:
     try:
@@ -505,6 +511,197 @@ async def _normalise_project_config_deltas(conn: Any) -> None:
     )
 
 
+# The model prefix of the one engine left; a stored model without it names no engine (v15).
+_V15_MODEL_PREFIX = "claude-code/"
+# Agent settings, and workflow node fields, that only the removed engine read (v15).
+_V15_AGENT_KEYS = ("cli_agent", "thinking", "pure")
+# The built-in config preset that named a model of the removed engine (v15).
+_V15_PRESET = "gemini-flash-lite-swarm"
+
+
+def _v15_foreign_model(value: Any) -> bool:
+    """A stored model value that names no engine: neither None nor ``claude-code/<model>``."""
+    return value is not None and not (
+        isinstance(value, str) and value.startswith(_V15_MODEL_PREFIX)
+    )
+
+
+def _v15_model_entry(path: str, value: Any) -> str:
+    """How a removed model is reported: its path, and its value when it is a string."""
+    return f"{path} ({value!r})" if isinstance(value, str) else path
+
+
+def _v15_clean_section(
+    parent: dict[str, Any],
+    key: str,
+    path: str,
+    removed: list[str],
+    clean: Callable[[dict[str, Any], str, list[str]], None],
+) -> None:
+    """Apply *clean* to the dict ``parent[key]`` (at *path*), then drop it when that left it
+    empty: an override or delta emptied by this step inherits whole."""
+    section = parent.get(key)
+    if not isinstance(section, dict) or not section:
+        return
+    before = len(removed)
+    clean(section, path, removed)
+    if not section and len(removed) > before:
+        del parent[key]
+        removed.append(f"{path} (left empty)")
+
+
+def _v15_clean_agent(settings: dict[str, Any], path: str, removed: list[str]) -> None:
+    """One agent's stored settings: the retired keys, and a model that names no engine."""
+    for key in _V15_AGENT_KEYS:
+        if key in settings:
+            del settings[key]
+            removed.append(f"{path}.{key}")
+    if "model" in settings and _v15_foreign_model(settings["model"]):
+        removed.append(_v15_model_entry(f"{path}.model", settings.pop("model")))
+
+
+def _v15_clean_overrides(overrides: dict[str, Any], path: str, removed: list[str]) -> None:
+    for agent in list(overrides):
+        _v15_clean_section(overrides, agent, f"{path}.{agent}", removed, _v15_clean_agent)
+
+
+def _v15_clean_execution(execution: dict[str, Any], path: str, removed: list[str]) -> None:
+    if "worker_sandbox" in execution:
+        del execution["worker_sandbox"]
+        removed.append(f"{path}.worker_sandbox")
+
+
+def _v15_clean_ui(ui: dict[str, Any], path: str, removed: list[str]) -> None:
+    """``ui.model_choices`` keeps the entries that name the engine; emptied, it inherits."""
+    choices = ui.get("model_choices")
+    if not isinstance(choices, list):
+        return
+    kept = [c for c in choices if isinstance(c, str) and c.strip().startswith(_V15_MODEL_PREFIX)]
+    if len(kept) == len(choices):
+        return
+    removed.extend(
+        _v15_model_entry(f"{path}.model_choices[]", c) for c in choices if c not in kept
+    )
+    if kept:
+        ui["model_choices"] = kept
+    else:
+        del ui["model_choices"]
+        removed.append(f"{path}.model_choices (left empty)")
+
+
+def _v15_clean_graph(graph: Any, path: str, removed: list[str]) -> None:
+    """A stored workflow graph's nodes: the retired keys, and a model that names no engine,
+    which becomes ``None`` (the node inherits). *path* prefixes what is reported."""
+    nodes = graph.get("nodes") if isinstance(graph, dict) else None
+    if not isinstance(nodes, list):
+        return
+    for index, node in enumerate(nodes):
+        if not isinstance(node, dict):
+            continue
+        where = f"{path}nodes[{node.get('id', index)}]"
+        for key in _V15_AGENT_KEYS:
+            if key in node:
+                del node[key]
+                removed.append(f"{where}.{key}")
+        if _v15_foreign_model(node.get("model")):
+            removed.append(_v15_model_entry(f"{where}.model", node["model"]))
+            node["model"] = None
+
+
+def _v15_clean_config(layer: dict[str, Any], removed: list[str]) -> None:
+    """One stored config layer (a project's delta or a config preset), in place."""
+    _v15_clean_section(layer, "agent_defaults", "agent_defaults", removed, _v15_clean_agent)
+    _v15_clean_section(layer, "agent_overrides", "agent_overrides", removed, _v15_clean_overrides)
+    _v15_clean_section(layer, "execution", "execution", removed, _v15_clean_execution)
+    _v15_clean_section(layer, "ui", "ui", removed, _v15_clean_ui)
+    _v15_clean_graph(layer.get("workflow"), "workflow.", removed)
+
+
+async def _claude_code_only_configs(conn: Any) -> None:
+    """v15: Claude Code is the only engine, so clean every stored config of what only the removed
+    opencode engine read, so that each row loads under the new models (``extra="forbid"``).
+
+    Rows: each project's ``config_json``; every ``config_preset`` store item, ``global-defaults``
+    included; and every stored workflow graph (``workflow`` store items, both graphs of each
+    workflow version and proposal, and the ``workflow`` of a project or preset). Removed: a model
+    that does not start with ``claude-code/`` (``agent_defaults.model``,
+    ``agent_overrides.<agent>.model`` and a ``ui.model_choices`` entry, which then inherit; a
+    workflow node's ``model``, which becomes ``None``), ``cli_agent``, ``thinking`` and ``pure``
+    from agent settings and nodes, ``execution.worker_sandbox``, and an override or section this
+    leaves empty. The ``gemini-flash-lite-swarm`` preset is deleted. History (events, usage,
+    interaction logs, verdicts) is not touched. Idempotent: a second run finds nothing to change.
+    Each changed row is logged with the keys removed, naming no value but model strings.
+    """
+    changed = 0
+
+    def report(what: str, removed: list[str]) -> None:
+        nonlocal changed
+        changed += 1
+        logger.info("%s: removed %s", what, ", ".join(removed))
+
+    cur = await conn.execute("SELECT id, config_json FROM projects")
+    for row in list(await cur.fetchall()):
+        layer = _json_object(row["config_json"])
+        removed: list[str] = []
+        if layer is not None:
+            _v15_clean_config(layer, removed)
+        if removed:
+            await conn.execute(
+                "UPDATE projects SET config_json = ? WHERE id = ?", (json.dumps(layer), row["id"])
+            )
+            report(f"project {row['id']}", removed)
+
+    cur = await conn.execute(
+        "SELECT id, kind, name, payload_json FROM store_items "
+        "WHERE kind IN ('config_preset', 'workflow')"
+    )
+    for row in list(await cur.fetchall()):
+        if row["kind"] == "config_preset" and row["name"] == _V15_PRESET:
+            await conn.execute("DELETE FROM store_items WHERE id = ?", (row["id"],))
+            changed += 1
+            logger.info("deleted config preset %s", _V15_PRESET)
+            continue
+        payload = _json_object(row["payload_json"])
+        removed = []
+        if payload is not None and row["kind"] == "config_preset":
+            _v15_clean_config(payload, removed)
+        elif payload is not None:
+            _v15_clean_graph(payload, "", removed)
+        if removed:
+            await conn.execute(
+                "UPDATE store_items SET payload_json = ? WHERE id = ?",
+                (json.dumps(payload), row["id"]),
+            )
+            kind = "config preset" if row["kind"] == "config_preset" else "store workflow"
+            report(f"{kind} {row['name']}", removed)
+
+    for table, columns in (
+        ("workflow_versions", ("graph_after_json", "graph_before_json")),
+        ("workflow_proposals", ("proposed_graph_json", "base_graph_json")),
+    ):
+        cur = await conn.execute(f"SELECT id, project_id, {', '.join(columns)} FROM {table}")
+        for row in list(await cur.fetchall()):
+            removed = []
+            updates: dict[str, str] = {}
+            for column in columns:
+                graph = _json_object(row[column])
+                if graph is None:
+                    continue
+                before = len(removed)
+                _v15_clean_graph(graph, f"{column.removesuffix('_json')}.", removed)
+                if len(removed) > before:
+                    updates[column] = json.dumps(graph, sort_keys=True)  # canonical, as stored
+            if updates:
+                sets = ", ".join(f"{column} = ?" for column in updates)
+                await conn.execute(
+                    f"UPDATE {table} SET {sets} WHERE id = ?", (*updates.values(), row["id"])
+                )
+                what = table.removesuffix("s").replace("_", " ")
+                report(f"{what} {row['id']} of project {row['project_id']}", removed)
+
+    logger.info("cleaned stored configs for the Claude Code engine: %d row(s) changed", changed)
+
+
 MIGRATIONS: list[Migration] = [
     Migration(version=1, name="initial_schema", sql=_SQL_001),
     Migration(version=2, name="add_ai_enriched_to_repo_knowledge", sql=_SQL_002),
@@ -525,4 +722,10 @@ MIGRATIONS: list[Migration] = [
         run=_normalise_project_config_deltas,
     ),
     Migration(version=14, name="workflow_versions_and_proposals", sql=_SQL_014),
+    Migration(
+        version=15,
+        name="claude_code_only_configs",
+        sql=_SQL_015,
+        run=_claude_code_only_configs,
+    ),
 ]

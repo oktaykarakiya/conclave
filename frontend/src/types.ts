@@ -172,9 +172,7 @@ export interface WorkflowNode {
   position_y: number;
   model?: string | null;
   effort?: string | null;
-  cli_agent?: string | null;
   skills?: string[];
-  thinking?: boolean | null;
   compact_before_start?: boolean | null;
   pause_after?: boolean;
   await_human_approval?: boolean;
@@ -302,7 +300,7 @@ export interface SwarmBatchResponse {
 /** One engine account's usage-limit gate (GET /api/engines/quota). While it is closed, every
  * dispatch on that account waits until `resumes_at`, then resumes. */
 export interface EngineQuotaGate {
-  /** "claude-code", or "opencode/<provider>" (e.g. "opencode/deepseek"). */
+  /** "claude-code": every dispatch draws on the host's Claude Code login. */
   key: string;
   engine: string;
   closed: boolean;
@@ -320,7 +318,6 @@ export interface ModelCatalog {
   default_model: string | null;
   models: { id: string; label?: string; provider?: string; tier?: string }[];
   efforts: string[];
-  cli_agents: string[];
   skill_templates: string[];
 }
 

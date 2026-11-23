@@ -2,9 +2,9 @@
 
 The repository has an AGENTS.md, and a CLAUDE.md that imports docs/style.md; the workspace-level
 AGENTS.md sits beside it. An isolated Claude Code dispatch loads no rule file of its own, so its
-prompt carries all four; an opencode dispatch loads the worktree's AGENTS.md itself (and never
-CLAUDE.md, which AGENTS.md hides from it), so its prompt carries the workspace file only.
-Deterministic: a throwaway repository and the FakeProvider, no LLM.
+prompt carries all four; one that is not isolated loads CLAUDE.md (with its import) itself, so
+its prompt carries the two AGENTS.md files. Deterministic: a throwaway repository and the
+FakeProvider, no LLM.
 """
 
 from __future__ import annotations
@@ -22,7 +22,6 @@ from conclave.engine import orchestrator as orchestrator_module
 from conclave.engine.project_rules import ProjectRules, read_project_rules
 from conclave.events import EventBus
 from conclave.planning.session import PlanningOrchestrator
-from conclave.providers import Engine, resolve_engine
 
 # One marker per rule file, free of the phrases FakeProvider routes on.
 _WORKSPACE = "rulemark-workspace-0b7"
@@ -34,14 +33,8 @@ _MARKERS = (_WORKSPACE, _AGENTS, _CLAUDE, _IMPORTED)
 
 @pytest.fixture(autouse=True)
 def _no_rule_switches(monkeypatch: pytest.MonkeyPatch) -> None:
-    # This suite also runs inside isolated workers, whose environment carries the first of these.
-    for var in (
-        "CLAUDE_CODE_DISABLE_CLAUDE_MDS",
-        "OPENCODE_DISABLE_CLAUDE_CODE",
-        "OPENCODE_DISABLE_CLAUDE_CODE_PROMPT",
-        "OPENCODE_DISABLE_PROJECT_CONFIG",
-    ):
-        monkeypatch.delenv(var, raising=False)
+    # This suite also runs inside isolated workers, whose environment carries it.
+    monkeypatch.delenv("CLAUDE_CODE_DISABLE_CLAUDE_MDS", raising=False)
 
 
 def _write_rules(tmp_path: Path) -> Path:
@@ -55,32 +48,29 @@ def _write_rules(tmp_path: Path) -> Path:
     return repo_path
 
 
-async def _project(db: Database, repo_path: Path, agent: str, model: str) -> Project:
+async def _project(
+    db: Database, repo_path: Path, agent: str, model: str, *, isolated: bool = True
+) -> Project:
     return await create_project_with_config(
         db,
         name="p",
         path=str(repo_path),
         default_branch="main",
         patch={
-            "execution": {"baseline_test_command": "echo ok"},
+            "execution": {"baseline_test_command": "echo ok", "worker_isolation": isolated},
             "agent_overrides": {agent: {"model": model}},
         },
     )
-
-
-def _engine(model: str | None) -> Engine:
-    # FakeProvider has no default engine: an un-prefixed model runs on opencode.
-    return resolve_engine(model, Engine.opencode)[0]
 
 
 def _assert_each_rule_file_once(provider: FakeProvider) -> None:
     assert provider.prompts
     for prompt, profile in zip(provider.prompts, provider.profiles, strict=True):
         counts = [prompt.count(marker) for marker in _MARKERS]
-        if _engine(profile.model) == Engine.claude:
+        if profile.isolated:
             assert counts == [1, 1, 1, 1], FakeProvider.role_of(prompt)
-        else:
-            assert counts == [1, 0, 0, 0], FakeProvider.role_of(prompt)
+        else:  # Claude Code loads CLAUDE.md and its import itself
+            assert counts == [1, 1, 0, 0], FakeProvider.role_of(prompt)
 
 
 async def test_task_dispatches_get_each_rule_file_once_for_their_engine(
@@ -113,19 +103,23 @@ async def test_task_dispatches_get_each_rule_file_once_for_their_engine(
     done = await repo.get_task(db, task.id)
     assert done is not None and done.state is TaskState.done
     roles = [FakeProvider.role_of(prompt) for prompt in provider.prompts]
-    engines = [_engine(profile.model) for profile in provider.profiles]
-    # The developer ran on Claude Code; the planner and every reviewer on opencode.
-    assert [r for r, e in zip(roles, engines, strict=True) if e == Engine.claude] == ["developer"]
+    models = [profile.model for profile in provider.profiles]
+    # The developer ran on its own model; the planner and every reviewer on the default one.
+    assert [r for r, m in zip(roles, models, strict=True) if m == "claude-code/sonnet"] == [
+        "developer"
+    ]
+    assert set(models) == {"claude-code/sonnet", "claude-code/claude-opus-5-5"}
     assert "planner" in roles and sum(r.startswith("reviewer:") for r in roles) >= 3
     _assert_each_rule_file_once(provider)
     assert len(reads) == 1  # the files were read once for the whole task
 
 
+@pytest.mark.parametrize("isolated", [True, False])
 async def test_planning_turns_get_each_rule_file_once_for_their_engine(
-    db: Database, tmp_path: Path
+    db: Database, tmp_path: Path, isolated: bool
 ) -> None:
     repo_path = _write_rules(tmp_path)
-    project = await _project(db, repo_path, "planner", "claude-code/opus")
+    project = await _project(db, repo_path, "planner", "claude-code/opus", isolated=isolated)
     session = await repo.create_planning_session(
         db, project_id=project.id, title="T", prompt="Plan X"
     )
@@ -141,8 +135,8 @@ async def test_planning_turns_get_each_rule_file_once_for_their_engine(
 
     assert planned is not None and "task_changes" in planned
     assert reviewed is not None and "pass" in reviewed
-    assert [_engine(profile.model) for profile in provider.profiles] == [
-        Engine.claude,
-        Engine.opencode,
+    assert [(p.model, p.isolated) for p in provider.profiles] == [
+        ("claude-code/opus", isolated),
+        ("claude-code/claude-opus-5-5", isolated),
     ]
     _assert_each_rule_file_once(provider)

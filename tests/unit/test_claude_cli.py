@@ -23,7 +23,6 @@ from conclave.procs import RUN_TOKEN_ENV
 from conclave.providers import (
     AgentResult,
     ClaudeCliProvider,
-    Engine,
     EngineRouter,
     QuotaGate,
     QuotaWait,
@@ -1065,7 +1064,7 @@ async def _dispatch_resumed(
     spawns = _capture_spawns(monkeypatch, cli)
     clock = _ClockedSleep()
     listener = _InterruptedCosts()
-    provider = EngineRouter(Engine.opencode, claude_bin=cli) if routed else ClaudeCliProvider()
+    provider = EngineRouter(claude_bin=cli) if routed else ClaudeCliProvider()
     profile = ResolvedProfile(
         name="claude-code", arg_mode=ArgMode.inherit, cli=cli, model="claude-code/opus"
     )

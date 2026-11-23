@@ -5,10 +5,26 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import TYPE_CHECKING, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 if TYPE_CHECKING:
     from .models import AgentsPolicy
+
+# Every model names its engine: ``claude-code/<model>`` runs on the Claude Code CLI, the one
+# engine so far. Defined here, the config module the others import, so the agent settings, the
+# model choices and the workflow nodes share one rule (:func:`check_model`).
+CLAUDE_CODE_PREFIX = "claude-code/"
+
+
+def check_model(model: str) -> str:
+    """*model* when it names its engine (``claude-code/<model>``), else ``ValueError`` naming
+    the accepted form. ``claude-code/default`` is the logged-in Claude Code default."""
+    if not model.startswith(CLAUDE_CODE_PREFIX):
+        raise ValueError(
+            f"model {model!r} names no engine: use claude-code/<model>, e.g. "
+            "claude-code/claude-opus-5-5 (Claude Code is the only engine)"
+        )
+    return model
 
 
 class NodeKind(StrEnum):
@@ -75,23 +91,15 @@ class WorkflowNode(BaseModel):
     position_y: float = Field(default=0.0)
     model: str | None = Field(
         default=None,
-        description="Optional per-node model override (provider/model).",
+        description="Optional per-node model override (claude-code/<model>); None inherits.",
     )
     effort: str | None = Field(
         default=None,
         description="Optional per-node reasoning effort/variant override.",
     )
-    cli_agent: str | None = Field(
-        default=None,
-        description="Optional per-node CLI --agent override.",
-    )
     skills: list[str] = Field(
         default_factory=list,
         description="Per-node skills injected into dispatch.",
-    )
-    thinking: bool | None = Field(
-        default=None,
-        description="Optional per-node thinking toggle.",
     )
     compact_before_start: bool | None = Field(
         default=None,
@@ -111,6 +119,11 @@ class WorkflowNode(BaseModel):
         default=False,
         description="Alias for pause_after: wait for human approval after this node finishes.",
     )
+
+    @field_validator("model")
+    @classmethod
+    def _check_model(cls, value: str | None) -> str | None:
+        return None if value is None else check_model(value)
 
     @model_validator(mode="after")
     def _sync_pause_flags(self) -> Self:

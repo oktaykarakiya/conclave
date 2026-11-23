@@ -188,8 +188,11 @@ def test_hyphenated_agent_override_keys_are_unquoted() -> None:
     cfg = load_project_config(
         {
             "agent_overrides": {
-                '"architect-as-planner"': {"model": "google/gemini-2.5-pro", "effort": "high"},
-                '\\"test-architect\\"': {"model": "google/gemini-2.5-flash"},
+                '"architect-as-planner"': {
+                    "model": "claude-code/claude-opus-5-5",
+                    "effort": "high",
+                },
+                '\\"test-architect\\"': {"model": "claude-code/claude-haiku-5-5"},
                 "'repo-analyst'": {"timeout_minutes": 45},
             }
         }
@@ -200,10 +203,10 @@ def test_hyphenated_agent_override_keys_are_unquoted() -> None:
     assert '"architect-as-planner"' not in cfg.agent_overrides
 
     resolved_arch = resolve_agent(cfg, "architect-as-planner")
-    assert resolved_arch.model == "google/gemini-2.5-pro"
+    assert resolved_arch.model == "claude-code/claude-opus-5-5"
     assert str(resolved_arch.effort) == "high"
     resolved_test = resolve_agent(cfg, "test-architect")
-    assert resolved_test.model == "google/gemini-2.5-flash"
+    assert resolved_test.model == "claude-code/claude-haiku-5-5"
 
 
 def test_is_pass_through_review_for_pr_review_workflows() -> None:

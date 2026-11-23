@@ -828,8 +828,8 @@ async def test_create_project_starts_worker_and_is_queryable(
 ) -> None:
     """POST /projects creates a usable project and starts its worker immediately.
 
-    Repo context now comes from AGENTS.md (read by opencode), so creation does no
-    onboarding/analysis — the endpoint returns a ready project with a live worker.
+    Repo context comes from the project's rule files (sent with each dispatch), so creation
+    does no onboarding/analysis — the endpoint returns a ready project with a live worker.
     """
     repo_path = tmp_path / "repo_fast_create"
     await _init_repo(repo_path)
@@ -891,20 +891,21 @@ _CATALOG_KEYS = {
     "recommended_models",
     "efforts",
     "effort_variants",
-    "cli_agents",
     "skills",
     "skill_templates",
     "engines",
 }
 
 
-def _engines(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, opencode: bool, claude: bool
-) -> None:
-    """Make each engine's binary present (the test interpreter) or missing on this "host"."""
-    monkeypatch.setenv(
-        "CONCLAVE_OPENCODE_BIN", sys.executable if opencode else str(tmp_path / "no-opencode")
-    )
+_BUILTIN_MODELS = [
+    "claude-code/claude-opus-5-5",
+    "claude-code/claude-sonnet-5-5",
+    "claude-code/claude-haiku-5-5",
+]
+
+
+def _engines(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, claude: bool) -> None:
+    """Make the engine's binary present (the test interpreter) or missing on this "host"."""
     monkeypatch.setenv(
         "CONCLAVE_CLAUDE_BIN", sys.executable if claude else str(tmp_path / "no-claude")
     )
@@ -913,39 +914,49 @@ def _engines(
 async def test_models_default_and_list_follow_global_and_project_settings(
     client: httpx.AsyncClient, db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _engines(monkeypatch, tmp_path, opencode=True, claude=True)
-    builtins = (await client.get("/api/models")).json()["models"]
-    assert builtins[0] == "deepseek/deepseek-flash"
-    assert "claude-code/opus" in builtins
+    _engines(monkeypatch, tmp_path, claude=True)
+    catalog = (await client.get("/api/models")).json()
+    builtins = catalog["models"]
+    # The built-in default model is the first offered; the CLI's aliases are not offered.
+    assert builtins == _BUILTIN_MODELS
+    assert catalog["default_model"] == "claude-code/claude-opus-5-5"
 
-    await save_global_config(db, {"agent_defaults": {"model": "g/global"}})
+    await save_global_config(db, {"agent_defaults": {"model": "claude-code/g-global"}})
     workflow = workflow_templates()["fast_track"].model_dump(mode="json")
-    workflow["nodes"][0]["model"] = "w/node"
+    workflow["nodes"][0]["model"] = "claude-code/w-node"
     project = await create_project_with_config(
         db,
         name="p",
         path=str(tmp_path / "p"),
         default_branch="main",
         patch={
-            "agent_defaults": {"model": "p/proj"},
-            "agent_overrides": {"reviewer": {"model": "o/reviewer"}, "tester": {"effort": "high"}},
+            "agent_defaults": {"model": "claude-code/p-proj"},
+            "agent_overrides": {
+                "reviewer": {"model": "claude-code/o-reviewer"},
+                "tester": {"effort": "high"},
+            },
             "workflow": workflow,
         },
     )
 
     glob = (await client.get("/api/models")).json()
     assert set(glob) == _CATALOG_KEYS
-    assert glob["default_model"] == "g/global"
-    assert glob["models"] == [*builtins, "g/global"]
+    assert glob["default_model"] == "claude-code/g-global"
+    assert glob["models"] == [*builtins, "claude-code/g-global"]
     assert glob["recommended_models"] == glob["models"]
-    assert glob["engines"]["available"] == {"opencode": True, "claude": True}
+    assert glob["engines"] == {"claude_code_prefix": "claude-code/", "available": {"claude": True}}
     assert "xhigh" in glob["efforts"]
 
     proj = (await client.get("/api/models", params={"project_id": project.id})).json()
     assert set(proj) == _CATALOG_KEYS
-    assert proj["default_model"] == "p/proj"
+    assert proj["default_model"] == "claude-code/p-proj"
     # Every model the settings use is offered, so a picker never hides a configured one.
-    assert proj["models"] == [*builtins, "p/proj", "o/reviewer", "w/node"]
+    assert proj["models"] == [
+        *builtins,
+        "claude-code/p-proj",
+        "claude-code/o-reviewer",
+        "claude-code/w-node",
+    ]
 
     missing = await client.get("/api/models", params={"project_id": "no-such-project"})
     assert missing.status_code == 404
@@ -954,43 +965,42 @@ async def test_models_default_and_list_follow_global_and_project_settings(
 async def test_models_offers_the_configured_choices_whatever_the_engines(
     client: httpx.AsyncClient, db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _engines(monkeypatch, tmp_path, opencode=True, claude=False)
-    await save_global_config(db, {"ui": {"model_choices": ["x/only", "claude-code/opus"]}})
+    _engines(monkeypatch, tmp_path, claude=False)
+    await save_global_config(
+        db, {"ui": {"model_choices": ["claude-code/x-only", "claude-code/opus"]}}
+    )
     project = await create_project_with_config(
         db,
         name="p",
         path=str(tmp_path / "p"),
         default_branch="main",
-        patch={"ui": {"model_choices": ["p/one"]}},
+        patch={"ui": {"model_choices": ["claude-code/p-one"]}},
     )
 
     glob = (await client.get("/api/models")).json()
-    assert glob["models"] == ["x/only", "claude-code/opus", "deepseek/deepseek-flash"]
+    assert glob["models"] == [
+        "claude-code/x-only",
+        "claude-code/opus",
+        "claude-code/claude-opus-5-5",
+    ]
     proj = (await client.get("/api/models", params={"project_id": project.id})).json()
-    assert proj["models"] == ["p/one", "deepseek/deepseek-flash"]
+    assert proj["models"] == ["claude-code/p-one", "claude-code/claude-opus-5-5"]
 
 
-@pytest.mark.parametrize(
-    ("opencode", "claude"), [(True, True), (True, False), (False, True), (False, False)]
-)
+@pytest.mark.parametrize("claude", [True, False])
 async def test_models_fallback_lists_only_the_engines_on_this_host(
     client: httpx.AsyncClient,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    opencode: bool,
     claude: bool,
 ) -> None:
-    _engines(monkeypatch, tmp_path, opencode=opencode, claude=claude)
+    _engines(monkeypatch, tmp_path, claude=claude)
     data = (await client.get("/api/models")).json()
 
-    assert data["engines"]["available"] == {"opencode": opencode, "claude": claude}
-    claude_models = [m for m in data["models"] if m.startswith("claude-code/")]
-    other_models = [m for m in data["models"] if not m.startswith("claude-code/")]
-    assert bool(claude_models) is claude
-    # The configured default (an opencode model) is always offered; other opencode models
-    # only when opencode is installed.
-    assert other_models[0] == "deepseek/deepseek-flash"
-    assert (len(other_models) > 1) is opencode
+    assert data["engines"]["available"] == {"claude": claude}
+    # The configured default is always offered; the other built-in models only when Claude
+    # Code is installed.
+    assert data["models"] == (_BUILTIN_MODELS if claude else ["claude-code/claude-opus-5-5"])
 
 
 async def test_agent_upsert_for_an_unknown_project_is_404(

@@ -1478,7 +1478,7 @@ export function AgentStudioView({
                           </span>
                           <input
                             type="text"
-                            placeholder="e.g. deepseek/deepseek-chat (blank = default)"
+                            placeholder="e.g. claude-code/claude-sonnet-5-5 (blank = default)"
                             className={`${input} font-mono text-xs`}
                             value={overrideModel}
                             onChange={(e) => setOverrideModel(e.target.value)}

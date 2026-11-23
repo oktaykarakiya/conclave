@@ -213,7 +213,9 @@ async def test_refresh_task_config_updates_runner_and_reloads_project_config(
                 "auto_merge": False,
                 "require_full_green": False,
             },
-            "agent_overrides": {"developer": {"max_retries": 5, "model": "deepseek/deepseek-r1"}},
+            "agent_overrides": {
+                "developer": {"max_retries": 5, "model": "claude-code/claude-sonnet-5-5"}
+            },
         },
     )
 
@@ -224,7 +226,7 @@ async def test_refresh_task_config_updates_runner_and_reloads_project_config(
     assert refreshed.execution.auto_merge is False
     assert refreshed.execution.require_full_green is False
     assert resolve_agent(refreshed, "developer").max_retries == 5
-    assert resolve_agent(refreshed, "developer").model == "deepseek/deepseek-r1"
+    assert resolve_agent(refreshed, "developer").model == "claude-code/claude-sonnet-5-5"
 
     # Missing project falls back gracefully to current_config
     fallback = await orch._refresh_task_config("nonexistent-id", runner, refreshed)

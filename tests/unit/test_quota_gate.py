@@ -21,7 +21,6 @@ from conclave.config import ArgMode
 from conclave.providers import (
     CONTINUATION_PROMPT,
     AgentResult,
-    Engine,
     OnChunk,
     QuotaExhausted,
     QuotaGate,
@@ -90,8 +89,8 @@ async def _settle() -> None:
         await asyncio.sleep(0)
 
 
-def _profile(model: str | None = "deepseek/deepseek-flash") -> ResolvedProfile:
-    return ResolvedProfile(name="opencode", arg_mode=ArgMode.inherit, model=model)
+def _profile(model: str | None = "claude-code/claude-opus-5-5") -> ResolvedProfile:
+    return ResolvedProfile(name="claude-code", arg_mode=ArgMode.flag, model=model)
 
 
 # --- closing and reopening ---------------------------------------------------------------
@@ -121,7 +120,7 @@ def test_without_a_reset_time_the_key_closes_for_the_retry_minutes() -> None:
     gate = QuotaGate(clock=clock.now, sleep=clock.sleep)
 
     reopens_at = gate.close(
-        "opencode/deepseek", "opencode", QuotaExhausted(kind="billing"), retry_minutes=15
+        "claude-code", "claude", QuotaExhausted(kind="billing"), retry_minutes=15
     )
 
     assert reopens_at == T0 + timedelta(minutes=15)
@@ -210,35 +209,22 @@ def test_keys_are_isolated() -> None:
     clock = FakeClock()
     gate = QuotaGate(clock=clock.now, sleep=clock.sleep)
 
+    # The gate holds any account key; one closed key holds back no other.
     gate.close("claude-code", "claude", _limit(), retry_minutes=15)
-    assert gate.pending("opencode/deepseek") is None
+    assert gate.pending("another-account") is None
 
-    gate.close("opencode/deepseek", "opencode", _limit(), retry_minutes=15)
-    assert gate.pending("opencode/openai") is None
-    assert gate.pending("opencode/deepseek") is not None
-
-
-@dataclass
-class _Router:
-    default: Engine
+    gate.close("another-account", "claude", _limit(), retry_minutes=15)
+    assert gate.pending("a-third-account") is None
+    assert gate.pending("another-account") is not None
 
 
 @pytest.mark.parametrize(
-    ("model", "default", "expected"),
-    [
-        ("claude-code/opus", Engine.opencode, ("claude", "claude-code")),
-        ("claude-code/default", Engine.opencode, ("claude", "claude-code")),
-        (None, Engine.claude, ("claude", "claude-code")),
-        ("deepseek/deepseek-flash", Engine.opencode, ("opencode", "opencode/deepseek")),
-        ("deepseek/deepseek-reasoner", Engine.opencode, ("opencode", "opencode/deepseek")),
-        ("openai/gpt-5", Engine.opencode, ("opencode", "opencode/openai")),
-        (None, Engine.opencode, ("opencode", "opencode/default")),
-    ],
+    "model",
+    ["claude-code/opus", "claude-code/default", "claude-code/claude-haiku-5-5", None],
 )
-def test_quota_key_is_one_per_engine_account(
-    model: str | None, default: Engine, expected: tuple[str, str]
-) -> None:
-    assert quota_key(_Router(default), _profile(model)) == expected  # type: ignore[arg-type]
+def test_quota_key_is_one_per_engine_account(model: str | None) -> None:
+    # Every Claude Code dispatch draws on the host's one Claude Code login.
+    assert quota_key(_profile(model)) == ("claude", "claude-code")
 
 
 # --- waiting -----------------------------------------------------------------------------
@@ -313,12 +299,24 @@ def test_snapshot_reports_closed_gates_and_rate_limit_info() -> None:
     gate.record_rate_limit("claude-code", "claude", info)
     resets_at = T0 + timedelta(hours=1)
     gate.close(
-        "opencode/deepseek", "opencode",
+        "another-account", "claude",
         QuotaExhausted(kind="rate_limit", resets_at=resets_at, message="429"),
         retry_minutes=15,
     )
 
     assert gate.snapshot() == [
+        {
+            "key": "another-account",
+            "engine": "claude",
+            "closed": True,
+            "resumes_at": (resets_at + timedelta(seconds=60)).isoformat(),
+            "kind": "rate_limit",
+            "window": None,
+            "resets_at": resets_at.isoformat(),
+            "reset_ignored": False,
+            "message": "429",
+            "rate_limit": None,
+        },
         {
             "key": "claude-code",
             "engine": "claude",
@@ -330,18 +328,6 @@ def test_snapshot_reports_closed_gates_and_rate_limit_info() -> None:
             "reset_ignored": None,
             "message": None,
             "rate_limit": info,
-        },
-        {
-            "key": "opencode/deepseek",
-            "engine": "opencode",
-            "closed": True,
-            "resumes_at": (resets_at + timedelta(seconds=60)).isoformat(),
-            "kind": "rate_limit",
-            "window": None,
-            "resets_at": resets_at.isoformat(),
-            "reset_ignored": False,
-            "message": "429",
-            "rate_limit": None,
         },
     ]
     clock.current = resets_at + timedelta(minutes=2)
@@ -454,7 +440,7 @@ async def _dispatch(
     listener: RecordingListener | None = None,
     waits: WaitTracker | None = None,
     cancel_event: asyncio.Event | None = None,
-    model: str = "deepseek/deepseek-flash",
+    model: str = "claude-code/claude-opus-5-5",
 ) -> AgentResult:
     return await dispatch_with_quota(
         provider,  # type: ignore[arg-type]
@@ -492,16 +478,16 @@ async def test_a_limit_hit_waits_then_continues_the_reported_session() -> None:
     assert resumed.at == resets_at + timedelta(seconds=60)
     (kind, waiting), (_, done) = listener.events
     assert kind == "waiting"
-    assert waiting["key"] == "opencode/deepseek" and waiting["engine"] == "opencode"
+    assert waiting["key"] == "claude-code" and waiting["engine"] == "claude"
     assert waiting["resumes_at"] == (resets_at + timedelta(seconds=60)).isoformat()
     assert waiting["interrupted"] is not None and waiting["interrupted"].session_id == "ses-1"
-    assert done == {"key": "opencode/deepseek", "waited": 3660.0, "resumed_session": True}
+    assert done == {"key": "claude-code", "waited": 3660.0, "resumed_session": True}
 
 
 async def test_a_key_closed_by_another_dispatch_delays_this_one_until_it_reopens() -> None:
     clock = FakeClock()
     gate = QuotaGate(clock=clock.now, sleep=clock.sleep)
-    reopens_at = gate.close("opencode/deepseek", "opencode", _limit(), retry_minutes=15)
+    reopens_at = gate.close("claude-code", "claude", _limit(), retry_minutes=15)
     provider = ScriptedProvider(clock, [AgentResult(ok=True, text="done")])
     listener = RecordingListener()
 
@@ -739,7 +725,7 @@ async def test_a_restarted_total_is_where_the_running_total_continues_from() -> 
 
 
 async def test_per_run_costs_pass_through_unchanged() -> None:
-    """An engine whose cost is each run's own (opencode sums its own run's steps)."""
+    """An engine whose cost is each run's own (``cost_is_session_total`` false)."""
     clock = FakeClock()
     gate = QuotaGate(clock=clock.now, sleep=clock.sleep)
     provider = ScriptedProvider(

@@ -1,10 +1,9 @@
-"""Project rule files reach each dispatch once: chosen per engine, CLAUDE.md imports resolved.
+"""Project rule files reach each dispatch once: chosen for its engine, CLAUDE.md imports resolved.
 
 ``read_project_rules`` reads a checkout's rule files and ``rules_for_dispatch`` picks the ones the
-dispatch's engine does not load itself. opencode loads the first of AGENTS.md, CLAUDE.md and
-CONTEXT.md at the root; Claude Code loads CLAUDE.md (with its imports) and AGENTS.md unless
-CLAUDE_CODE_DISABLE_CLAUDE_MDS is set, which worker isolation does. Deterministic: temporary
-directories, no CLI.
+dispatch's engine, Claude Code, does not load itself: it loads CLAUDE.md (with its imports) and
+AGENTS.md unless CLAUDE_CODE_DISABLE_CLAUDE_MDS is set, which worker isolation does.
+Deterministic: temporary directories, no CLI.
 """
 
 from __future__ import annotations
@@ -12,22 +11,17 @@ from __future__ import annotations
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
 import pytest
 
 from conclave.config import ArgMode
 from conclave.engine import project_rules
 from conclave.engine.project_rules import ProjectRules, read_project_rules, rules_for_dispatch
-from conclave.providers import Engine, Provider, ResolvedProfile
+from conclave.providers import ResolvedProfile
 
-_OPENCODE = "deepseek/deepseek-flash"
 _CLAUDE = "claude-code/sonnet"
 _CLAUDE_MDS_OFF = "CLAUDE_CODE_DISABLE_CLAUDE_MDS"
-_OPENCODE_CLAUDE_MD_OFF = "OPENCODE_DISABLE_CLAUDE_CODE_PROMPT"
-# A provider without ``default``: the daemon's default engine is opencode.
-_PROVIDER = cast(Provider, SimpleNamespace())
 
 _WORKSPACE = "workspace rules"
 _TEXTS = {
@@ -41,14 +35,8 @@ _A, _X, _C = _TEXTS["AGENTS.md"], _TEXTS["CONCLAVE.md"], _TEXTS["CLAUDE.md"]
 
 @pytest.fixture(autouse=True)
 def _no_rule_switches(monkeypatch: pytest.MonkeyPatch) -> None:
-    # This suite also runs inside isolated workers, whose environment carries the first of these.
-    for var in (
-        _CLAUDE_MDS_OFF,
-        "OPENCODE_DISABLE_CLAUDE_CODE",
-        _OPENCODE_CLAUDE_MD_OFF,
-        "OPENCODE_DISABLE_PROJECT_CONFIG",
-    ):
-        monkeypatch.delenv(var, raising=False)
+    # This suite also runs inside isolated workers, whose environment carries it.
+    monkeypatch.delenv(_CLAUDE_MDS_OFF, raising=False)
 
 
 def _write(root: Path, files: dict[str, str]) -> Path:
@@ -69,16 +57,16 @@ def _checkout(tmp_path: Path, files: dict[str, str]) -> Path:
 
 def _profile(model: str, *, isolated: bool = True, **extra_env: str) -> ResolvedProfile:
     return ResolvedProfile(
-        name="opencode",
-        arg_mode=ArgMode.inherit,
+        name="claude-code",
+        arg_mode=ArgMode.flag,
         model=model,
         isolated=isolated,
         extra_env=extra_env,
     )
 
 
-def _rules(root: Path, profile: ResolvedProfile, provider: Provider = _PROVIDER) -> str:
-    return rules_for_dispatch(read_project_rules(root, repo_path=root), provider, profile)
+def _rules(root: Path, profile: ResolvedProfile) -> str:
+    return rules_for_dispatch(read_project_rules(root, repo_path=root), profile)
 
 
 def _joined(*sections: str) -> str:
@@ -87,35 +75,21 @@ def _joined(*sections: str) -> str:
 
 # Dispatch modes: (model, isolated, daemon environment).
 _MODES: dict[str, tuple[str, bool, dict[str, str]]] = {
-    "opencode": (_OPENCODE, True, {}),
-    "opencode-no-claude-md": (_OPENCODE, True, {_OPENCODE_CLAUDE_MD_OFF: "1"}),
     "claude-isolated": (_CLAUDE, True, {}),
     "claude-not-isolated": (_CLAUDE, False, {}),
 }
 # The root files present -> the root files each mode gets after the workspace file, in _MODES
 # order. Every row is checked with and without a CONTEXT.md, which changes nothing.
 _Files = tuple[str, ...]
-_TABLE: list[tuple[_Files, _Files, _Files, _Files, _Files]] = [
-    ((), (), (), (), ()),
-    (("CLAUDE.md",), (), ("CLAUDE.md",), ("CLAUDE.md",), ()),
-    (("CONCLAVE.md",), ("CONCLAVE.md",), ("CONCLAVE.md",), ("CONCLAVE.md",), ("CONCLAVE.md",)),
-    (
-        ("CONCLAVE.md", "CLAUDE.md"),
-        ("CONCLAVE.md",),
-        ("CONCLAVE.md",),
-        ("CONCLAVE.md", "CLAUDE.md"),
-        ("CONCLAVE.md",),
-    ),
-    (("AGENTS.md",), (), (), ("AGENTS.md",), ("AGENTS.md",)),
-    (("AGENTS.md", "CLAUDE.md"), (), (), ("AGENTS.md", "CLAUDE.md"), ("AGENTS.md",)),
-    (("AGENTS.md", "CONCLAVE.md"), (), (), ("AGENTS.md",), ("AGENTS.md",)),
-    (
-        ("AGENTS.md", "CONCLAVE.md", "CLAUDE.md"),
-        (),
-        (),
-        ("AGENTS.md", "CLAUDE.md"),
-        ("AGENTS.md",),
-    ),
+_TABLE: list[tuple[_Files, _Files, _Files]] = [
+    ((), (), ()),
+    (("CLAUDE.md",), ("CLAUDE.md",), ()),
+    (("CONCLAVE.md",), ("CONCLAVE.md",), ("CONCLAVE.md",)),
+    (("CONCLAVE.md", "CLAUDE.md"), ("CONCLAVE.md", "CLAUDE.md"), ("CONCLAVE.md",)),
+    (("AGENTS.md",), ("AGENTS.md",), ("AGENTS.md",)),
+    (("AGENTS.md", "CLAUDE.md"), ("AGENTS.md", "CLAUDE.md"), ("AGENTS.md",)),
+    (("AGENTS.md", "CONCLAVE.md"), ("AGENTS.md",), ("AGENTS.md",)),
+    (("AGENTS.md", "CONCLAVE.md", "CLAUDE.md"), ("AGENTS.md", "CLAUDE.md"), ("AGENTS.md",)),
 ]
 
 
@@ -144,35 +118,24 @@ def test_each_dispatch_gets_the_rule_files_its_engine_does_not_load(
     assert rules == _joined(_WORKSPACE, *(_TEXTS[name] for name in sections))
 
 
-@pytest.mark.parametrize("var", ["OPENCODE_DISABLE_CLAUDE_CODE", _OPENCODE_CLAUDE_MD_OFF])
 @pytest.mark.parametrize(
     ("value", "sent"),
     [("1", True), ("true", True), (" TRUE ", True), ("yes", True), ("on", True), ("y", True),
      ("0", False), ("false", False), ("no", False), ("off", False), ("", False)],
 )
-def test_opencode_gets_claude_md_when_it_does_not_read_claude_md(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, var: str, value: str, sent: bool
+def test_claude_code_gets_claude_md_when_it_does_not_load_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, value: str, sent: bool
 ) -> None:
-    monkeypatch.setenv(var, value)
+    monkeypatch.setenv(_CLAUDE_MDS_OFF, value)
     root = _checkout(tmp_path, {"CLAUDE.md": _C})
 
-    assert _rules(root, _profile(_OPENCODE)) == (_joined(_WORKSPACE, _C) if sent else _WORKSPACE)
+    rules = _rules(root, _profile(_CLAUDE, isolated=False))
+    assert rules == (_joined(_WORKSPACE, _C) if sent else _WORKSPACE)
 
 
-def test_opencode_without_project_files_gets_the_selected_file(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("OPENCODE_DISABLE_PROJECT_CONFIG", "true")
-    root = _checkout(tmp_path, {"AGENTS.md": _A, "CLAUDE.md": _C})
-
-    assert _rules(root, _profile(_OPENCODE)) == _joined(_WORKSPACE, _A)
-
-
-def test_the_profile_extra_env_counts_for_both_engines(tmp_path: Path) -> None:
+def test_the_profile_extra_env_counts(tmp_path: Path) -> None:
     root = _checkout(tmp_path, {"CLAUDE.md": _C})
 
-    opencode = _profile(_OPENCODE, **{_OPENCODE_CLAUDE_MD_OFF: "1"})
-    assert _rules(root, opencode) == _joined(_WORKSPACE, _C)
     # Isolated, but native loading back on: Claude Code loads CLAUDE.md itself.
     assert _rules(root, _profile(_CLAUDE, **{_CLAUDE_MDS_OFF: "0"})) == _WORKSPACE
     # Not isolated, but native loading off: Conclave is the only source.
@@ -187,15 +150,6 @@ def test_the_daemon_environment_counts_for_claude_code(
     root = _checkout(tmp_path, {"AGENTS.md": _A, "CLAUDE.md": _C})
 
     assert _rules(root, _profile(_CLAUDE, isolated=False)) == _joined(_WORKSPACE, _A, _C)
-
-
-def test_the_engine_is_the_one_the_dispatch_runs_on(tmp_path: Path) -> None:
-    root = _checkout(tmp_path, {"AGENTS.md": _A, "CLAUDE.md": _C})
-    claude_daemon = cast(Provider, SimpleNamespace(default=Engine.claude))
-
-    # An un-prefixed model runs on the daemon's default engine.
-    assert _rules(root, _profile("opus"), claude_daemon) == _joined(_WORKSPACE, _A, _C)
-    assert _rules(root, _profile("opus")) == _WORKSPACE
 
 
 @pytest.mark.parametrize("link", [False, True], ids=["copy", "symlink"])
@@ -219,8 +173,8 @@ def test_a_workspace_file_equal_to_the_root_file_is_sent_once(tmp_path: Path) ->
 def test_an_empty_selected_file_adds_nothing_and_still_hides_the_next(tmp_path: Path) -> None:
     root = _checkout(tmp_path, {"AGENTS.md": " \n", "CONCLAVE.md": _X})
 
-    for model, isolated in [(_OPENCODE, True), (_CLAUDE, True), (_CLAUDE, False)]:
-        assert _rules(root, _profile(model, isolated=isolated)) == _WORKSPACE
+    for isolated in (True, False):
+        assert _rules(root, _profile(_CLAUDE, isolated=isolated)) == _WORKSPACE
 
 
 def test_extra_follows_the_files_for_every_engine(tmp_path: Path) -> None:
@@ -228,18 +182,17 @@ def test_extra_follows_the_files_for_every_engine(tmp_path: Path) -> None:
     notes = "\n\n## Worktree environment (MANDATORY)\nUse .venv/bin/."
     rules = replace(read_project_rules(root, repo_path=root), extra=notes)
 
-    assert rules_for_dispatch(rules, _PROVIDER, _profile(_OPENCODE)) == _WORKSPACE + notes
-    assert rules_for_dispatch(rules, _PROVIDER, _profile(_CLAUDE)) == (
-        _joined(_WORKSPACE, _A, _C) + notes
-    )
-    assert rules_for_dispatch(ProjectRules(extra=notes), _PROVIDER, _profile(_CLAUDE)) == notes
+    assert rules_for_dispatch(rules, _profile(_CLAUDE)) == _joined(_WORKSPACE, _A, _C) + notes
+    not_isolated = _profile(_CLAUDE, isolated=False)
+    assert rules_for_dispatch(rules, not_isolated) == _joined(_WORKSPACE, _A) + notes
+    assert rules_for_dispatch(ProjectRules(extra=notes), _profile(_CLAUDE)) == notes
 
 
 def test_no_rule_files_means_no_rules(tmp_path: Path) -> None:
     root = tmp_path / "repo"
     root.mkdir()
 
-    assert ProjectRules().select(Engine.claude, {_CLAUDE_MDS_OFF: "1"}) == ""
+    assert ProjectRules().select({_CLAUDE_MDS_OFF: "1"}) == ""
     assert read_project_rules(root, repo_path=root) == ProjectRules()
     # Without repo_path there is no workspace file to read.
     _write(tmp_path, {"AGENTS.md": _WORKSPACE})
@@ -251,7 +204,7 @@ def test_no_rule_files_means_no_rules(tmp_path: Path) -> None:
 
 def _isolated_claude(root: Path) -> str:
     """The PROJECT RULES of an isolated Claude Code worker on *root* (no workspace file)."""
-    return rules_for_dispatch(read_project_rules(root), _PROVIDER, _profile(_CLAUDE))
+    return rules_for_dispatch(read_project_rules(root), _profile(_CLAUDE))
 
 
 def test_nested_imports_follow_the_file_importing_them(tmp_path: Path) -> None:
@@ -393,17 +346,12 @@ def test_an_import_of_text_sent_already_adds_only_its_own_imports(tmp_path: Path
     assert _isolated_claude(root) == _joined(agents, claude, "# docs/x.md\nx\n")
 
 
-def test_imports_reach_only_claude_code_without_native_loading(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_imports_reach_only_claude_code_without_native_loading(tmp_path: Path) -> None:
     claude = "@docs/a.md\n"
     root = _write(tmp_path / "repo", {"CLAUDE.md": claude, "docs/a.md": "A doc\n"})
     rules = read_project_rules(root)
 
-    assert rules_for_dispatch(rules, _PROVIDER, _profile(_CLAUDE)) == _joined(
+    assert rules_for_dispatch(rules, _profile(_CLAUDE)) == _joined(
         claude, "# docs/a.md\nA doc\n"
     )
-    assert rules_for_dispatch(rules, _PROVIDER, _profile(_CLAUDE, isolated=False)) == ""
-    assert rules_for_dispatch(rules, _PROVIDER, _profile(_OPENCODE)) == ""
-    monkeypatch.setenv(_OPENCODE_CLAUDE_MD_OFF, "1")  # opencode gets CLAUDE.md as it is
-    assert rules_for_dispatch(rules, _PROVIDER, _profile(_OPENCODE)) == claude
+    assert rules_for_dispatch(rules, _profile(_CLAUDE, isolated=False)) == ""

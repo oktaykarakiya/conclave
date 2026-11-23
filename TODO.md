@@ -1,14 +1,14 @@
 # Conclave — TODO / Roadmap
 
-Forward-looking roadmap. The autonomous engine, Agent-ception planning, the opencode-native
-engine migration, and the **Autonomous Bug-Fixer mode** are shipped (**402 tests**, `ruff` +
+Forward-looking roadmap. The autonomous engine, Agent-ception planning, the **Autonomous
+Bug-Fixer mode** and Claude Code as the only engine are shipped (**402 tests**, `ruff` +
 `mypy --strict` clean). See `CHANGELOG.md` for detail.
 
 ## Current state
-- `master` = MVP + Agent-ception planning + full AUDIT/MEDIUM hardening + **opencode-native engine**
-  + **Autonomous Bug-Fixer mode**. Default engine is **opencode** (`CONCLAVE_ENGINE=claude` opts out);
-  model/provider is configured in opencode itself (DeepSeek by default). Repo context comes from
-  `AGENTS.md` (opencode `/init`).
+- `master` = MVP + Agent-ception planning + full AUDIT/MEDIUM hardening + **Autonomous Bug-Fixer
+  mode**. The only engine is **Claude Code**: every model is `claude-code/<model>` (default
+  `claude-code/claude-opus-5-5`), run with the host's Claude Code login. Repo context comes from
+  the project's rule files (`AGENTS.md`, `CONCLAVE.md`, `CLAUDE.md`), sent to each agent once.
 - Security: single-user, intentionally unauthenticated, binds `0.0.0.0` for LAN use (see README).
 - `archive/scale-adaptive` tag = the retired scale-adaptive (BMad L0–L4) branch (would have regressed
   the migration; rebuild on master if ever wanted).
@@ -21,14 +21,19 @@ The full product roadmap is cleared (see **Done** below). Only optional future e
 - [ ] Cost dashboards in the UI (usage recorded; `/usage` summary exists; dashboards not built).
 - [ ] GitHub PR integration (`gh pr create` as an alternative to direct merge).
 - [ ] Embeddings-based repo index for very large repos.
-- (Superseded: a second `Provider` implementation — opencode now owns provider/model selection.)
+- [ ] Hermes Agent as an opt-in second engine (a second `Provider` behind the engine router).
+- [ ] Per-agent MCP grants (isolated workers get no MCP server today).
 - (Out of scope by design: multi-user auth / RBAC — Conclave is single-user.)
 
 ## Done (this cycle)
-- **opencode-native migration**: `OpenCodeCliProvider` (NDJSON usage parsing; raw-chunk stdout read so
-  large output can't overflow), `--dir` worktree isolation, `CONCLAVE_ENGINE` selection (opencode
-  default), launcher autodiscovery. Backend teardown of the orphaned engine-profiles/secrets/
-  repo-knowledge/onboarding layers (−1435 LOC); repo context now flows from `AGENTS.md`.
+- **Claude Code is the only engine** (2026-11-23): the opencode engine, its worker sandbox and the
+  settings only it read (`cli_agent`, `thinking`, `pure`, `execution.worker_sandbox`) are removed;
+  a model that is not `claude-code/<model>` is refused wherever it is saved. Migration 15 cleaned
+  the stored settings, and the daemon start deletes `$CONCLAVE_HOME/opencode-homes` and warns
+  about a set `CONCLAVE_ENGINE` or `CONCLAVE_OPENCODE_BIN`.
+- (Earlier, superseded by the above: the opencode-native migration, with `OpenCodeCliProvider` and
+  `CONCLAVE_ENGINE` selection. Its backend teardown of the orphaned engine-profiles/secrets/
+  repo-knowledge/onboarding layers (−1435 LOC) stands.)
 - **Autonomous Bug-Fixer mode**: candidate ledger + coverage data layer, hunter/repro/test-integrity
   components, the mode-controller (discover→reproduce→fix→transition), worker-loop wiring on
   `project.mode`, activation + ledger API. Live-validated end-to-end. Test-integrity hardening
@@ -46,7 +51,7 @@ The full product roadmap is cleared (see **Done** below). Only optional future e
 
 ## Run / quality reference
 ```bash
-./conclave                                    # opencode engine by default; serves on 0.0.0.0:8700
+./conclave                                    # Claude Code engine; serves on 0.0.0.0:8700
 ruff check src tests && mypy && pytest -q     # the quality gate (402 tests)
 cd frontend && npm install && npm run build   # rebuild the SPA into src/conclave/web/static
 ```

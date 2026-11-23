@@ -16,7 +16,7 @@ router = APIRouter()
 
 @router.get("/api/mcp/info")
 async def get_mcp_info(request: Request) -> dict[str, Any]:
-    """Return MCP tool catalog metadata and copy-ready snippets for OpenCode & Claude Code."""
+    """Return MCP tool catalog metadata and copy-ready snippets for Claude Code."""
     host = request.headers.get("host", "127.0.0.1:8700")
     scheme = request.url.scheme or "http"
     return mcp_connect_snippets(f"{scheme}://{host}")
