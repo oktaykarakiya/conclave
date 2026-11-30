@@ -510,3 +510,55 @@ The pilot's checks:
   merged state of 33 tasks is right (one task merged outside Conclave reads Done).
 
 Still open from the audit (U2 to U5): see the README's remaining work.
+
+# Run 4 (2026-11-30) — opencode 2 returns: qwen3.8-27b as developer, replaying R1–R3
+Held constant as in Run 1: same specs, bases (062367a, 16d9dd9, 989ab46), gate and hidden tests;
+planner Opus 5.5 xhigh, reviewer Opus 5.5 high. Changed: every other review seat is Opus 5.5 too
+(Run 1: DeepSeek V4.1 Flash), and the developer is qwen3.8-27b (an OpenAI-compatible vLLM
+endpoint from the model provider registry) on opencode 2.4.3 in the worker sandbox, so the setup,
+baseline and gate also ran sandboxed. Scratch daemon; each hidden test was first checked to fail
+at its base and pass at its solution.
+
+| | R1 task diff | R2 merge task | R3 commit failure |
+|---|---|---|---|
+| hidden tests | 8/8 | 6/6 | 2/2 |
+| gate | green 506 | green 518 | green 520 |
+| attempts / reviewers | **3** / 8 pass on the 3rd | 1 / 8 pass | 1 / 5 pass |
+| developer time | 37.9 min (14.9 + 6.9 + 16.1) | 19.1 min | 6.6 min |
+| developer tokens (in / out / reasoning / cache read) | 299k / 61k / 69k / 7.7M | 140k / 15k / 36k / 4.4M | 61k / 5.5k / 11k / 1.1M |
+| developer tool calls | 199 | 98 | 39 |
+| Claude seats' cost (planner) | $6.95 ($1.43) | $4.68 ($1.13) | $2.33 ($0.94) |
+| Run 1 developer: Opus / Flash | 1 attempt, 8.2 / 5.8 min | 1 attempt each | 1 attempt each |
+
+The qwen endpoint reports no price, so its dispatches cost nothing in Conclave's records.
+
+- **R1, 3 attempts:** the Claude tester rejected two real defects, both in the part Run 1 found
+  hardest (git index semantics), and neither in Run 1's merged solution: (1) a live worktree's
+  diff compared against its HEAD, not the merge-base, so work already committed on the task branch
+  was missing; (2) the temporary index was seeded with `shutil.copyfile`, which drops the index's
+  timestamps, so a tracked file changed within the same second at the same size was silently
+  left out (git's racy-clean case; it made the new test flaky). Each fix landed on the next
+  attempt.
+- **R2:** correct and complete, shaped like Run 1's Flash solution, not Opus's: +107 lines in
+  `orchestrator.py` with `_find_task_branch` moved there and `is` enum checks. It adds a 409 for a
+  missing target branch (where `_merge` would crash into a 500), and shares Run 1's minor race
+  (the target SHA read after the merge lock is released).
+- **R3:** equivalent to both Run 1 solutions: fails the task through `finalize_task(...,
+  block_children=True)`, keeps the worktree and branch, names the reason in `task.failed`, logs
+  the blocked descendants, never bypasses hooks; 161 lines of tests.
+
+Findings in Conclave itself, fixed before the replay (7a31a3a, 13fcd1c):
+- The daemon runs on uvloop, whose subprocess pipes are socket pairs that pasta (SELinux) replaces
+  with /dev/null: opencode received no prompt. Sandboxed commands now get real pipes.
+- qwen misspelled the worktree's long path (two 32-digit ids) in its file tools, and its writes
+  "succeeded" in the private home. The worker now works in `/workspace`, and Conclave's own folder
+  is empty and read-only in the sandbox, so a wrong path fails. A smoke task went from about 15
+  tool calls (most spent finding its own files) to 5.
+- A security review then found `/workspace` lacked the read-only git mounts; fixed the same hour,
+  before any live project used an opencode seat.
+
+**Verdict (developer seat):** usable behind Claude reviewers. Correct in the end on 3/3 and first
+time on 2/3. Behind Opus and Flash on subtle semantics (R1), and slower (6.6–38 min against
+5.8–8.2). The reviewers carried R1: with a weaker panel those two defects could have merged.
+Next: the review seats on qwen, measured on planted defects (a `source_branch` task reviews a
+prepared branch), then the planner seat.
