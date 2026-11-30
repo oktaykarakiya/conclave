@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 import urllib.error
 import urllib.request
@@ -89,10 +90,23 @@ class ProviderInput(BaseModel):
             raise ValueError(
                 "the base URL must be an http(s) URL with a host, e.g. https://example.com/v1"
             )
-        if parts.username or parts.password:
+        if "@" in parts.netloc:
             raise ValueError("the base URL must not hold credentials: put the key in API key")
-        if parts.query or parts.fragment or any(c.isspace() for c in value):
+        if parts.query or parts.fragment or any(c.isspace() or ord(c) < 32 for c in value):
             raise ValueError("the base URL must have no query, fragment or spaces")
+        # One reading for every parser (Python here, Node in opencode): no backslash, a plain
+        # host name or IP address, a port from 1 to 65535.
+        if "\\" in value or "%" in parts.netloc or not _HOST.fullmatch(parts.hostname):
+            raise ValueError(
+                "the base URL's host must be a plain name or IP address (letters, digits, -, _ "
+                "and .; an international name in its xn-- form)"
+            )
+        try:
+            port = parts.port
+        except ValueError:
+            port = 0
+        if port == 0 or (port is not None and port > 65535):
+            raise ValueError("the base URL's port must be a number from 1 to 65535")
         return value
 
     @field_validator("api_key")
@@ -135,6 +149,9 @@ class ProviderCreate(ProviderInput):
         return value
 
 
+# A base URL's host: a name or IPv4 address, or an IPv6 address (urlsplit drops its brackets).
+_HOST = re.compile(r"[a-z0-9]([a-z0-9._-]*[a-z0-9])?|[0-9a-f:.]*:[0-9a-f:.]*")
+
 # Why an update that moves a provider to another host must bring its key (or drop it).
 KEY_HOST_CHANGED = (
     "the base URL now names another host: enter the API key again, or remove the stored key "
@@ -143,14 +160,17 @@ KEY_HOST_CHANGED = (
 
 
 def url_origin(url: str) -> tuple[str, str, int | None]:
-    """The scheme, host and port of *url*, lowercased, with the scheme's default port (pure)."""
+    """The scheme, host and port of *url*, lowercased, with the scheme's default port (pure). A
+    URL whose port cannot be read is an origin of its own: it matches no other."""
     parts = urlsplit(url)
     scheme = parts.scheme.lower()
     try:
         port = parts.port
     except ValueError:
-        port = None
-    return scheme, (parts.hostname or "").lower(), port or {"http": 80, "https": 443}.get(scheme)
+        return "invalid", url, None
+    if port is None:
+        port = {"http": 80, "https": 443}.get(scheme)
+    return scheme, (parts.hostname or "").lower(), port
 
 
 def key_follows_new_host(current: ModelProvider, update: ProviderInput) -> bool:

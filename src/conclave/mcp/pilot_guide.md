@@ -266,7 +266,8 @@ lands. This guide is model-agnostic usage knowledge; read it once per session be
   read-only, a private home folder per project (`$CONCLAVE_HOME/projects/<id>/sandbox/home`, kept
   between dispatches) at your home's path, the folders of `execution.sandbox_tool_paths`, and
   its working folder: the task worktree, writable (a planning turn reads the attached checkout,
-  read-only). Your home folder (keys, logins, other repositories, Conclave's database) does not
+  read-only), which the worker sees at `/workspace` (a short path no model misspells; it is also
+  at its real path). Your home folder (keys, logins, other repositories, Conclave's database) does not
   exist in it, nor do `/run`'s sockets or the host's `/tmp`; its environment is built, so no key
   of the daemon's reaches it, and opencode loads no config, rule file or plugin of its own (the
   project's rule files reach it in its prompt). The repository's git data is read-only with a

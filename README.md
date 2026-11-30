@@ -35,7 +35,7 @@ merge it (turn on **auto-merge** in Settings to let it merge itself).
   endpoints (vLLM, llama.cpp, a hosted API) with their models and keys; a key is stored in
   Conclave's database and never shown again. opencode workers, and the setup and test commands
   of a task they take part in, run in a bubblewrap sandbox: system folders read-only, the task's
-  worktree writable, a private home folder, git read-only, a network of its own (the internet,
+  worktree writable (the worker sees it at `/workspace`), a private home folder, git read-only, a network of its own (the internet,
   none of your machine's services), and nothing else of your machine.
 - **Repo intelligence** — repo context comes from the project's `AGENTS.md`, `CONCLAVE.md` or
   `CLAUDE.md`, sent to each agent once — no separate onboarding/analysis step.

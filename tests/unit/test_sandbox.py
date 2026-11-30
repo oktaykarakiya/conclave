@@ -20,6 +20,7 @@ from conclave.providers.sandbox import (
     BWRAP_BIN_ENV,
     PASTA_BIN_ENV,
     SYSTEM_PATH,
+    WORKSPACE,
     SandboxError,
     SandboxSpec,
     build_command,
@@ -131,6 +132,30 @@ def test_the_binaries_can_be_overridden(tmp_path: Path, monkeypatch: pytest.Monk
     assert args[0] == "/opt/pasta" and _bwrap_part(["pasta", *args[1:]])[0] == "/opt/bwrap"
     host = build_command(_spec(tmp_path, network="host"), folder, ["true"], writable=True)
     assert host[0] == "/opt/bwrap"
+
+
+def test_a_worker_is_shown_its_folder_at_the_workspace_and_conclaves_folder_is_hidden(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "ch"
+    monkeypatch.setenv("CONCLAVE_HOME", str(home))
+    folder = home / "projects" / "p" / "worktrees" / "t"
+    folder.mkdir(parents=True)
+    args = _bwrap_part(build_command(_spec(tmp_path), folder, ["x"], writable=True, at=WORKSPACE))
+    assert (str(folder), str(folder)) in _pairs(args, "--bind")
+    assert (str(folder), str(WORKSPACE)) in _pairs(args, "--bind")
+    assert args[args.index("--chdir") + 1] == str(WORKSPACE)
+    # Empty and read-only: its tmpfs comes before the worktree's mount, its remount after.
+    assert args.index("--tmpfs", args.index("/tmp") + 1) < args.index(str(folder))
+    assert args[args.index("--tmpfs", args.index("/tmp") + 1) + 1] == str(home)
+    assert args[args.index("--remount-ro") + 1] == str(home)
+    assert args.index("--remount-ro") > max(i for i, a in enumerate(args) if a == str(folder))
+    # A command run where it is (the gate) starts in its folder; a home holding the home
+    # folder is not hidden.
+    plain = _bwrap_part(build_command(_spec(tmp_path), folder, ["x"], writable=True))
+    assert plain[plain.index("--chdir") + 1] == str(folder)
+    monkeypatch.setenv("CONCLAVE_HOME", str(Path.home().parent))
+    assert "--remount-ro" not in build_command(_spec(tmp_path), folder, ["x"], writable=True)
 
 
 def test_a_folder_that_is_no_worktree_is_read_only(tmp_path: Path) -> None:
@@ -333,6 +358,63 @@ async def test_an_isolated_sandbox_reaches_nothing_on_the_hosts_loopback(tmp_pat
     assert out.strip().splitlines()[-1] == str(os.getuid())
 
 
+_FAKE_OPENCODE_SH = """#!/bin/sh
+if [ "$1" = "--version" ]; then echo 2.4.3; exit 0; fi
+prompt=$(cat)
+printf '{"type":"step_start","sessionID":"ses_1","part":{}}\\n'
+printf '{"type":"text","sessionID":"ses_1","part":{"text":"got %s"}}\\n' "$prompt"
+printf '{"type":"step_finish","sessionID":"ses_1","part":{"tokens":{"input":1,"output":1}}}\\n'
+"""
+
+
+@needs_bwrap
+def test_the_sandboxes_stdio_survives_the_daemons_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The daemon runs on uvloop, whose PIPE is a UNIX socket pair that pasta finds replaced
+    by /dev/null: a sandboxed command's output and an opencode prompt must still go through."""
+    uvloop = pytest.importorskip("uvloop")
+    from conclave.providers import opencode_cli
+    from conclave.providers.opencode_cli import OpencodeCliProvider
+    from conclave.providers.profiles import ArgMode, OpencodeTarget, ResolvedProfile
+
+    engine = tmp_path / "engine"
+    engine.mkdir()
+    fake = engine / "opencode"
+    fake.write_text(_FAKE_OPENCODE_SH)
+    fake.chmod(0o755)
+    monkeypatch.setenv("CONCLAVE_OPENCODE_BIN", str(fake))
+    opencode_cli._CHECKS.clear()
+    folder = tmp_path / "w"
+    folder.mkdir()
+    spec = _spec(tmp_path)
+    profile = ResolvedProfile(
+        name="opencode",
+        arg_mode=ArgMode.flag,
+        model="opencode/q/m",
+        opencode=OpencodeTarget(
+            provider="q", model="m", base_url="https://example.invalid/v1", sandbox=spec,
+            context_window=4096, writable=True,
+        ),
+    )
+
+    async def both() -> tuple[tuple[int, str], object]:
+        shell = await run_shell(folder, "echo out-line; echo err-line >&2", sandbox=spec,
+                                timeout_seconds=60)
+        agent = await OpencodeCliProvider().run_agent(
+            profile=profile, prompt="the-prompt", timeout_seconds=60, cwd=folder
+        )
+        return shell, agent
+
+    try:
+        (code, out), agent = uvloop.run(both())
+    finally:
+        opencode_cli._CHECKS.clear()
+    assert code == 0 and "out-line" in out and "err-line" in out, out
+    assert getattr(agent, "ok", False), getattr(agent, "error", agent)
+    assert "got the-prompt" in (getattr(agent, "text", "") or "")
+
+
 @needs_host_bwrap
 async def test_a_host_network_sandbox_reaches_the_hosts_loopback(tmp_path: Path) -> None:
     folder = tmp_path / "w"
@@ -374,6 +456,47 @@ async def test_a_sandboxed_command_sees_its_worktree_and_not_the_home(
     assert "WROTE" in out and (worktree / "made.txt").read_text() == "made\n"
     assert "TOUCHED-DOTGIT" not in out and "sekrit-token" not in out
     assert "REMOTE=1" in out and "KEYS=0" in out
+
+
+@needs_bwrap
+def test_a_worker_starts_at_the_workspace_and_a_misspelled_path_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A model that copies the worktree's long path gets it wrong at times (one id's digits
+    repeated): the worker works in /workspace, and a write to a path in Conclave's folder that
+    is not its worktree fails instead of landing in the private home."""
+    home = tmp_path / "ch"
+    monkeypatch.setenv("CONCLAVE_HOME", str(home))
+    repo = _repo(tmp_path)
+    worktree = home / "projects" / "p1" / "worktrees" / "t1"
+    _git(repo, "worktree", "add", "-q", "-b", "task", str(worktree))
+    engine = home / "engines" / "oc"
+    engine.mkdir(parents=True)
+    (engine / "tool").write_text("#!/bin/sh\necho ENGINE-RAN\n")
+    (engine / "tool").chmod(0o755)
+    (home / "conclave.db").write_text("secret rows")
+    spec = SandboxSpec(root=home / "projects" / "p1" / "sandbox")
+    wrong = home / "projects" / "p1x" / "worktrees" / "t1"
+    script = (
+        'echo "AT=$(pwd)"; git status --short --branch | head -1; '
+        f"echo one > /workspace/a.py && cat {worktree}/a.py; "
+        f"mkdir -p {wrong} 2>/dev/null || echo MISSPELLED-REFUSED; "
+        f"cat {home}/conclave.db 2>/dev/null || echo DB-HIDDEN; {engine}/tool"
+    )
+    command = build_command(
+        spec, worktree, ["/bin/sh", "-c", script], writable=True, read_only=[engine],
+        at=WORKSPACE,
+    )
+    done = subprocess.run(
+        command, env=sandbox_env(spec, {}, base=os.environ), capture_output=True, text=True,
+        check=False,
+    )
+    out = done.stdout + done.stderr
+    assert done.returncode == 0, out
+    assert "AT=/workspace" in out and "## task" in out
+    assert "one" in out and (worktree / "a.py").read_text() == "one\n"
+    assert "MISSPELLED-REFUSED" in out and "DB-HIDDEN" in out and "ENGINE-RAN" in out
+    assert not list(spec.home.rglob("t1")), "nothing lands in the private home"
 
 
 @needs_bwrap

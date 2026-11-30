@@ -96,11 +96,20 @@ function urlProblem(raw: string): string | null {
   if ((url.protocol !== "http:" && url.protocol !== "https:") || !url.hostname) {
     return "The base URL must be an http(s) URL with a host, e.g. https://example.com/v1.";
   }
-  if (url.username || url.password) {
+  // The browser's parser normalizes what the server refuses (an empty user, a backslash, an
+  // international host, port 0), so the authority is checked as typed, as the server does.
+  const authority = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(raw)?.[1] ?? "";
+  if (url.username || url.password || authority.includes("@")) {
     return "The base URL must not hold credentials: put the key in API key.";
   }
-  if (url.search || url.hash || /\s/.test(raw)) {
+  if (url.search || url.hash || /[\s\u0000-\u001f]/.test(raw)) {
     return "The base URL must have no query, fragment or spaces.";
+  }
+  if (raw.includes("\\") || /[^a-z0-9._:[\]-]/i.test(authority)) {
+    return "The base URL's host must be a plain name or IP address (letters, digits, -, _ and .; an international name in its xn-- form).";
+  }
+  if (url.port === "0") {
+    return "The base URL's port must be a number from 1 to 65535.";
   }
   return null;
 }

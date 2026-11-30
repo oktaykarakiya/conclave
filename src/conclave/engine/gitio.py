@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +18,9 @@ from ..providers.sandbox import (
     SandboxSpec,
     build_command,
     check_available,
+    read_all,
     sandbox_env,
+    spawn,
 )
 
 
@@ -193,14 +196,11 @@ async def _run_sandboxed(
     if venv_bin.is_dir():
         sandboxed["PATH"] = f"{venv_bin}{os.pathsep}{sandboxed['PATH']}"
     run_env, token = tagged_env(sandboxed)
-    proc = await asyncio.create_subprocess_exec(
-        *argv,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
-        env=run_env,
-        start_new_session=True,
+    # Real OS pipes, not the loop's PIPE: see sandbox.spawn.
+    spawned = await spawn(argv, env=run_env, stdin=False)
+    return await _finish(
+        spawned.proc, token, timeout_seconds, cancel_event, output=lambda: read_all(spawned)
     )
-    return await _finish(proc, token, timeout_seconds, cancel_event)
 
 
 async def _finish(
@@ -208,16 +208,26 @@ async def _finish(
     token: str,
     timeout_seconds: int | None,
     cancel_event: asyncio.Event | None,
+    *,
+    output: Callable[[], Awaitable[bytes]] | None = None,
 ) -> tuple[int, str]:
-    """Wait for the shell *proc* to end, stopping it at the timeout or once cancelled."""
-    if timeout_seconds is None and cancel_event is None:
+    """Wait for the shell *proc* to end, stopping it at the timeout or once cancelled. *output*
+    reads its output to the end (by default ``proc.communicate()``)."""
+
+    async def _communicate() -> bytes:
+        if output is not None:
+            return await output()
         stdout, _ = await proc.communicate()
+        return stdout
+
+    if timeout_seconds is None and cancel_event is None:
+        stdout = await _communicate()
         return proc.returncode or 0, stdout.decode("utf-8", errors="replace")
     # Neither a timeout nor a cancel *cancels* communicate(): cancelling it mid-read leaves the
     # subprocess pipe transport dangling, which asyncio later GC-warns about ("Exception ignored
     # in BaseSubprocessTransport.__del__"). asyncio.wait (unlike wait_for) cancels nothing, so it
     # keeps running while the process is killed, and is then awaited so the transport closes.
-    comm = asyncio.ensure_future(proc.communicate())
+    comm = asyncio.ensure_future(_communicate())
     stop = asyncio.ensure_future(cancel_event.wait()) if cancel_event is not None else None
     try:
         await asyncio.wait(
@@ -229,7 +239,7 @@ async def _finish(
         if stop is not None:
             stop.cancel()
     if comm.done():
-        stdout, _ = comm.result()
+        stdout = comm.result()
         return proc.returncode or 0, stdout.decode("utf-8", errors="replace")
     await _kill_process_group(proc, timeout_seconds or 0, token)
     with contextlib.suppress(Exception):

@@ -48,7 +48,15 @@ from ..procs import tagged_env
 from .base import AgentResult, OnChunk, QuotaExhausted
 from .claude_cli import _cancel_tasks, _kill_process_group, _send_prompt, _wait_cancel
 from .profiles import OpencodeTarget, ResolvedProfile
-from .sandbox import SandboxError, SandboxSpec, build_command, check_available, sandbox_env
+from .sandbox import (
+    WORKSPACE,
+    SandboxError,
+    SandboxSpec,
+    build_command,
+    check_available,
+    sandbox_env,
+    spawn,
+)
 
 OPENCODE_BIN_ENV = "CONCLAVE_OPENCODE_BIN"
 # The variable that holds the provider's key in opencode's environment.
@@ -292,6 +300,7 @@ class OpencodeCliProvider:
                     build_args(check.binary, target, session),
                     writable=target.writable,
                     read_only=[Path(check.binary).parent],
+                    at=WORKSPACE,
                 )
             except (OSError, SandboxError) as exc:
                 return AgentResult(
@@ -323,25 +332,20 @@ class OpencodeCliProvider:
         cancel_event: asyncio.Event | None,
     ) -> AgentResult:
         try:
-            proc = await asyncio.create_subprocess_exec(
-                *command,
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.STDOUT,
-                env=env,
-                start_new_session=True,
-            )
+            # Real OS pipes, not the loop's PIPE: see sandbox.spawn.
+            spawned = await spawn(command, env=env, stdin=True)
         except OSError as exc:
             return AgentResult(
                 ok=False,
                 not_started=True,
                 error=f"the worker sandbox could not be started ({command[0]}): {exc}",
             )
+        proc = spawned.proc
         output: list[str] = []
 
         async def drive() -> None:
-            assert proc.stdin is not None and proc.stdout is not None
-            stdout = proc.stdout
+            assert spawned.stdin is not None
+            stdout = spawned.stdout
             decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
 
             async def read() -> None:
@@ -355,8 +359,11 @@ class OpencodeCliProvider:
                     if not chunk:
                         break
 
-            await asyncio.gather(_send_prompt(proc.stdin, prompt.encode("utf-8")), read())
-            await proc.wait()
+            try:
+                await asyncio.gather(_send_prompt(spawned.stdin, prompt.encode("utf-8")), read())
+                await proc.wait()
+            finally:
+                spawned.close()
 
         drive_task = asyncio.create_task(drive())
         cancel_task: asyncio.Task[None] | None = None

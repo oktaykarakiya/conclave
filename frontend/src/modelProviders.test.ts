@@ -76,6 +76,13 @@ describe("providerBody", () => {
     expect(originOf("ftp://example.com")).toBe(null);
   });
 
+  it.each(["https://Example.COM/v1", "http://127.0.0.1:8000/v1", "https://[::1]:8443/v1", "https://my_host.lan/v1"])(
+    "accepts %s",
+    (baseUrl) => {
+      expect("body" in providerBody(form({ baseUrl }), true)).toBe(true);
+    },
+  );
+
   it("sends the name only when creating", () => {
     const out = providerBody(form(), false);
     expect("body" in out && out.body.name).toBe(undefined);
@@ -88,6 +95,13 @@ describe("providerBody", () => {
     [{ baseUrl: "example.com/v1" }, "http(s)"],
     [{ baseUrl: "https://user:pw@example.com/v1" }, "credentials"],
     [{ baseUrl: "https://example.com/v1?x=1" }, "query"],
+    // What the browser's parser would normalize, refused as the server refuses it.
+    [{ baseUrl: "https://@example.com/v1" }, "credentials"],
+    [{ baseUrl: "https://evil.example\\@example.com/v1" }, "credentials"],
+    [{ baseUrl: "https://example.com\\evil/v1" }, "plain name"],
+    [{ baseUrl: "https://bücher.example/v1" }, "plain name"],
+    [{ baseUrl: "https://example.com:0/v1" }, "1 to 65535"],
+    [{ baseUrl: "https://example.com:99999/v1" }, "http(s)"],
     [{ models: [] }, "at least one model"],
     [{ models: [{ id: "a b", contextWindow: "1024", outputLimit: "" }] }, "Model id"],
     [

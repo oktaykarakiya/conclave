@@ -41,8 +41,10 @@ _FAKE_BWRAP = f"""#!{sys.executable}
 import os, sys
 args = sys.argv[1:]
 cwd = args[args.index("--chdir") + 1] if "--chdir" in args else os.getcwd()
+# A folder shown at another path (the worker's /workspace) is its source here.
+shown = {{args[i + 2]: args[i + 1] for i, a in enumerate(args) if a in ("--bind", "--ro-bind")}}
 argv = args[args.index("--") + 1:]
-os.chdir(cwd)
+os.chdir(shown.get(cwd, cwd))
 os.execvp(argv[0], argv)
 """
 

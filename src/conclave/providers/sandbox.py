@@ -43,6 +43,8 @@ binaries.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import functools
 import hashlib
 import os
@@ -103,6 +105,11 @@ _PASTA_ARGS = (
 # The ids a task's sandbox marker may carry (Conclave's own task ids are hex).
 _TASK_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 # Root symlinks or folders that hold the system's binaries and libraries, as the host has them.
+# Where a worker is shown its working folder and starts (also at its real path, where its venv's
+# scripts lead): a short path it cannot misspell. A model copying a task worktree's path, two
+# 32-digit ids deep, into each file it reads and writes gets some of them wrong.
+WORKSPACE = Path("/workspace")
+
 _ROOT_LINKS = ("/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32")
 _SYSTEM_FOLDERS = ("/etc", "/opt", "/nix", "/sys")
 _RESOLV_CONF = Path("/etc/resolv.conf")
@@ -131,6 +138,82 @@ _GIT_DROPPED = frozenset(
 
 class SandboxError(Exception):
     """Why a sandboxed command cannot start; the message names the cause and the fix."""
+
+
+@dataclass
+class Spawned:
+    """A sandboxed command started by :func:`spawn`: the process, its output (stdout and stderr
+    in one stream) and, when asked for, its input."""
+
+    proc: asyncio.subprocess.Process
+    stdout: asyncio.StreamReader
+    stdin: asyncio.StreamWriter | None
+    _transports: tuple[asyncio.BaseTransport, ...]
+
+    def close(self) -> None:
+        """Close Conclave's ends of the pipes (at once; a finished read has closed its own)."""
+        for transport in self._transports:
+            if not transport.is_closing():
+                transport.close()
+
+
+async def spawn(
+    argv: Sequence[str], *, env: Mapping[str, str], stdin: bool, cwd: Path | None = None
+) -> Spawned:
+    """Start the sandbox command *argv* in a session of its own with real OS pipes: one for
+    stdout and stderr together and, when *stdin*, one for its input (else ``/dev/null``).
+
+    Not the event loop's own ``PIPE``: uvloop (the daemon's loop) gives a child UNIX socket
+    pairs, and a program that changes its security domain at exec, as pasta does under SELinux,
+    finds them replaced by ``/dev/null``: the prompt never arrives and the output is lost. Raises
+    ``OSError`` when the command cannot start."""
+    loop = asyncio.get_running_loop()
+    out_r, out_w = os.pipe()
+    in_r, in_w = os.pipe() if stdin else (None, None)
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *argv,
+            stdin=in_r if in_r is not None else asyncio.subprocess.DEVNULL,
+            stdout=out_w,
+            stderr=out_w,
+            env=dict(env),
+            cwd=str(cwd) if cwd is not None else None,
+            start_new_session=True,
+        )
+    except BaseException:
+        for fd in (out_r, in_w):
+            if fd is not None:
+                os.close(fd)
+        raise
+    finally:
+        for fd in (out_w, in_r):
+            if fd is not None:
+                os.close(fd)
+    reader = asyncio.StreamReader()
+    read_transport, _ = await loop.connect_read_pipe(
+        lambda: asyncio.StreamReaderProtocol(reader), os.fdopen(out_r, "rb", buffering=0)
+    )
+    transports: list[asyncio.BaseTransport] = [read_transport]
+    writer = None
+    if in_w is not None:
+        write_transport, protocol = await loop.connect_write_pipe(
+            asyncio.streams.FlowControlMixin, os.fdopen(in_w, "wb", buffering=0)
+        )
+        writer = asyncio.StreamWriter(write_transport, protocol, None, loop)
+        transports.append(write_transport)
+    return Spawned(proc=proc, stdout=reader, stdin=writer, _transports=tuple(transports))
+
+
+async def read_all(spawned: Spawned) -> bytes:
+    """Everything *spawned* writes until it closes its output, then its exit (its pipes closed
+    either way)."""
+    try:
+        data = await spawned.stdout.read()
+        await spawned.proc.wait()
+        return data
+    finally:
+        with contextlib.suppress(Exception):
+            spawned.close()
 
 
 @dataclass(frozen=True)
@@ -265,14 +348,18 @@ def build_command(
     *,
     writable: bool,
     read_only: Iterable[Path] = (),
+    at: Path | None = None,
 ) -> list[str]:
     """The command line that runs *argv* in *cwd* inside *spec*'s sandbox: bubblewrap, inside
     pasta for an isolated network.
 
-    *cwd* is writable when *writable*; *read_only* adds folders shown read-only (the engine's
-    binary). Creates the sandbox's home and state folders, the copy of the repository's git
-    config and the isolated network's resolver file (blocking: async callers run it in a
-    thread). Raises :class:`SandboxError` when *cwd* does not exist.
+    *cwd* is writable when *writable*, and is also shown at *at* (e.g. :data:`WORKSPACE`), where
+    *argv* then starts; *read_only* adds folders shown read-only (the engine's binary).
+    Conclave's own folder is empty and read-only but for those, so a write to a misspelled path
+    in it fails instead of landing in the private home. Creates the sandbox's home and state
+    folders, the copy of the repository's git config and the isolated network's resolver file
+    (blocking: async callers run it in a thread). Raises :class:`SandboxError` when *cwd* does
+    not exist.
     """
     # First: the engine's version check runs in the state folder of a sandbox never used yet.
     spec.home.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -297,15 +384,32 @@ def build_command(
     resolver = _isolated_resolver(spec.state) if isolated else _resolver_mounts()
     args += ["--dir", "/run", *resolver]
     args += ["--bind", str(spec.home), str(Path.home())]
+    hidden = _hidden_conclave_home()
+    if hidden is not None:
+        args += ["--tmpfs", str(hidden)]
     for tool in tool_folders(spec):
         args += ["--ro-bind", str(tool.resolve()), str(tool)]
     for extra in read_only:
         real = Path(extra).resolve()
         args += ["--ro-bind", str(real), str(real)]
-    args += ["--bind" if writable else "--ro-bind", str(folder), str(folder)]
+    bind = "--bind" if writable else "--ro-bind"
+    args += [bind, str(folder), str(folder)]
+    if at is not None:
+        args += [bind, str(folder), str(at)]
     args += _git_mounts(folder, spec.state)
-    args += ["--chdir", str(folder), "--", *argv]
+    if hidden is not None:
+        args += ["--remount-ro", str(hidden)]
+    args += ["--chdir", str(at or folder), "--", *argv]
     return args
+
+
+def _hidden_conclave_home() -> Path | None:
+    """Conclave's folder as the sandbox hides it (an empty folder), unless it is a symlink or
+    holds the home folder."""
+    home = Path(os.path.abspath(conclave_home()))
+    if home.is_symlink() or Path.home().is_relative_to(home):
+        return None
+    return home
 
 
 def _user_namespace() -> list[str]:

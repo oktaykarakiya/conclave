@@ -90,6 +90,14 @@ async def test_a_provider_is_added_listed_and_its_key_never_returned(
         ({"base_url": "ftp://example.invalid"}, "http(s)"),
         ({"base_url": "https://user:pw@example.invalid/v1"}, "credentials"),
         ({"base_url": "https://example.invalid/v1?key=1"}, "query"),
+        # One reading for Python and Node: no userinfo of any kind, backslash, odd host or port.
+        ({"base_url": "https://@example.invalid/v1"}, "credentials"),
+        ({"base_url": "https://evil.example\\@example.invalid/v1"}, "credentials"),
+        ({"base_url": "https://example.invalid\\evil/v1"}, "plain name"),
+        ({"base_url": "https://bücher.example/v1"}, "plain name"),
+        ({"base_url": "https://example.invalid:0/v1"}, "1 to 65535"),
+        ({"base_url": "https://example.invalid:99999/v1"}, "1 to 65535"),
+        ({"base_url": "https://example.invalid:x/v1"}, "1 to 65535"),
         ({"models": []}, "at least 1"),
         ({"models": [{"id": "a b"}]}, "model id"),
         ({"models": [{"id": "m"}, {"id": "m"}]}, "repeats"),
@@ -130,6 +138,16 @@ async def test_an_edit_keeps_replaces_or_clears_the_key(
     # The name is the registry's key: a body cannot rename it.
     renamed = await client.put(f"{_BASE}/qwen", json={**edit, "name": "other"})
     assert renamed.status_code == 422
+
+
+def test_an_origin_is_scheme_host_and_port_and_an_unreadable_port_matches_nothing() -> None:
+    from conclave.model_providers import url_origin
+
+    assert url_origin("https://Example.invalid/v1") == ("https", "example.invalid", 443)
+    assert url_origin("http://example.invalid:80/x") == url_origin("http://example.invalid/y")
+    assert url_origin("https://example.invalid:0/v1") != url_origin("https://example.invalid/v1")
+    unreadable = url_origin("https://example.invalid:99999/v1")
+    assert unreadable[0] == "invalid" and unreadable != url_origin("https://example.invalid/v1")
 
 
 @pytest.mark.parametrize(
