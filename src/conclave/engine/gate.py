@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
+from ..providers.sandbox import SandboxSpec
 from ..util import today_iso
 from .gitio import run_shell
 
@@ -51,8 +52,10 @@ async def run_tests(
     env: dict[str, str] | None = None,
     timeout_seconds: int = 1800,
     cancel_event: asyncio.Event | None = None,
+    sandbox: SandboxSpec | None = None,
 ) -> GateResult:
-    """Run the test command; ``passed`` is a clean (exit 0) run. No command => skipped.
+    """Run the test command; ``passed`` is a clean (exit 0) run. No command => skipped. With
+    *sandbox* it runs in the worker sandbox (a task whose agents include an opencode one).
 
     ``output`` is the command's complete combined output. Callers that put it in a prompt fit
     it there (:mod:`conclave.engine.context_limits`), so no cut is hidden here. Once
@@ -65,7 +68,12 @@ async def run_tests(
             outcome="passed",
         )
     code, output = await run_shell(
-        worktree, command, env=env, timeout_seconds=timeout_seconds, cancel_event=cancel_event
+        worktree,
+        command,
+        env=env,
+        timeout_seconds=timeout_seconds,
+        cancel_event=cancel_event,
+        sandbox=sandbox,
     )
     if cancel_event is not None and cancel_event.is_set():
         return GateResult(passed=False, exit_code=code, output=output, outcome="cancelled")

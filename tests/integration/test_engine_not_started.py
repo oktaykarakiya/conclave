@@ -122,3 +122,47 @@ async def test_the_task_fails_at_the_planner_with_the_engines_reason(
 
     # The fake CLI ran once: the provider's own retries are for dropped connections only.
     assert (cli.parent / "runs.log").read_text(encoding="utf-8").count("\n") == 1
+
+
+async def test_an_opencode_model_the_registry_lacks_fails_the_task_at_once(
+    client: httpx.AsyncClient, daemon: Daemon, db: Database, tmp_path: Path, cli: Path
+) -> None:
+    """No engine is started for a model whose provider is not in the registry: the task fails
+    with ``engine_not_started`` naming where to add it, and nothing reaches Claude Code."""
+    from conclave.config import save_global_config
+
+    repo_path = tmp_path / "repo"
+    repo_path.mkdir()
+    for args in (
+        ("init", "-b", "main"),
+        ("config", "user.email", "test@example.com"),
+        ("config", "user.name", "Test"),
+    ):
+        assert (await run_git(repo_path, *args))[0] == 0
+    (repo_path / "README.md").write_text("# demo\n", encoding="utf-8")
+    assert (await run_git(repo_path, "add", "-A"))[0] == 0
+    assert (await run_git(repo_path, "commit", "-m", "init"))[0] == 0
+    await save_global_config(db, {"agent_defaults": {"model": "opencode/nope/some-model"}})
+    resp = await client.post(
+        "/api/projects",
+        json={"name": "demo", "path": str(repo_path), "baseline_test_command": "true"},
+    )
+    pid = resp.json()["id"]
+    resp = await client.post(
+        f"/api/projects/{pid}/tasks", json={"request": "rename add to plus", "auto_approve": True}
+    )
+    claimed = await repo.claim_next_approved(db, pid)
+    assert claimed is not None
+
+    assert await daemon.orchestrator.process_task(claimed) is False
+
+    task = (await client.get(f"/api/tasks/{claimed.id}")).json()
+    assert task["state"] == "failed"
+    assert task["result_summary"].startswith(
+        "opencode/nope/some-model: the model provider 'nope' is not in the registry; add it in "
+        "Settings → Model providers"
+    )
+    events = (await client.get(f"/api/tasks/{claimed.id}/events")).json()
+    (failed,) = [e for e in events if e["type"] == "task.failed"]
+    assert failed["payload"] == {"reason": "engine_not_started", "stage": "planner"}
+    assert not (cli.parent / "runs.log").exists()

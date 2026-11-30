@@ -59,6 +59,7 @@ from ..config import ConclaveConfig
 from ..db import BugCandidate, BugStatus, Database, Project
 from ..db import repositories as repo
 from ..events import EventBus, EventType
+from ..providers.sandbox import SandboxSpec
 from .gate import GateResult, run_tests
 from .repro import ReproTest, repro_pathguard
 from .worktree import WorktreeError, WorktreeManager
@@ -104,6 +105,7 @@ async def reproduce_bug(
     timeout_seconds: int = 1800,
     asserts_covered_behavior_change: bool = False,
     cancel_event: asyncio.Event | None = None,
+    sandbox: SandboxSpec | None = None,
 ) -> ReproResult:
     """Prove (or refute) one ``discovered`` candidate with its synthesized repro test.
 
@@ -155,7 +157,9 @@ async def reproduce_bug(
                 bus, project.id, candidate, "write", "repro test path escaped the worktree"
             )
             return ReproResult(outcome=ReproOutcome.rejected, candidate=candidate)
-        gate = await _run_with_infra_retry(worktree, test_command, timeout_seconds, cancel_event)
+        gate = await _run_with_infra_retry(
+            worktree, test_command, timeout_seconds, cancel_event, sandbox
+        )
     finally:
         # The worktree is throwaway: always remove it (and its branch), success or failure, so a
         # proven/refuted candidate never strands a dangling checkout.
@@ -314,8 +318,10 @@ async def _run_with_infra_retry(
     command: str | None,
     timeout_seconds: int,
     cancel_event: asyncio.Event | None = None,
+    sandbox: SandboxSpec | None = None,
 ) -> GateResult:
-    """Run the repro gate, retrying once on an infra outcome (ENG-7 mirror).
+    """Run the repro gate, retrying once on an infra outcome (ENG-7 mirror), in *sandbox* when
+    given (the project's agents include an opencode one).
 
     A single transient toolchain hiccup (a timeout, a momentarily missing command) must not be
     read as "couldn't reproduce", so an infra outcome buys exactly one retry before the caller
@@ -323,12 +329,20 @@ async def _run_with_infra_retry(
     retry starts.
     """
     gate = await run_tests(
-        worktree, command, timeout_seconds=timeout_seconds, cancel_event=cancel_event
+        worktree,
+        command,
+        timeout_seconds=timeout_seconds,
+        cancel_event=cancel_event,
+        sandbox=sandbox,
     )
     cancelled = cancel_event is not None and cancel_event.is_set()
     if gate.outcome in _INFRA_OUTCOMES and not cancelled:
         gate = await run_tests(
-            worktree, command, timeout_seconds=timeout_seconds, cancel_event=cancel_event
+            worktree,
+            command,
+            timeout_seconds=timeout_seconds,
+            cancel_event=cancel_event,
+            sandbox=sandbox,
         )
     return gate
 

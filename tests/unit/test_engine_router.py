@@ -1,5 +1,5 @@
-"""Engine routing (every model names its engine: Claude Code) and the Claude CLI's stream-json
-parsing."""
+"""Engine routing (every model names its engine: Claude Code or opencode) and the Claude CLI's
+stream-json parsing."""
 
 from __future__ import annotations
 
@@ -20,10 +20,11 @@ from conclave.providers import (
     resolve_engine,
 )
 from conclave.providers.claude_cli import _parse_envelope
+from conclave.providers.router import resolve_dispatch_effort
 
 
-def test_claude_code_is_the_only_engine() -> None:
-    assert [engine.value for engine in Engine] == ["claude"]
+def test_the_engines_are_claude_code_and_opencode() -> None:
+    assert [engine.value for engine in Engine] == ["claude", "opencode"]
 
 
 @pytest.mark.parametrize(
@@ -34,6 +35,9 @@ def test_claude_code_is_the_only_engine() -> None:
         ("claude-code/default", (Engine.claude, None)),
         # No model at all: the logged-in Claude Code default.
         (None, (Engine.claude, None)),
+        # A registry provider's model; a model id may hold a slash of its own.
+        ("opencode/qwen/qwen3.8-27b", (Engine.opencode, "qwen/qwen3.8-27b")),
+        ("opencode/vllm/Qwen/Qwen3-32B", (Engine.opencode, "vllm/Qwen/Qwen3-32B")),
     ],
 )
 def test_resolve_engine(model: str | None, expected: tuple[Engine, str | None]) -> None:
@@ -42,11 +46,38 @@ def test_resolve_engine(model: str | None, expected: tuple[Engine, str | None]) 
 
 @pytest.mark.parametrize(
     "model",
-    ["deepseek/deepseek-v4-pro", "sonnet", "anthropic/claude-sonnet-4-5", "claude-code", ""],
+    [
+        "deepseek/deepseek-v4-pro",
+        "sonnet",
+        "anthropic/claude-sonnet-4-5",
+        "claude-code",
+        "",
+        "opencode/",
+        "opencode/qwen",
+        "opencode/qwen/",
+        "opencode/Qwen/m",
+        "opencode/q/m with space",
+    ],
 )
 def test_resolve_engine_refuses_a_model_that_names_no_engine(model: str) -> None:
-    with pytest.raises(ValueError, match="claude-code/<model>"):
+    with pytest.raises(ValueError, match=r"claude-code/<model>|opencode model"):
         resolve_engine(model)
+
+
+@pytest.mark.parametrize(
+    ("model", "requested", "effort"),
+    [
+        ("claude-code/opus", None, "xhigh"),
+        ("claude-code/opus", "low", "low"),
+        # A registry model has no effort levels: auto is none, an explicit level is clamped.
+        ("opencode/qwen/m", None, None),
+        ("opencode/qwen/m", "high", None),
+    ],
+)
+def test_the_effort_follows_the_engine(
+    model: str, requested: str | None, effort: str | None
+) -> None:
+    assert resolve_dispatch_effort(model, requested).used == effort
 
 
 class _Recorder:
@@ -72,6 +103,16 @@ def _router() -> tuple[EngineRouter, _Recorder]:
     cc = _Recorder("claude")
     router = EngineRouter(claude=cc, claude_bin="/opt/claude")  # type: ignore[arg-type]
     return router, cc
+
+
+async def test_router_sends_an_opencode_model_to_opencode_with_its_profile() -> None:
+    cc, oc = _Recorder("claude"), _Recorder("opencode")
+    router = EngineRouter(claude=cc, opencode=oc)  # type: ignore[arg-type]
+    profile = ResolvedProfile(name="opencode", arg_mode=ArgMode.flag, model="opencode/q/m")
+    result = await router.run_agent(profile=profile, prompt="p", timeout_seconds=5)
+    assert result.text == "opencode" and cc.profiles == []
+    assert oc.profiles == [profile]
+    assert result.model_reported == "opencode/q/m"
 
 
 def _profile(model: str | None, effort: str | None = None) -> ResolvedProfile:

@@ -24,6 +24,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from ..config import ArgMode
+from .sandbox import SandboxSpec
 
 # Always-on CLI args: headless print mode + NDJSON event stream (live output for the UI; the
 # final ``result`` event carries the result/usage/cost fields). stream-json needs --verbose.
@@ -113,6 +114,23 @@ def _isolation_settings(extra_env: Mapping[str, str]) -> str:
 
 
 @dataclass(frozen=True)
+class OpencodeTarget:
+    """Where an opencode dispatch runs: its model provider of the registry (an OpenAI-compatible
+    chat completions endpoint), the model's id there, and the worker sandbox."""
+
+    provider: str  # the registry name: the <provider> of opencode/<provider>/<model>
+    model: str  # the model's id at the provider
+    base_url: str
+    sandbox: SandboxSpec
+    label: str = ""
+    api_key: str | None = field(default=None, repr=False)  # sensitive: the stored key
+    context_window: int = 131072
+    output_limit: int | None = None
+    # The dispatch's folder is a task worktree (writable in the sandbox); else read-only.
+    writable: bool = True
+
+
+@dataclass(frozen=True)
 class ResolvedProfile:
     """A fully-resolved dispatch spec (profile defaults overlaid with agent overrides
     and the resolved secret value)."""
@@ -120,7 +138,7 @@ class ResolvedProfile:
     name: str
     arg_mode: ArgMode
     base_url: str | None = None
-    auth_token: str | None = None  # sensitive: resolved secret value
+    auth_token: str | None = field(default=None, repr=False)  # sensitive: resolved secret
     model: str | None = None
     subagent_model: str | None = None
     effort: str | None = None
@@ -130,6 +148,8 @@ class ResolvedProfile:
     isolated: bool = True  # worker isolation; secure by default
     # Continue this engine session instead of starting a new one (after a usage-limit wait).
     resume_session_id: str | None = None
+    # Set for a model on opencode (opencode/<provider>/<model>): its provider and sandbox.
+    opencode: OpencodeTarget | None = None
 
 
 @dataclass(frozen=True)

@@ -69,6 +69,7 @@ from ..db import BugCandidate, BugStatus, Database, Project, Task, TaskOrigin, T
 from ..db import repositories as repo
 from ..events import EventBus, EventType
 from ..providers import Provider, QuotaGate, WaitTracker
+from ..providers.sandbox import task_sandbox
 from .discovery import discover_bug
 from .orchestrator import Orchestrator
 from .repro import ReproTest, parse_repro_test
@@ -153,7 +154,7 @@ class BugFixerController:
         # (a) Discover — a genuinely new `discovered` candidate, or nothing to hunt this turn.
         candidate = await discover_bug(
             self._db, self._bus, self._provider, project, config, cancel_event=cancel_event,
-            quota_gate=self._quota_gate, waits=waits,
+            quota_gate=self._quota_gate, waits=waits, home=self._home,
         )
         if candidate is None:
             return CycleResult(CycleOutcome.idle)
@@ -180,6 +181,7 @@ class BugFixerController:
             test_command=self._repro_test_command(config, repro),
             timeout_seconds=self._gate_timeout(config),
             cancel_event=cancel_event,
+            sandbox=task_sandbox(config, self._home, project.id),
         )
 
         if result.outcome == ReproOutcome.reproduced:
@@ -378,7 +380,7 @@ class BugFixerController:
         """
         runner = AgentRunner(
             self._db, self._bus, self._provider, project.id, config,
-            quota_gate=self._quota_gate, waits=waits,
+            quota_gate=self._quota_gate, waits=waits, home=self._home,
         )
         prompt = _consensus_prompt(candidate, repro_path, repro_body)
         worktree = Path(project.path)
@@ -442,7 +444,7 @@ class BugFixerController:
         """
         runner = AgentRunner(
             self._db, self._bus, self._provider, project.id, config,
-            quota_gate=self._quota_gate, waits=waits,
+            quota_gate=self._quota_gate, waits=waits, home=self._home,
         )
         result = await runner.run(
             agent="repro",

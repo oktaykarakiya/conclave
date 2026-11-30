@@ -29,6 +29,9 @@ from conclave.db import repositories as repo
 from conclave.db.migrations import MIGRATIONS, Migration
 from conclave.db.planning_models import PlanningNodeStatus, PlanningSessionStatus
 
+# The schema version of a fresh database: the newest migration's.
+_HEAD = MIGRATIONS[-1].version
+
 # The 7-state machine the Bug-Fixer controller drives over bug_candidates.status. The column
 # is permissive TEXT (validation lives in the enum/Pydantic layer, like tasks.state), so this
 # tuple documents the canonical vocabulary and the migration test proves each value persists.
@@ -93,10 +96,10 @@ async def _seed_candidate(
 
 async def test_migrations_apply(db: Database) -> None:
     version = await db.fetchval("SELECT MAX(version) FROM schema_version")
-    assert version == 16
+    assert version == _HEAD == len(MIGRATIONS)
     # idempotent: re-running connect/migrate does not error or duplicate
     await db._apply_migrations()
-    assert await db.fetchval("SELECT COUNT(*) FROM schema_version") == 16
+    assert await db.fetchval("SELECT COUNT(*) FROM schema_version") == _HEAD
 
 
 async def test_migration_14_adds_workflow_history_that_cascades_with_its_project(
@@ -231,12 +234,12 @@ async def test_migration_failure_is_atomic(
 
     Otherwise the partial DDL is committed but the version isn't bumped, so the next boot
     replays the same migration and wedges on a duplicate-column error. The fixture DB is
-    already at version 16; we inject a v17 migration whose first statement succeeds (creates
+    already at the newest version; we inject the next one whose first statement succeeds (creates
     a probe table) and whose second fails — ``stabilization_reason`` was already added by
     migration 7, so re-adding it raises a duplicate-column error — which is exactly that wedge.
     """
     failing = Migration(
-        version=17,
+        version=_HEAD + 1,
         name="injected_failure",
         sql=(
             "CREATE TABLE atomic_probe (id INTEGER PRIMARY KEY);\n"
@@ -249,7 +252,7 @@ async def test_migration_failure_is_atomic(
         await db._apply_migrations()
 
     # Version did not advance past the last good migration...
-    assert await db.fetchval("SELECT MAX(version) FROM schema_version") == 16
+    assert await db.fetchval("SELECT MAX(version) FROM schema_version") == _HEAD
     # ...and the partial DDL (the probe table from the first statement) was rolled back.
     assert (
         await db.fetchval(
@@ -262,12 +265,12 @@ async def test_migration_failure_is_atomic(
 async def test_migration_8_bug_candidate_ledger_schema(db: Database) -> None:
     """Migration 8 reshapes bug_candidates into the 7-state ledger and extends coverage.
 
-    A fresh DB is at version 16. The old two-field status model (status DEFAULT 'candidate'
+    A fresh DB is at the newest version. The old two-field status model (status DEFAULT 'candidate'
     plus a separate ``reproduced`` boolean) is gone, replaced by a single permissive
     ``status`` TEXT defaulting to 'discovered', alongside the reproduction/consensus columns;
     coverage gains priority + examined_count.
     """
-    assert await db.fetchval("SELECT MAX(version) FROM schema_version") == 16
+    assert await db.fetchval("SELECT MAX(version) FROM schema_version") == _HEAD
 
     cols = {r["name"]: r for r in await db.fetchall("PRAGMA table_info(bug_candidates)")}
     # New columns are present...
@@ -349,7 +352,7 @@ async def test_migration_8_recreates_seeded_bug_candidates(
         monkeypatch.setattr("conclave.db.database.MIGRATIONS", MIGRATIONS)
         await database._apply_migrations()
 
-        assert await database.fetchval("SELECT MAX(version) FROM schema_version") == 16
+        assert await database.fetchval("SELECT MAX(version) FROM schema_version") == _HEAD
         v8_cols = {
             r["name"] for r in await database.fetchall("PRAGMA table_info(bug_candidates)")
         }

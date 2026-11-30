@@ -12,6 +12,13 @@ from pathlib import Path
 from typing import Any
 
 from ..procs import stop_process, tagged_env
+from ..providers.sandbox import (
+    SandboxError,
+    SandboxSpec,
+    build_command,
+    check_available,
+    sandbox_env,
+)
 
 
 def _build_win_subprocess_kw() -> dict[str, Any]:
@@ -36,6 +43,8 @@ CANCELLED_EXIT_CODE = 130
 _CANCELLED_OUTPUT = "(command cancelled)"
 # How long a stopped command's shell gets to exit after SIGTERM, before every process is killed.
 _LEADER_GRACE_S = 2.0
+# What run_shell returns when the worker sandbox cannot start (a shell's "cannot execute").
+SANDBOX_EXIT_CODE = 126
 
 GIT_ENV = {
     # Deterministic, non-interactive git for unattended operation.
@@ -90,8 +99,13 @@ async def run_shell(
     env: dict[str, str] | None = None,
     timeout_seconds: int | None = None,
     cancel_event: asyncio.Event | None = None,
+    sandbox: SandboxSpec | None = None,
 ) -> tuple[int, str]:
     """Run a shell command (e.g. the project's test command) in ``cwd``.
+
+    With *sandbox* the command runs in the worker sandbox (:mod:`conclave.providers.sandbox`),
+    ``cwd`` writable, with the sandbox's own environment (its PATH after ``cwd/.venv/bin``) and
+    *env*; a host where the sandbox cannot start returns :data:`SANDBOX_EXIT_CODE` and why.
 
     On timeout, or once *cancel_event* is set, every process of the command is stopped
     (:func:`_kill_process_group`): the shell's process group (pipelines, subshells, background
@@ -101,6 +115,8 @@ async def run_shell(
     """
     if cancel_event is not None and cancel_event.is_set():
         return CANCELLED_EXIT_CODE, _CANCELLED_OUTPUT
+    if sandbox is not None:
+        return await _run_sandboxed(cwd, command, env, timeout_seconds, cancel_event, sandbox)
     # start_new_session=True gives the shell its own process group (pgid == pid).
     # When the timeout fires we can killpg the entire group rather than just the
     # shell leader, which prevents orphaned grandchildren from outliving the parent.
@@ -150,6 +166,50 @@ async def run_shell(
             start_new_session=True,
             **_WIN_SUBPROCESS_KW,
         )
+    return await _finish(proc, token, timeout_seconds, cancel_event)
+
+
+async def _run_sandboxed(
+    cwd: Path,
+    command: str,
+    env: dict[str, str] | None,
+    timeout_seconds: int | None,
+    cancel_event: asyncio.Event | None,
+    sandbox: SandboxSpec,
+) -> tuple[int, str]:
+    """:func:`run_shell` in the worker sandbox *sandbox*."""
+    problem = await asyncio.to_thread(check_available)
+    if problem is None:
+        try:
+            argv = await asyncio.to_thread(
+                build_command, sandbox, cwd, ["/bin/sh", "-c", command], writable=True
+            )
+        except (OSError, SandboxError) as exc:
+            problem = str(exc)
+    if problem is not None:
+        return SANDBOX_EXIT_CODE, f"(the worker sandbox cannot start: {problem})"
+    sandboxed = sandbox_env(sandbox, env, base=os.environ)
+    venv_bin = cwd / ".venv" / "bin"
+    if venv_bin.is_dir():
+        sandboxed["PATH"] = f"{venv_bin}{os.pathsep}{sandboxed['PATH']}"
+    run_env, token = tagged_env(sandboxed)
+    proc = await asyncio.create_subprocess_exec(
+        *argv,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+        env=run_env,
+        start_new_session=True,
+    )
+    return await _finish(proc, token, timeout_seconds, cancel_event)
+
+
+async def _finish(
+    proc: asyncio.subprocess.Process,
+    token: str,
+    timeout_seconds: int | None,
+    cancel_event: asyncio.Event | None,
+) -> tuple[int, str]:
+    """Wait for the shell *proc* to end, stopping it at the timeout or once cancelled."""
     if timeout_seconds is None and cancel_event is None:
         stdout, _ = await proc.communicate()
         return proc.returncode or 0, stdout.decode("utf-8", errors="replace")

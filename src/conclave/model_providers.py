@@ -1,0 +1,205 @@
+"""The model provider registry (Settings → Model providers): what a provider's settings may be,
+which settings use it, and whether its endpoint answers.
+
+A provider is an OpenAI-compatible chat completions endpoint (``base_url``, e.g.
+``https://example.com/v1``) with the models it serves, each with its context window; opencode
+workers use them as ``opencode/<name>/<model>``. Its key is kept in the ``secrets`` table and
+never returned: the API and the UI only say whether one is stored.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+import urllib.error
+import urllib.request
+from typing import Any
+from urllib.parse import urlsplit
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from . import __version__
+from .config import PROVIDER_MODEL_RE, PROVIDER_NAME_RE, resolve_project_config
+from .db import Database, ModelProvider
+from .db import repositories as repo
+from .providers.sandbox import configured_models
+
+# The registry holds at most this many providers (the list endpoint is bounded by it).
+MAX_PROVIDERS = 50
+_CHECK_TIMEOUT_S = 20.0
+_CHECK_MAX_IDS = 200
+# Some endpoints refuse a client without a usual User-Agent (Python's own is refused often).
+_USER_AGENT = f"conclave/{__version__}"
+
+
+class ProviderModelInput(BaseModel):
+    """One model of a provider: its id at the provider and its limits in tokens."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(min_length=1, max_length=160)
+    context_window: int = Field(default=131072, ge=1024, le=10_000_000)
+    output_limit: int | None = Field(default=None, ge=256, le=10_000_000)
+
+    @field_validator("id")
+    @classmethod
+    def _check_id(cls, value: str) -> str:
+        value = value.strip()
+        if not PROVIDER_MODEL_RE.match(value):
+            raise ValueError(
+                f"model id {value!r}: letters, digits and . _ : / @ + - only, starting with a "
+                "letter or digit"
+            )
+        return value
+
+    @model_validator(mode="after")
+    def _check_limits(self) -> ProviderModelInput:
+        if self.output_limit is not None and self.output_limit > self.context_window:
+            raise ValueError(
+                f"model {self.id}: the output limit ({self.output_limit}) exceeds the context "
+                f"window ({self.context_window})"
+            )
+        return self
+
+
+class ProviderInput(BaseModel):
+    """A provider's settings as the UI saves them. ``api_key`` replaces the stored key when given;
+    ``clear_key`` removes it; with neither the stored key is kept."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    label: str = Field(default="", max_length=80)
+    base_url: str = Field(min_length=1, max_length=500)
+    models: list[ProviderModelInput] = Field(min_length=1, max_length=50)
+    api_key: str | None = Field(default=None, max_length=4096)
+    clear_key: bool = False
+
+    @field_validator("label")
+    @classmethod
+    def _strip_label(cls, value: str) -> str:
+        return value.strip()
+
+    @field_validator("base_url")
+    @classmethod
+    def _check_url(cls, value: str) -> str:
+        value = value.strip().rstrip("/")
+        parts = urlsplit(value)
+        if parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError(
+                "the base URL must be an http(s) URL with a host, e.g. https://example.com/v1"
+            )
+        if parts.username or parts.password:
+            raise ValueError("the base URL must not hold credentials: put the key in API key")
+        if parts.query or parts.fragment or any(c.isspace() for c in value):
+            raise ValueError("the base URL must have no query, fragment or spaces")
+        return value
+
+    @field_validator("api_key")
+    @classmethod
+    def _check_key(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError("the API key is empty: leave it out to keep the stored one")
+        if any(c.isspace() for c in value):
+            raise ValueError("the API key must have no spaces or line breaks")
+        return value
+
+    @model_validator(mode="after")
+    def _check_models(self) -> ProviderInput:
+        ids = [m.id for m in self.models]
+        repeated = sorted({i for i in ids if ids.count(i) > 1})
+        if repeated:
+            raise ValueError(f"each model is listed once: {', '.join(repeated)} repeats")
+        if self.api_key is not None and self.clear_key:
+            raise ValueError("give a new API key or clear the stored one, not both")
+        return self
+
+
+class ProviderCreate(ProviderInput):
+    """A new provider: its settings and its registry name."""
+
+    name: str = Field(min_length=1, max_length=40)
+
+    @field_validator("name")
+    @classmethod
+    def _check_name(cls, value: str) -> str:
+        value = value.strip()
+        if not PROVIDER_NAME_RE.match(value):
+            raise ValueError(
+                f"name {value!r}: lowercase letters, digits and -, starting with a letter or "
+                "digit, at most 40 characters"
+            )
+        return value
+
+
+async def provider_uses(db: Database, name: str) -> list[str]:
+    """Where the settings use a model of the provider *name*: ``global settings`` and each
+    project (by name) whose effective config dispatches with or offers one."""
+    prefix = f"opencode/{name}/"
+
+    def uses(config: Any) -> bool:
+        models = [*configured_models(config), *config.ui.model_choices]
+        return any(model.startswith(prefix) for model in models)
+
+    found: list[str] = []
+    if uses(await resolve_project_config(db, None)):
+        found.append("global settings")
+    for project in await repo.list_projects(db):
+        if uses(await resolve_project_config(db, project)):
+            found.append(f"project {project.name}")
+    return found
+
+
+def _get_models(base_url: str, key: str | None) -> tuple[int | None, Any, str | None]:
+    """``(status, json, error)`` of ``GET <base_url>/models`` (blocking)."""
+    request = urllib.request.Request(f"{base_url}/models", method="GET")
+    request.add_header("User-Agent", _USER_AGENT)
+    request.add_header("Accept", "application/json")
+    if key:
+        request.add_header("Authorization", f"Bearer {key}")
+    try:
+        with urllib.request.urlopen(request, timeout=_CHECK_TIMEOUT_S) as response:
+            body = response.read(2_000_000)
+            status = int(response.status)
+    except urllib.error.HTTPError as exc:
+        return exc.code, None, f"the endpoint answered {exc.code} {exc.reason}"
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        reason = getattr(exc, "reason", exc)
+        return None, None, f"the endpoint could not be reached: {reason}"
+    try:
+        return status, json.loads(body), None
+    except ValueError:
+        return status, None, "the endpoint's /models answer is not JSON"
+
+
+async def check_provider(provider: ModelProvider, key: str | None) -> dict[str, Any]:
+    """Whether *provider*'s endpoint answers ``GET /models`` with its key, how fast, and which of
+    its models it serves (``served``) or does not list (``missing``)."""
+    started = time.monotonic()
+    status, data, error = await asyncio.to_thread(_get_models, provider.base_url, key)
+    latency_ms = int((time.monotonic() - started) * 1000)
+    served: list[str] = []
+    if isinstance(data, dict) and isinstance(data.get("data"), list):
+        served = [
+            str(item["id"])
+            for item in data["data"]
+            if isinstance(item, dict) and isinstance(item.get("id"), str)
+        ][:_CHECK_MAX_IDS]
+    elif error is None:
+        error = "the endpoint's /models answer lists no models"
+    configured = [m.id for m in provider.models]
+    missing = [m for m in configured if served and m not in served]
+    if status in (401, 403):
+        error = f"the endpoint refused the API key ({status}): check the key"
+    return {
+        "ok": error is None and not missing,
+        "status": status,
+        "latency_ms": latency_ms,
+        "served": served,
+        "missing": missing,
+        "has_key": key is not None,
+        "error": error,
+    }

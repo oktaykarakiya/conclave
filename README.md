@@ -2,16 +2,19 @@
 
 A portable, web-driven **autonomous AI coding team** you can attach to any git repository.
 
-Conclave drives the **Claude Code** CLI (headless) through a proven loop —
+Conclave drives the **Claude Code** CLI, and optionally **opencode** with the models of your own
+OpenAI-compatible endpoints, headless through a proven loop —
 **plan → develop → multi-agent review → grounded verdict → green-gate → commit & merge** —
 autonomously, controlled entirely from a web UI (you never edit files in the repo, not even
 config). Out of the box it favours correctness over speed and cost: every task is planned, agents
 reason at the highest level their model supports, and a green task waits on its branch until you
 merge it (turn on **auto-merge** in Settings to let it merge itself).
 
-> **One engine.** Agents run on the **Claude Code** CLI with its own login. Every model names it:
-> `claude-code/<model>` (e.g. `claude-code/claude-sonnet-5-5`); any other model string is refused.
-> Hermes Agent is planned as an opt-in second engine.
+> **Two engines.** Every model names its engine: `claude-code/<model>` (e.g.
+> `claude-code/claude-sonnet-5-5`) runs on the **Claude Code** CLI with its own login;
+> `opencode/<provider>/<model>` (e.g. `opencode/qwen/qwen3.8-27b`) runs on **opencode** against a
+> provider you add in **Settings → Model providers**, always inside a sandbox. Any other model
+> string is refused.
 
 ## Highlights
 
@@ -23,10 +26,16 @@ merge it (turn on **auto-merge** in Settings to let it merge itself).
   browser. Config lives in SQLite, not YAML files. Single-page-per-tab, responsive (works from your
   phone). Agents always get the whole task request and plan; only diffs and test/setup output are
   capped (the `context` settings), and every cut is marked in the prompt and shown in the Live tab.
-- **Claude Code engine, a model per agent** — each agent's `model` is `claude-code/<model>`, run
-  with your Claude Code login (`claude-code/default` = its own default model), so a Haiku tester
-  can sit beside an Opus planner. Workers run isolated by default: no MCP servers, user settings,
+- **A model per agent, on two engines** — each agent's `model` is `claude-code/<model>`, run
+  with your Claude Code login (`claude-code/default` = its own default model), or
+  `opencode/<provider>/<model>`, so a Haiku tester or a self-hosted Qwen reviewer can sit beside
+  an Opus planner. Claude Code workers run isolated by default: no MCP servers, user settings,
   skills or auto-memory, only the tools a coding task needs.
+- **Your own models, sandboxed** — **Settings → Model providers** keeps OpenAI-compatible
+  endpoints (vLLM, llama.cpp, a hosted API) with their models and keys; a key is stored in
+  Conclave's database and never shown again. opencode workers, and the setup and test commands
+  of a task they take part in, run in a bubblewrap sandbox: system folders read-only, the task's
+  worktree writable, a private home folder, git read-only, and nothing else of your machine.
 - **Repo intelligence** — repo context comes from the project's `AGENTS.md`, `CONCLAVE.md` or
   `CLAUDE.md`, sent to each agent once — no separate onboarding/analysis step.
 - **Grounded verification + green-gate** — reviewer/security/tester verdicts must cite evidence that
@@ -44,6 +53,9 @@ merge it (turn on **auto-merge** in Settings to let it merge itself).
   `PATH` or in its default install dirs (`~/.local/bin`, `~/.claude/local`); override with
   `CONCLAVE_CLAUDE_BIN`.
 - **Python ≥ 3.12** and **git**. (Node ≥ 18 is only needed for frontend development.)
+- Optional, for `opencode/` models: **opencode 2** or later (set `CONCLAVE_OPENCODE_BIN`, or put
+  it at `$CONCLAVE_HOME/engines/opencode/current/opencode`; else `opencode` on `PATH`) and
+  **bubblewrap** (`bwrap`, Linux, with unprivileged user namespaces).
 
 ## Quick start
 
@@ -63,9 +75,11 @@ Then start Conclave:
 
 Every agent defaults to **Claude Opus 5.5** (`claude-code/claude-opus-5-5`), so your Claude Code
 login is all you need. Change models in the UI (**Config → agent defaults**, or per agent): e.g.
-`claude-code/claude-haiku-5-5` for a tester. A model string must start with `claude-code/`; any
-other value is refused. Reasoning effort is automatic unless you set one: `xhigh` on Claude Code;
-a level the model lacks is clamped to the nearest one it has. The planner runs before every task
+`claude-code/claude-haiku-5-5` for a tester, or `opencode/<provider>/<model>` once you add a
+provider in **Settings → Model providers** (its tools outside the system folders, such as node,
+go in **Sandbox tool folders**). Any other value is refused. Reasoning effort is automatic unless
+you set one: `xhigh` on Claude Code, none on opencode models; a level the model lacks is clamped
+to the nearest one it has. The planner runs before every task
 (raise **Planner threshold** in Settings to plan only longer requests).
 
 Then, entirely in the web UI:
@@ -102,9 +116,9 @@ Set `CONCLAVE_HOST=127.0.0.1` to restrict it to loopback. Multi-user auth/RBAC i
 ## Status
 
 The autonomous task-queue engine, Agent-ception planning, web UI, and quarantine are complete and
-hardened (`ruff` + `mypy --strict` clean). Agents run on Claude Code, the only engine for now, with
-cost/token usage read from its own `stream-json` result; Hermes Agent is planned as an opt-in
-second engine, and per-agent MCP grants as a separate task. On the roadmap
+hardened (`ruff` + `mypy --strict` clean). Agents run on Claude Code, with cost/token usage read
+from its own `stream-json` result, or on opencode in the worker sandbox, with token usage from its
+JSON events; per-agent MCP grants and scoped access for Claude Code workers are separate tasks. On the roadmap
 (see `TODO.md`): the continuous **Autonomous Bug-Fixer** mode, BMad-style scale-adaptive planning,
 post-mortem agent, notifications, and true token streaming.
 

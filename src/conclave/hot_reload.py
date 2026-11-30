@@ -29,6 +29,7 @@ _EXPLICIT_MODULE_RANKS: dict[str, tuple[int, int]] = {
     "conclave": (0, 0),
     "conclave.util": (1, 0),
     "conclave.procs": (1, 1),  # imports no conclave module; the providers and engine.gitio do
+    "conclave.home": (1, 2),  # imports no conclave module
     # events
     "conclave.events.types": (2, 0),
     "conclave.events.bus": (2, 1),
@@ -58,8 +59,10 @@ _EXPLICIT_MODULE_RANKS: dict[str, tuple[int, int]] = {
     "conclave.observability": (7, 99),
     # providers
     "conclave.providers.base": (8, 0),
+    "conclave.providers.sandbox": (8, 0),  # imports config only; profiles imports it
     "conclave.providers.profiles": (8, 1),
     "conclave.providers.claude_cli": (8, 2),
+    "conclave.providers.opencode_cli": (8, 3),
     "conclave.providers.effort": (8, 4),
     "conclave.providers.router": (8, 5),
     "conclave.providers.quota": (8, 6),
@@ -79,6 +82,7 @@ _EXPLICIT_MODULE_RANKS: dict[str, tuple[int, int]] = {
     "conclave.engine.workflow_evolver": (10, 9),
     "conclave.engine.compactor": (10, 10),
     "conclave.engine.project_rules": (10, 10),  # imports no engine module; runner imports it
+    "conclave.engine.dispatch_profile": (10, 10),  # imports no engine module; runner imports it
     "conclave.engine.runner": (10, 11),
     "conclave.engine.hunter": (10, 12),
     "conclave.engine.repro": (10, 13),
@@ -97,6 +101,7 @@ _EXPLICIT_MODULE_RANKS: dict[str, tuple[int, int]] = {
     "conclave.planning": (11, 99),
     # hot_reload + runtime
     "conclave.hot_reload": (12, 0),
+    "conclave.model_providers": (12, 5),
     "conclave.runtime": (13, 0),
     # mcp
     "conclave.mcp.tools": (14, 0),
@@ -109,6 +114,7 @@ _EXPLICIT_MODULE_RANKS: dict[str, tuple[int, int]] = {
     "conclave.web.ws": (15, 2),
     "conclave.web.mcp_routes": (15, 3),
     "conclave.web.api": (15, 4),
+    "conclave.web.provider_routes": (15, 4),
     "conclave.web.app": (15, 5),
     "conclave.web": (15, 99),
     # main entrypoint
@@ -212,10 +218,12 @@ def mount_spa_routes(app: FastAPI, static_dir: Path, placeholder_html: str) -> N
 
 
 def refresh_fastapi_routes(app: FastAPI) -> int:
-    """Refresh API, MCP, WebSocket, and SPA routes in-place on a live :class:`FastAPI` app."""
+    """Refresh API (with the model provider registry's), MCP, WebSocket, and SPA routes in-place
+    on a live :class:`FastAPI` app. A new router module is included here as in ``create_app``."""
     from .web import api as web_api
     from .web import app as web_app
     from .web import mcp_routes as web_mcp_routes
+    from .web import provider_routes as web_provider_routes
     from .web import ws as web_ws
 
     doc_paths = {"/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc"}
@@ -224,6 +232,7 @@ def refresh_fastapi_routes(app: FastAPI) -> int:
     ]
     app.router.routes[:] = kept_routes
     app.include_router(web_api.router)
+    app.include_router(web_provider_routes.router)
     app.include_router(web_mcp_routes.router)
     app.include_router(web_ws.router)
 
@@ -607,6 +616,7 @@ class HotReloader:
                     daemon.bus,
                     daemon.provider,
                     quota_gate=quota_gate,
+                    home=getattr(daemon, "home", None),
                 )
                 new_planning._active_sessions = dict(
                     getattr(old_planning, "_active_sessions", {})

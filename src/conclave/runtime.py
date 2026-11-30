@@ -22,6 +22,7 @@ from typing import Any
 
 from .config import (
     CLAUDE_CODE_PREFIX,
+    OPENCODE_PREFIX,
     ConclaveConfig,
     resolve_bug_fixer_session,
     resolve_project_config,
@@ -40,6 +41,7 @@ from .providers import (
     engine_status,
     resolve_engine,
 )
+from .providers.sandbox import configured_models
 from .startup_cleanup import run_startup_cleanup
 from .util import new_id
 
@@ -111,36 +113,43 @@ _SKILL_TEMPLATES: list[str] = [
 ]
 
 
-def _configured_models(config: ConclaveConfig) -> list[str]:
-    """Every model string *config* dispatches with: agent defaults, overrides, workflow nodes."""
-    found: list[str | None] = [config.agent_defaults.model]
-    for override in config.agent_overrides.values():
-        model = override.get("model")
-        found.append(model if isinstance(model, str) else None)
-    if config.workflow is not None:
-        found.extend(node.model for node in config.workflow.nodes)
-    return [m.strip() for m in found if m and m.strip()]
-
-
 async def models_catalog(daemon: Daemon, project: Project | None) -> dict[str, Any]:
     """The model pickers' catalog, from the resolved config (*project*'s, else the global one):
     the REST (``GET /api/models``) and MCP (``conclave_list_models``) view.
 
-    ``ui.model_choices`` is offered when set, else the built-in list for the engines this host
-    has; every model the config already uses is added so a picker never hides one. A module
-    function for the same hot-reload reason as :func:`reload_status_report`.
+    ``ui.model_choices`` is offered when set, else the built-in Claude Code list and every model
+    of the provider registry (``opencode/<provider>/<model>``), for the engines this host has;
+    every model the config already uses is added so a picker never hides one. ``providers`` is
+    the registry without keys and ``model_engines`` the engine of each model. A module function
+    for the same hot-reload reason as :func:`reload_status_report`.
     """
     config = await resolve_project_config(daemon.db, project)
     engines = engine_status()
+    registry = await repo.list_model_providers(daemon.db)
+    builtin = [
+        *_BUILTIN_MODEL_CHOICES,
+        *(f"{OPENCODE_PREFIX}{p.name}/{m.id}" for p in registry for m in p.models),
+    ]
     offered = list(config.ui.model_choices) or [
         model
-        for model in _BUILTIN_MODEL_CHOICES
+        for model in builtin
         if engines["available"].get(str(resolve_engine(model)[0]), False)
     ]
-    models = list(dict.fromkeys([*offered, *_configured_models(config)]))
+    models = list(dict.fromkeys([*offered, *configured_models(config)]))
     return {
         "default_model": config.agent_defaults.model,
         "models": models,
+        "model_engines": {model: str(resolve_engine(model)[0]) for model in models},
+        "providers": [
+            {
+                "name": p.name,
+                "label": p.label,
+                "base_url": p.base_url,
+                "has_key": p.has_key,
+                "models": [m.model_dump() for m in p.models],
+            }
+            for p in registry
+        ],
         "recommended_models": list(models),
         "efforts": list(_EFFORT_VARIANTS),
         "effort_variants": list(_EFFORT_VARIANTS),
@@ -380,7 +389,7 @@ class Daemon:
         self.orchestrator._reloader = self.reloader
         self.orchestrator._daemon = self
         self.planning_orchestrator = PlanningOrchestrator(
-            db, self.bus, provider, quota_gate=self.quota_gate
+            db, self.bus, provider, quota_gate=self.quota_gate, home=home
         )
         self._workers: dict[str, ProjectWorker] = {}
         self._bg_tasks: set[asyncio.Task[None]] = set()
@@ -588,7 +597,13 @@ class Daemon:
         resolved_units: list[dict[str, Any]] = list(units or [])
         if not resolved_units and prompt and prompt.strip():
             runner = AgentRunner(
-                self.db, self.bus, self.provider, project_id, config, quota_gate=self.quota_gate
+                self.db,
+                self.bus,
+                self.provider,
+                project_id,
+                config,
+                quota_gate=self.quota_gate,
+                home=self.home,
             )
             decompose_prompt = (
                 f"Break this mass-change objective into {effective_concurrency} independent, "

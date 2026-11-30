@@ -1,9 +1,10 @@
-"""The daemon start deletes what the removed engine left behind, and names its variables.
+"""The daemon start deletes what the first opencode engine left behind, and names its switch.
 
-``$CONCLAVE_HOME/opencode-homes`` (Conclave's copies of opencode credentials) is deleted at each
-daemon start, without following a symlink out of the home. ``CONCLAVE_ENGINE`` and
-``CONCLAVE_OPENCODE_BIN`` are no longer read: when one is set, the start logs one warning naming
-it and goes on. Deterministic: temporary folders, the FakeProvider.
+``$CONCLAVE_HOME/opencode-homes`` (that engine's copies of opencode credentials) is deleted at
+each daemon start, without following a symlink out of the home. ``CONCLAVE_ENGINE`` is no longer
+read: when it is set, the start logs one warning naming it and goes on. ``CONCLAVE_OPENCODE_BIN``
+picks the opencode binary again, so it warns of nothing. Deterministic: temporary folders, the
+FakeProvider.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from conclave.runtime import Daemon
 from conclave.startup_cleanup import remove_opencode_homes, warn_unused_env
 
 _LOGGER = "conclave.startup_cleanup"
-_UNUSED = ("CONCLAVE_ENGINE", "CONCLAVE_OPENCODE_BIN")
+_UNUSED = ("CONCLAVE_ENGINE",)
 
 
 @pytest.fixture(autouse=True)
@@ -131,9 +132,7 @@ def test_a_failed_deletion_is_logged_and_never_raised(
     assert "opencode-homes" in warning.getMessage()
 
 
-@pytest.mark.parametrize(
-    "names", [("CONCLAVE_ENGINE",), ("CONCLAVE_OPENCODE_BIN",), _UNUSED], ids=["1", "2", "both"]
-)
+@pytest.mark.parametrize("names", [_UNUSED], ids=["engine"])
 async def test_an_unused_variable_logs_one_warning_and_the_daemon_starts(
     db: Database,
     tmp_path: Path,
@@ -161,5 +160,10 @@ async def test_an_unused_variable_logs_one_warning_and_the_daemon_starts(
 
 
 def test_no_variable_set_means_no_warning(caplog: pytest.LogCaptureFixture) -> None:
-    assert warn_unused_env({"CONCLAVE_CLAUDE_BIN": "/usr/bin/claude", "HOME": "/h"}) == []
+    env = {
+        "CONCLAVE_CLAUDE_BIN": "/usr/bin/claude",
+        "CONCLAVE_OPENCODE_BIN": "/opt/opencode",  # read again: it picks the opencode binary
+        "HOME": "/h",
+    }
+    assert warn_unused_env(env) == []
     assert _records(caplog, logging.WARNING) == []

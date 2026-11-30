@@ -24,10 +24,12 @@ from ..db.planning_models import (
     PlanningSessionStatus,
     PlanningTaskNode,
 )
+from ..engine.dispatch_profile import DispatchProfileError, resolve_dispatch_profile
 from ..engine.project_rules import read_project_rules, rules_for_dispatch
 from ..engine.runner import QuotaEvents, effort_clamped_payload
 from ..engine.verdict import parse_verdict
 from ..events import EventBus, EventType
+from ..home import conclave_home
 from ..observability.parquet_sync import log_agent_interaction
 from ..providers import (
     AgentResult,
@@ -81,10 +83,13 @@ class PlanningOrchestrator:
         provider: Provider,
         *,
         quota_gate: QuotaGate | None = None,
+        home: Path | None = None,
     ) -> None:
         self._db = db
         self._bus = bus
         self._provider = provider
+        # The daemon's home: where an opencode turn's sandbox keeps its files.
+        self._home = home if home is not None else conclave_home()
         # Turns wait out usage limits on the daemon's shared gate (a private one when none).
         self._quota_gate = quota_gate if quota_gate is not None else QuotaGate()
         self._active_sessions: dict[str, asyncio.Task[None]] = {}
@@ -565,20 +570,31 @@ class PlanningOrchestrator:
                         choice, settings.model, agent_name, node_id=f"planning_{agent_name}"
                     ),
                 )
-            profile = ResolvedProfile(
-                name="claude-code",
-                arg_mode=ArgMode.flag,
-                model=settings.model,
-                effort=choice.used,
-                isolated=cfg.execution.worker_isolation,
+            project_cwd: Path | None = (
+                Path(project.path) if project is not None and project.path else None
             )
-            project_cwd: Path | None = None
+            # A model whose registry provider is missing fails this turn, not the session.
+            refused: DispatchProfileError | None = None
+            try:
+                profile = await resolve_dispatch_profile(
+                    self._db,
+                    cfg,
+                    project_id=session.project_id,
+                    model=settings.model,
+                    effort=choice.used,
+                    cwd=project_cwd,
+                    home=self._home,
+                )
+            except DispatchProfileError as exc:
+                refused = exc
+                profile = ResolvedProfile(
+                    name="claude-code", arg_mode=ArgMode.flag, model=settings.model
+                )
             context_parts: list[str] = [system_prompt]
             persona = await repo.get_agent(self._db, agent_name, session.project_id)
             if persona is not None and persona.persona_md.strip():
                 context_parts.append(f"AGENT PERSONA:\n{persona.persona_md.strip()}")
-            if project is not None and project.path:
-                project_cwd = Path(project.path)
+            if project_cwd is not None:
                 # The checkout's rule files, less those this turn's engine loads natively.
                 rules = rules_for_dispatch(
                     read_project_rules(project_cwd, repo_path=project_cwd), profile
@@ -600,6 +616,8 @@ class PlanningOrchestrator:
             started_at = time.monotonic()
             dispatch_result: AgentResult | None = None
             try:
+                if refused is not None:
+                    raise refused
                 # A usage limit is waited out here; cancel_session cancels the turn's task.
                 result = await dispatch_with_quota(
                     self._provider,

@@ -10,6 +10,7 @@ from typing import IO, Any
 import uvicorn
 
 from .db import Database
+from .home import conclave_home
 from .providers import EngineRouter, Provider
 from .runtime import Daemon
 from .web import create_app
@@ -21,13 +22,6 @@ try:
     fcntl = _fcntl
 except ImportError:
     pass
-
-
-def conclave_home() -> Path:
-    override = os.environ.get("CONCLAVE_HOME")
-    if override:
-        return Path(override).expanduser()
-    return Path.home() / ".local" / "share" / "conclave"
 
 
 def acquire_daemon_lock(home: Path) -> IO[str]:

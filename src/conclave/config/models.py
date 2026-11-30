@@ -90,9 +90,11 @@ class AgentSettings(BaseModel):
     model: str | None = Field(
         default="claude-code/claude-opus-5-5",
         description=(
-            "Model identifier, claude-code/<model> (the Claude Code CLI, the only engine): e.g. "
-            "claude-code/claude-sonnet-5-5, or the CLI's aliases claude-code/opus, sonnet, "
-            "haiku; claude-code/default (or None) is the logged-in Claude Code default. Defaults "
+            "Model identifier, naming its engine: claude-code/<model> runs on the Claude Code "
+            "CLI (e.g. claude-code/claude-sonnet-5-5, or the CLI's aliases claude-code/opus, "
+            "sonnet, haiku; claude-code/default, or None, is the logged-in Claude Code default), "
+            "opencode/<provider>/<model> on opencode in the worker sandbox, with a model of a "
+            "provider in Settings → Model providers (e.g. opencode/qwen/qwen3.8-27b). Defaults "
             "to claude-code/claude-opus-5-5."
         ),
     )
@@ -127,6 +129,20 @@ class AgentSettings(BaseModel):
     @classmethod
     def _check_model(cls, value: str | None) -> str | None:
         return None if value is None else check_model(value)
+
+
+def _check_tool_path(value: str) -> str:
+    if not value.startswith(("/", "~")):
+        raise ValueError(f"sandbox tool path {value!r} must be absolute (start with / or ~)")
+    return value
+
+
+# One folder the worker sandbox shows read-only (``execution.sandbox_tool_paths``).
+SandboxToolPath = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=500),
+    AfterValidator(_check_tool_path),
+]
 
 
 class ExecutionSettings(BaseModel):
@@ -177,6 +193,19 @@ class ExecutionSettings(BaseModel):
             "leave the worktree) and no background tasks: long commands run in the foreground, "
             "up to the agent's timeout. The repository's project and local settings still apply. "
             "The worker's commands run as the operator and can read the operator's other files."
+        ),
+    )
+    sandbox_tool_paths: list[SandboxToolPath] = Field(
+        default_factory=list,
+        max_length=20,
+        description=(
+            "Folders the worker sandbox shows read-only, for tools installed outside the system "
+            "folders (/usr, /etc, /opt), e.g. ~/.local/share/fnm/node-versions/v24.21.0/"
+            "installation for node. Each folder's bin (or the folder itself, when it has none) "
+            "goes on the sandbox's PATH. The sandbox runs every opencode worker, and the "
+            "setup and test commands of a task whose agents include one: the home folder and "
+            "everything else outside the system folders, the task's worktree and these folders "
+            "is hidden."
         ),
     )
     setup_command: str | None = Field(

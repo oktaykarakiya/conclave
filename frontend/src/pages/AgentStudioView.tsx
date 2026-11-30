@@ -17,6 +17,7 @@ import type {
   WorkflowVersion,
   WorkflowVersionSource,
 } from "../types";
+import { isOpencodeModel } from "../modelProviders";
 import { Badge, Button, NODE_KIND_COLORS, Spinner, fmtRelative, input } from "../ui";
 import type { StreamSubscribe } from "../useStream";
 import { useCoalesced, useStreamListener } from "../useStream";
@@ -196,6 +197,8 @@ export function AgentStudioView({
 
   // Selected Node's Per-Agent Model & Effort Overrides state
   const [overrideModel, setOverrideModel] = useState<string>("");
+  // The models the pickers offer (Claude Code and the provider registry's), as suggestions.
+  const [catalogModels, setCatalogModels] = useState<string[]>([]);
   const [overrideEffort, setOverrideEffort] = useState<string>("");
   const [overrideTimeout, setOverrideTimeout] = useState<string>("");
   const [overrideRetries, setOverrideRetries] = useState<string>("");
@@ -261,6 +264,21 @@ export function AgentStudioView({
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  useEffect(() => {
+    let live = true;
+    api
+      .listModels(projectId ?? undefined)
+      .then((catalog) => {
+        if (live) setCatalogModels(catalog.models);
+      })
+      .catch(() => {
+        /* suggestions only: the field still takes any model */
+      });
+    return () => {
+      live = false;
+    };
+  }, [projectId]);
 
   const loadHistory = useCallback(async () => {
     // Only the latest request may set state, so a slow reply never overwrites a newer one.
@@ -1478,11 +1496,23 @@ export function AgentStudioView({
                           </span>
                           <input
                             type="text"
+                            list="agent-model-choices"
                             placeholder="e.g. claude-code/claude-sonnet-5-5 (blank = default)"
                             className={`${input} font-mono text-xs`}
                             value={overrideModel}
                             onChange={(e) => setOverrideModel(e.target.value)}
                           />
+                          <datalist id="agent-model-choices">
+                            {catalogModels.map((m) => (
+                              <option key={m} value={m} />
+                            ))}
+                          </datalist>
+                          {isOpencodeModel(overrideModel) && (
+                            <span className="mt-1 block text-[11px] text-zinc-400">
+                              Runs on opencode in the worker sandbox; opencode models have no
+                              effort levels.
+                            </span>
+                          )}
                         </label>
                         <div className="grid grid-cols-3 gap-2">
                           <label className="block">

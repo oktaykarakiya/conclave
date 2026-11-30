@@ -31,8 +31,10 @@ from .models import (
     IdempotencyRecord,
     IllegalBugTransition,
     InteractionLog,
+    ModelProvider,
     Project,
     ProjectMode,
+    ProviderModel,
     QuarantineEntry,
     StoreItem,
     StoreItemKind,
@@ -2029,6 +2031,87 @@ async def delete_store_item(db: Database, item_id: str) -> bool:
     async with db._write() as conn:
         cur = await conn.execute("DELETE FROM store_items WHERE id = ?", (item_id,))
         return bool(cur.rowcount > 0)
+
+
+# --- model provider registry --------------------------------------------------
+
+# The secrets row of a registry provider's key.
+_PROVIDER_SECRET_PREFIX = "model-provider:"
+
+
+async def list_model_providers(db: Database) -> list[ModelProvider]:
+    rows = await db.fetchall("SELECT * FROM model_providers ORDER BY name ASC")
+    return [ModelProvider.from_row(row) for row in rows]
+
+
+async def get_model_provider(db: Database, name: str) -> ModelProvider | None:
+    row = await db.fetchone("SELECT * FROM model_providers WHERE name = ?", (name,))
+    return ModelProvider.from_row(row) if row else None
+
+
+async def save_model_provider(
+    db: Database,
+    *,
+    name: str,
+    label: str,
+    base_url: str,
+    models: list[ProviderModel],
+    api_key: str | None = None,
+    clear_key: bool = False,
+) -> ModelProvider:
+    """Create or replace the registry provider *name* in one transaction. Its key: *api_key*
+    replaces it when given, *clear_key* removes it, else the stored one is kept."""
+    ts = now_iso()
+    models_json = json.dumps([m.model_dump(exclude_none=True) for m in models])
+    secret_name = _PROVIDER_SECRET_PREFIX + name
+    async with db.transaction() as conn:
+        cur = await conn.execute("SELECT secret_id FROM model_providers WHERE name = ?", (name,))
+        existing = await cur.fetchone()
+        secret_id: str | None = existing["secret_id"] if existing else None
+        if api_key is not None or clear_key:
+            await conn.execute("DELETE FROM secrets WHERE name = ?", (secret_name,))
+            secret_id = None
+        if api_key is not None:
+            secret_id = new_id()
+            await conn.execute(
+                "INSERT INTO secrets(id, name, value, created_at) VALUES (?, ?, ?, ?)",
+                (secret_id, secret_name, api_key, ts),
+            )
+        if existing:
+            await conn.execute(
+                "UPDATE model_providers SET label = ?, base_url = ?, models_json = ?, "
+                "secret_id = ?, updated_at = ? WHERE name = ?",
+                (label, base_url, models_json, secret_id, ts, name),
+            )
+        else:
+            await conn.execute(
+                "INSERT INTO model_providers(name, label, protocol, base_url, models_json, "
+                "secret_id, created_at, updated_at) VALUES (?, ?, 'openai-chat', ?, ?, ?, ?, ?)",
+                (name, label, base_url, models_json, secret_id, ts, ts),
+            )
+    saved = await get_model_provider(db, name)
+    assert saved is not None
+    return saved
+
+
+async def delete_model_provider(db: Database, name: str) -> bool:
+    """Delete the registry provider *name* and its key; whether it existed."""
+    async with db.transaction() as conn:
+        cur = await conn.execute("DELETE FROM model_providers WHERE name = ?", (name,))
+        await conn.execute(
+            "DELETE FROM secrets WHERE name = ?", (_PROVIDER_SECRET_PREFIX + name,)
+        )
+        return bool(cur.rowcount > 0)
+
+
+async def model_provider_key(db: Database, name: str) -> str | None:
+    """The stored key of the registry provider *name*: for a dispatch only, never an answer."""
+    row = await db.fetchone(
+        "SELECT s.value FROM model_providers p JOIN secrets s ON s.id = p.secret_id "
+        "WHERE p.name = ?",
+        (name,),
+    )
+    return str(row["value"]) if row else None
 
 
 # --- interaction logs (agent session ledger) ---------------------------------

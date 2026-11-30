@@ -593,6 +593,54 @@ class StoreItem(BaseModel):
         )
 
 
+class ProviderModel(BaseModel):
+    """One model a registry provider serves: its id there and its limits."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    context_window: int = 131072
+    output_limit: int | None = None
+
+
+class ModelProvider(BaseModel):
+    """A model provider of the registry (Settings → Model providers): an OpenAI-compatible chat
+    completions endpoint that opencode workers use as ``opencode/<name>/<model>``. Its key is a
+    row of ``secrets`` and never part of this one: ``has_key`` says whether it has one."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    label: str = ""
+    protocol: str = "openai-chat"
+    base_url: str
+    models: list[ProviderModel] = Field(default_factory=list)
+    has_key: bool = False
+    created_at: str
+    updated_at: str
+
+    @classmethod
+    def from_row(cls, row: Any) -> ModelProvider:
+        raw = _loads(row["models_json"], [])
+        models = []
+        for item in raw if isinstance(raw, list) else []:
+            if isinstance(item, dict) and isinstance(item.get("id"), str):
+                try:
+                    models.append(ProviderModel.model_validate(item))
+                except ValueError:
+                    logger.warning("model provider %s: skipped a stored model", row["name"])
+        return cls(
+            name=row["name"],
+            label=row["label"],
+            protocol=row["protocol"],
+            base_url=row["base_url"],
+            models=models,
+            has_key=row["secret_id"] is not None,
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+
+
 class WorkflowVersionSource(StrEnum):
     """What made a recorded change to a project's workflow."""
 

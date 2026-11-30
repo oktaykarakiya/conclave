@@ -15,6 +15,10 @@ does not load. Nothing is cut: a file is left out only for an engine that receiv
   Conclave, resolved as Claude Code resolves them. A worker that is not isolated loads
   ``CLAUDE.md`` itself and still gets ``AGENTS.md`` from Conclave: whether Claude Code loads that
   depends on the CLI version, and the duplicate is accepted when isolation is off.
+- opencode, in the worker sandbox, loads none: its project config is off (the repository's
+  ``AGENTS.md``, ``opencode.json`` and ``.opencode/``), as are its Claude Code files, and its
+  home is the sandbox's own. So it gets every file from Conclave, as an isolated Claude Code
+  worker does, and then :data:`SANDBOX_NOTE`.
 - ``CONCLAVE.md`` is read by Conclave only, so it reaches every engine.
 """
 
@@ -124,10 +128,23 @@ def read_project_rules(root: Path, repo_path: Path | None = None) -> ProjectRule
     )
 
 
+# What a worker in the sandbox is told after the rule files.
+SANDBOX_NOTE = (
+    "WORKER SANDBOX: you run in a sandbox. The repository's git data is read-only, so do not "
+    "stage, commit, stash or switch branches: Conclave commits your changes. Your home folder "
+    "is a private one; only the system folders, the folder you work in and the configured tool "
+    "folders exist."
+)
+
+
 def rules_for_dispatch(rules: ProjectRules, profile: ResolvedProfile) -> str:
-    """The PROJECT RULES of one dispatch of *profile*, on Claude Code. The environment is what its
-    provider passes for these variables: the daemon's own, then the overrides of
-    :func:`~conclave.providers.build_invocation` (isolation, then ``extra_env``)."""
+    """The PROJECT RULES of one dispatch of *profile*. On Claude Code the environment decides,
+    as its provider passes these variables: the daemon's own, then the overrides of
+    :func:`~conclave.providers.build_invocation` (isolation, then ``extra_env``). On opencode
+    (``profile.opencode``) every file is sent, then :data:`SANDBOX_NOTE`."""
+    if profile.opencode is not None:
+        selected = rules.select({_CLAUDE_MDS_OFF: "1"})
+        return f"{selected}\n\n{SANDBOX_NOTE}" if selected else SANDBOX_NOTE
     return rules.select({**os.environ, **build_invocation(profile).env})
 
 

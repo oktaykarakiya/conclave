@@ -109,7 +109,8 @@ async def test_builtin_presets_lose_auto_merge_and_nothing_else_changes(
         )
 
         await db._apply_migrations()
-        assert await db.fetchval("SELECT MAX(version) FROM schema_version") == 16
+        head = MIGRATIONS[-1].version
+        assert await db.fetchval("SELECT MAX(version) FROM schema_version") == head
         assert await db.fetchval("SELECT COUNT(*) FROM pending_data_migrations") == 0
 
         assert await _preset(db, "default-balanced") == (

@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from .graph import (
     CLAUDE_CODE_PREFIX,
+    OPENCODE_PREFIX,
+    PROVIDER_MODEL_RE,
+    PROVIDER_NAME_RE,
     EdgeCondition,
     NodeKind,
     OutputContract,
@@ -12,6 +15,7 @@ from .graph import (
     WorkflowNode,
     build_default_workflow,
     check_model,
+    split_opencode_model,
     workflow_templates,
 )
 from .models import (
@@ -71,6 +75,9 @@ __all__ = [
     "ATTACH_COMMAND_MAX_CHARS",
     "CLAUDE_CODE_PREFIX",
     "GLOBAL_DEFAULTS_PRESET",
+    "OPENCODE_PREFIX",
+    "PROVIDER_MODEL_RE",
+    "PROVIDER_NAME_RE",
     "AgentRole",
     "AgentSettings",
     "AgentsPolicy",
@@ -125,6 +132,7 @@ __all__ = [
     "save_global_config",
     "save_project_config",
     "save_project_workflow",
+    "split_opencode_model",
     "validate_config_preset",
     "validate_unset_paths",
     "workflow_templates",

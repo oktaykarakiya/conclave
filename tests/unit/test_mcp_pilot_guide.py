@@ -208,7 +208,8 @@ async def test_get_pilot_guide_live_footer(
     assert footer == (
         "**Live environment** (generated at call time)\n\n"
         f"- Conclave version: {__version__}\n"
-        f"- Engines on this host: claude: {'available' if installed else 'not found'}\n"
+        f"- Engines on this host: claude: {'available' if installed else 'not found'}, "
+        "opencode: not found\n"
         f"- MCP tools: {len(MCP_TOOLS)}\n"
     )
 

@@ -19,6 +19,7 @@ from ..hot_reload import mount_spa_routes
 from ..runtime import Daemon
 from .api import router as api_router
 from .mcp_routes import router as mcp_router
+from .provider_routes import router as provider_router
 from .ws import router as ws_router
 
 # Maximum request body size (2 MiB) — DoS hardening (WEB-1).
@@ -363,6 +364,7 @@ def create_app(daemon: Daemon, *, manage_lifecycle: bool = True) -> FastAPI:
     app.state.daemon = daemon
     daemon.app = app
     app.include_router(api_router)
+    app.include_router(provider_router)
     app.include_router(mcp_router)
     app.include_router(ws_router)
     app.add_middleware(_IdempotencyMiddleware, daemon=daemon)

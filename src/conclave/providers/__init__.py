@@ -1,12 +1,13 @@
-"""Provider seam: the Claude Code CLI engine, dispatch profile, effort, and the usage-limit
-wait shared by every dispatch."""
+"""Provider seam: the Claude Code and opencode CLI engines, the worker sandbox, dispatch
+profiles, effort, and the usage-limit wait shared by every dispatch."""
 
 from __future__ import annotations
 
 from .base import AgentResult, OnChunk, Provider, QuotaExhausted
 from .claude_cli import ClaudeCliProvider
 from .effort import EffortChoice
-from .profiles import Invocation, ResolvedProfile, build_invocation
+from .opencode_cli import OpencodeCliProvider
+from .profiles import Invocation, OpencodeTarget, ResolvedProfile, build_invocation
 from .quota import (
     CONTINUATION_PROMPT,
     QuotaGate,
@@ -33,6 +34,8 @@ __all__ = [
     "EngineRouter",
     "Invocation",
     "OnChunk",
+    "OpencodeCliProvider",
+    "OpencodeTarget",
     "Provider",
     "QuotaExhausted",
     "QuotaGate",

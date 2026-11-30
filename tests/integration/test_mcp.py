@@ -341,7 +341,7 @@ async def test_observability_compaction_and_agent_config(
         assert models_data["default_model"] == "claude-code/claude-opus-5-5"
         assert "tdd-strict" in models_data["skill_templates"]
         assert "claude-code/claude-sonnet-5-5" in models_data["models"]
-        assert set(models_data["engines"]["available"]) == {"claude"}
+        assert set(models_data["engines"]["available"]) == {"claude", "opencode"}
 
         # 2. Attach project via MCP (this also logs an MCP interaction automatically)
         attach_mcp = await client.post(

@@ -1,0 +1,371 @@
+"""An opencode dispatch end to end: the provider runs a fake opencode in a fake bubblewrap.
+
+The fake bubblewrap (``CONCLAVE_BWRAP_BIN``) runs the command after ``--`` in ``--chdir``, so
+the test runs on any host; ``test_sandbox.py`` covers the real one. The fake opencode records
+what it was given and answers as opencode 2 does (``--format json`` events). Also the dispatch
+profile: the registry provider, its key and the sandbox for each folder. Deterministic: no
+network, no real CLI.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from conclave.config import ArgMode, ConclaveConfig
+from conclave.db import Database, ProviderModel
+from conclave.db import repositories as repo
+from conclave.engine.dispatch_profile import DispatchProfileError, resolve_dispatch_profile
+from conclave.engine.project_rules import (
+    SANDBOX_NOTE,
+    ProjectRules,
+    read_project_rules,
+    rules_for_dispatch,
+)
+from conclave.providers import (
+    OpencodeCliProvider,
+    OpencodeTarget,
+    ResolvedProfile,
+    opencode_cli,
+    sandbox,
+)
+from conclave.providers.sandbox import SandboxSpec
+
+_FAKE_BWRAP = f"""#!{sys.executable}
+import os, sys
+args = sys.argv[1:]
+cwd = args[args.index("--chdir") + 1] if "--chdir" in args else os.getcwd()
+argv = args[args.index("--") + 1:]
+os.chdir(cwd)
+os.execvp(argv[0], argv)
+"""
+
+# MODE: ok | flaky (a dropped connection, then ok) | auth | rate | sleep | old | silent-fail
+_FAKE_OPENCODE = f"""#!{sys.executable}
+import json, os, sys, time
+args = sys.argv[1:]
+mode = os.environ.get("FAKE_MODE", "ok")
+if args == ["--version"]:
+    print("1.9.0" if mode == "old" else "2.4.3")
+    sys.exit(0)
+record = os.environ["FAKE_RECORD"]
+runs = []
+if os.path.exists(record):
+    with open(record) as fh:
+        runs = json.load(fh)
+prompt = sys.stdin.read()
+runs.append({{
+    "args": args,
+    "cwd": os.getcwd(),
+    "prompt": prompt,
+    "env": sorted(os.environ),
+    "key": os.environ.get("CONCLAVE_PROVIDER_API_KEY"),
+    "config": json.loads(os.environ.get("OPENCODE_CONFIG_CONTENT", "{{}}")),
+}})
+with open(record, "w") as fh:
+    json.dump(runs, fh)
+
+def ev(kind, **fields):
+    print(json.dumps({{"type": kind, "timestamp": 1, "sessionID": "ses_fake", **fields}}),
+          flush=True)
+
+def step(n):
+    ev("step_finish", part={{"cost": 0, "tokens": {{"input": n, "output": 1, "reasoning": 0,
+                                                    "cache": {{"read": 0, "write": 0}}}}}})
+
+if mode == "silent-fail":
+    print("Error: something broke before the session", flush=True)
+    sys.exit(1)
+ev("step_start", part={{}})
+if mode == "sleep":
+    time.sleep(30)
+if mode == "flaky" and len(runs) == 1:
+    step(5)
+    ev("error", error={{"type": "provider.transport", "message": "socket hang up"}})
+    sys.exit(1)
+if mode == "auth":
+    ev("error", error={{"type": "provider.auth", "message": "Invalid API key", "status": 401}})
+    sys.exit(1)
+if mode == "rate":
+    ev("error", error={{"type": "provider.rate-limit", "message": "slow down", "status": 429,
+                       "retryAfterMs": 60000}})
+    sys.exit(1)
+ev("tool_use", part={{"tool": "read"}})
+step(10)
+ev("text", part={{"text": "done: " + prompt}})
+step(2)
+"""
+
+
+def _script(path: Path, text: str) -> Path:
+    path.write_text(text)
+    path.chmod(0o755)
+    return path
+
+
+@pytest.fixture
+def fakes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Path]]:
+    bins = tmp_path / "bins"
+    bins.mkdir()
+    bwrap = _script(bins / "bwrap", _FAKE_BWRAP)
+    engine = tmp_path / "engine"
+    engine.mkdir()
+    opencode = _script(engine / "opencode", _FAKE_OPENCODE)
+    monkeypatch.setenv("CONCLAVE_BWRAP_BIN", str(bwrap))
+    monkeypatch.setenv("CONCLAVE_OPENCODE_BIN", str(opencode))
+    monkeypatch.setattr(opencode_cli, "_RETRY_DELAY_S", 0.0)
+    sandbox._probe.cache_clear()
+    opencode_cli._CHECKS.clear()
+    worktree = tmp_path / "home" / "projects" / "p1" / "worktrees" / "task-1"
+    worktree.mkdir(parents=True)
+    yield {"worktree": worktree, "record": tmp_path / "record.json", "opencode": opencode}
+    sandbox._probe.cache_clear()
+    opencode_cli._CHECKS.clear()
+
+
+def _profile(
+    tmp_path: Path, fakes: dict[str, Path], mode: str = "ok", **over: Any
+) -> ResolvedProfile:
+    target = OpencodeTarget(
+        provider="qwen",
+        model="qwen3.8-27b",
+        base_url="https://example.invalid/v1",
+        sandbox=SandboxSpec(root=tmp_path / "sbx"),
+        api_key="sk-dispatch",
+        context_window=262144,
+    )
+    return ResolvedProfile(
+        name="opencode",
+        arg_mode=ArgMode.flag,
+        model="opencode/qwen/qwen3.8-27b",
+        extra_env={"FAKE_MODE": mode, "FAKE_RECORD": str(fakes["record"])},
+        opencode=target,
+        **over,
+    )
+
+
+def _runs(fakes: dict[str, Path]) -> list[dict[str, Any]]:
+    if not fakes["record"].exists():
+        return []
+    runs: list[dict[str, Any]] = json.loads(fakes["record"].read_text())
+    return runs
+
+
+async def _run(
+    tmp_path: Path, fakes: dict[str, Path], mode: str = "ok", limit_s: int = 30, **kw: Any
+) -> Any:
+    return await OpencodeCliProvider().run_agent(
+        profile=_profile(tmp_path, fakes, mode),
+        prompt="Fix the bug in calc.py",
+        timeout_seconds=limit_s,
+        cwd=fakes["worktree"],
+        **kw,
+    )
+
+
+async def test_a_run_sends_the_prompt_on_stdin_with_the_built_config_and_key(
+    tmp_path: Path, fakes: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "daemon-secret")
+    chunks: list[str] = []
+
+    async def on_chunk(text: str) -> None:
+        chunks.append(text)
+
+    result = await _run(tmp_path, fakes, on_chunk=on_chunk)
+    assert result.ok, result.error
+    assert result.text == "done: Fix the bug in calc.py"
+    assert (result.input_tokens, result.num_turns, result.session_id) == (12, 2, "ses_fake")
+    assert result.tool_breakdown == {"read": 1} and "".join(chunks).count("step_finish") == 2
+    (run,) = _runs(fakes)
+    assert run["prompt"] == "Fix the bug in calc.py" and run["cwd"] == str(fakes["worktree"])
+    assert run["args"][:2] == ["run", "--standalone"]
+    assert run["args"][-2:] == ["--model", "conclave-qwen/qwen3.8-27b"]
+    assert "Fix the bug" not in " ".join(run["args"])  # the prompt is never on the command line
+    assert run["key"] == "sk-dispatch" and "ANTHROPIC_API_KEY" not in run["env"]
+    assert "CONCLAVE_RUN_TOKEN" in run["env"]
+    assert run["config"]["enabled_providers"] == ["conclave-qwen"]
+    assert "sk-dispatch" not in json.dumps(run["config"])
+
+
+async def test_a_dropped_connection_resumes_the_session_and_sums_the_usage(
+    tmp_path: Path, fakes: dict[str, Path]
+) -> None:
+    result = await _run(tmp_path, fakes, "flaky")
+    assert result.ok, result.error
+    first, second = _runs(fakes)
+    assert "--session" not in first["args"]
+    assert second["args"][-2:] == ["--session", "ses_fake"]
+    assert result.input_tokens == 5 + 12 and result.num_turns == 3
+
+
+async def test_a_refused_key_does_not_start_and_is_not_retried(
+    tmp_path: Path, fakes: dict[str, Path]
+) -> None:
+    result = await _run(tmp_path, fakes, "auth")
+    assert result.not_started and not result.ok
+    assert "Settings → Model providers" in result.error
+    assert len(_runs(fakes)) == 1
+
+
+async def test_a_rate_limit_is_a_quota_for_the_gate(
+    tmp_path: Path, fakes: dict[str, Path]
+) -> None:
+    result = await _run(tmp_path, fakes, "rate")
+    assert result.quota is not None and result.quota.kind == "rate_limit"
+    assert result.quota.resets_at is not None and len(_runs(fakes)) == 1
+
+
+async def test_an_exit_before_any_event_did_not_start(
+    tmp_path: Path, fakes: dict[str, Path]
+) -> None:
+    result = await _run(tmp_path, fakes, "silent-fail")
+    assert result.not_started and "something broke" in result.error
+
+
+async def test_a_timeout_and_a_cancel_stop_the_run(
+    tmp_path: Path, fakes: dict[str, Path]
+) -> None:
+    timed_out = await _run(tmp_path, fakes, "sleep", limit_s=1)
+    assert not timed_out.ok and "timed out after 1s" in timed_out.error
+
+    cancel = asyncio.Event()
+    run = asyncio.create_task(_run(tmp_path, fakes, "sleep", cancel_event=cancel))
+    await asyncio.sleep(0.5)
+    cancel.set()
+    result = await asyncio.wait_for(run, 10)
+    assert result.cancelled and not result.ok
+
+
+async def test_an_old_or_missing_opencode_or_sandbox_does_not_start(
+    tmp_path: Path, fakes: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old = await _run(tmp_path, fakes, "old")
+    # The version check runs without the dispatch's env: the fake answers 2.4.3 there.
+    assert old.ok
+    old_bin = _script(tmp_path / "engine" / "opencode-old", _FAKE_OPENCODE.replace(
+        'print("1.9.0" if mode == "old" else "2.4.3")', 'print("opencode 1.9.0")'))
+    monkeypatch.setenv("CONCLAVE_OPENCODE_BIN", str(old_bin))
+    too_old = await _run(tmp_path, fakes)
+    assert too_old.not_started and "too old" in too_old.error
+
+    monkeypatch.setenv("CONCLAVE_OPENCODE_BIN", str(tmp_path / "missing" / "opencode"))
+    missing = await _run(tmp_path, fakes)
+    assert missing.not_started and "opencode was not found" in missing.error
+
+    monkeypatch.setenv("CONCLAVE_OPENCODE_BIN", str(fakes["opencode"]))
+    monkeypatch.setenv("CONCLAVE_BWRAP_BIN", str(tmp_path / "missing" / "bwrap"))
+    opencode_cli._CHECKS.clear()
+    no_sandbox = await _run(tmp_path, fakes)
+    assert no_sandbox.not_started and "the worker sandbox cannot start" in no_sandbox.error
+
+
+async def test_a_dispatch_without_its_target_or_folder_does_not_start(tmp_path: Path) -> None:
+    profile = ResolvedProfile(name="opencode", arg_mode=ArgMode.flag, model="opencode/q/m")
+    result = await OpencodeCliProvider().run_agent(
+        profile=profile, prompt="p", timeout_seconds=5, cwd=tmp_path
+    )
+    assert result.not_started
+
+
+# --- the dispatch profile -------------------------------------------------------------------
+
+
+async def _registry(db: Database) -> None:
+    await repo.save_model_provider(
+        db,
+        name="qwen",
+        label="Qwen",
+        base_url="https://example.invalid/v1",
+        models=[ProviderModel(id="qwen3.8-27b", context_window=262144, output_limit=8192)],
+        api_key="sk-profile",
+    )
+
+
+async def test_an_opencode_model_gets_its_provider_key_and_sandbox(
+    db: Database, tmp_path: Path
+) -> None:
+    await _registry(db)
+    home = tmp_path / "home"
+    config = ConclaveConfig.model_validate(
+        {"execution": {"sandbox_tool_paths": ["~/.local/node"]}}
+    )
+    worktree = home / "projects" / "p1" / "worktrees" / "t1"
+    worktree.mkdir(parents=True)
+    profile = await resolve_dispatch_profile(
+        db, config, project_id="p1", model="opencode/qwen/qwen3.8-27b", effort="high",
+        cwd=worktree, home=home,
+    )
+    target = profile.opencode
+    assert target is not None and profile.name == "opencode" and profile.effort is None
+    assert (target.provider, target.model, target.api_key) == ("qwen", "qwen3.8-27b", "sk-profile")
+    assert (target.context_window, target.output_limit, target.writable) == (262144, 8192, True)
+    assert target.sandbox.root == home / "projects" / "p1" / "sandbox"
+    assert target.sandbox.tool_paths == ("~/.local/node",)
+    assert "sk-profile" not in repr(profile)
+
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    planning = await resolve_dispatch_profile(
+        db, config, project_id="p1", model="opencode/qwen/qwen3.8-27b", effort=None,
+        cwd=checkout, home=home,
+    )
+    assert planning.opencode is not None and planning.opencode.writable is False
+    # Another project's worktree is not this one's.
+    other = home / "projects" / "p2" / "worktrees" / "t1"
+    other.mkdir(parents=True)
+    foreign = await resolve_dispatch_profile(
+        db, config, project_id="p1", model="opencode/qwen/qwen3.8-27b", effort=None,
+        cwd=other, home=home,
+    )
+    assert foreign.opencode is not None and foreign.opencode.writable is False
+
+
+async def test_a_claude_model_gets_the_claude_code_profile(db: Database, tmp_path: Path) -> None:
+    config = ConclaveConfig.model_validate({"execution": {"worker_isolation": False}})
+    profile = await resolve_dispatch_profile(
+        db, config, project_id="p1", model="claude-code/opus", effort="high", cwd=tmp_path,
+        home=tmp_path,
+    )
+    assert (profile.name, profile.model, profile.effort, profile.isolated) == (
+        "claude-code", "claude-code/opus", "high", False,
+    )
+    assert profile.opencode is None
+
+
+@pytest.mark.parametrize(
+    ("model", "says"),
+    [("opencode/nope/m", "not in the registry"), ("opencode/qwen/other", "has no model")],
+)
+async def test_a_model_the_registry_lacks_names_the_fix(
+    db: Database, tmp_path: Path, model: str, says: str
+) -> None:
+    await _registry(db)
+    with pytest.raises(DispatchProfileError, match=says) as raised:
+        await resolve_dispatch_profile(
+            db, ConclaveConfig(), project_id="p1", model=model, effort=None, cwd=tmp_path,
+            home=tmp_path,
+        )
+    assert "Settings → Model providers" in str(raised.value)
+
+
+def test_an_opencode_worker_gets_every_rule_file_and_the_sandbox_note(tmp_path: Path) -> None:
+    """opencode loads no rule file itself (OPENCODE_DISABLE_PROJECT_CONFIG and
+    OPENCODE_DISABLE_CLAUDE_CODE), so Conclave sends AGENTS.md and CLAUDE.md, then the note."""
+    root = tmp_path / "wt"
+    root.mkdir()
+    (root / "AGENTS.md").write_text("agents rule\n")
+    (root / "CLAUDE.md").write_text("claude rule\n")
+    rules = read_project_rules(root)
+    text = rules_for_dispatch(rules, _profile(tmp_path, {"record": tmp_path / "r"}))
+    assert "agents rule" in text and "claude rule" in text
+    assert text.endswith(SANDBOX_NOTE)
+    assert rules_for_dispatch(ProjectRules(), _profile(tmp_path, {"record": tmp_path / "r"})) == (
+        SANDBOX_NOTE
+    )

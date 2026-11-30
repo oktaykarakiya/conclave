@@ -540,11 +540,14 @@ MCP_TOOLS: list[dict[str, Any]] = [
         "conclave_list_models",
         "Get the model pickers' catalog for a project or the global settings (REST GET "
         "/api/models): default_model (agent_defaults.model); models and recommended_models "
-        "(ui.model_choices when set, else the built-in list for the engines on this host, plus "
-        "every model the settings already use); efforts and effort_variants; skills and "
-        "skill_templates; and engines: claude_code_prefix (every model is "
-        "claude-code/<model>: Claude Code is the only engine) and available (whether each "
-        "engine's CLI is on this host).",
+        "(ui.model_choices when set, else the built-in Claude Code list and every model of the "
+        "provider registry, for the engines on this host, plus every model the settings "
+        "already use); model_engines (each model's engine); providers (the model provider "
+        "registry: name, label, base_url, models with their context windows, has_key; keys "
+        "are never returned); efforts and effort_variants; skills and skill_templates; and "
+        "engines: claude_code_prefix (claude-code/<model>), opencode_prefix "
+        "(opencode/<provider>/<model>) and available (whether each engine's CLI is on this "
+        "host).",
         {
             "project_id": _prop(
                 "string",

@@ -1,8 +1,10 @@
 """Agent runner: turns a (persona, task) into a provider dispatch with events + usage.
 
-Claude Code authenticates through its own login, so a dispatch resolves no Engine Profile from
-the database: it uses the fixed ``claude-code`` profile carrying the per-agent model and effort.
-The runner assembles the full prompt (persona + repo knowledge + project rules + task), invokes
+Each dispatch's profile comes from the engine its model names
+(:func:`~conclave.engine.dispatch_profile.resolve_dispatch_profile`): the fixed ``claude-code``
+profile with the per-agent model and effort, or an opencode model's registry provider and worker
+sandbox. A model whose provider is not in the registry does not start (``not_started``). The
+runner assembles the full prompt (persona + repo knowledge + project rules + task), invokes
 the provider through the usage-limit wait (:func:`~conclave.providers.dispatch_with_quota`),
 records usage, and emits dispatch/result events. The project rules are chosen per dispatch, for
 the engine that runs it (:func:`~conclave.engine.project_rules.rules_for_dispatch`).
@@ -15,10 +17,11 @@ import logging
 import time
 from pathlib import Path
 
-from ..config import ArgMode, ConclaveConfig, Effort, resolve_agent
+from ..config import ConclaveConfig, Effort, resolve_agent
 from ..db import Database
 from ..db import repositories as repo
 from ..events import EventBus, EventType, build_notification_sink
+from ..home import conclave_home
 from ..observability.parquet_sync import log_agent_interaction
 from ..providers import (
     AgentResult,
@@ -26,11 +29,11 @@ from ..providers import (
     Provider,
     QuotaGate,
     QuotaWait,
-    ResolvedProfile,
     WaitTracker,
     dispatch_with_quota,
     resolve_dispatch_effort,
 )
+from .dispatch_profile import DispatchProfileError, resolve_dispatch_profile
 from .project_rules import ProjectRules, rules_for_dispatch
 
 logger = logging.getLogger("conclave.engine.runner")
@@ -279,8 +282,11 @@ class AgentRunner:
         quota_gate: QuotaGate | None = None,
         waits: WaitTracker | None = None,
         raise_not_started: bool = False,
+        home: Path | None = None,
     ) -> None:
         self._db = db
+        # The daemon's home: where an opencode dispatch's sandbox keeps its files.
+        self._home = home if home is not None else conclave_home()
         self._bus = bus
         self._provider = provider
         self._project_id = project_id
@@ -333,7 +339,18 @@ class AgentRunner:
                 agent=agent,
                 payload=effort_clamped_payload(choice, model, agent, node_id=node_id or agent),
             )
-        profile = self._resolve_profile(model, choice.used)
+        try:
+            profile = await resolve_dispatch_profile(
+                self._db,
+                self._config,
+                project_id=self._project_id,
+                model=model,
+                effort=choice.used,
+                cwd=worktree,
+                home=self._home,
+            )
+        except DispatchProfileError as exc:
+            return await self._refused(agent, task_id, node_id or agent, str(exc))
         rules = rules_for_dispatch(project_rules, profile) if project_rules is not None else ""
         full_prompt = assemble_prompt(system, repo_knowledge, rules, prompt, skills=skills)
 
@@ -448,15 +465,25 @@ class AgentRunner:
             )
         return result
 
-    def _resolve_profile(self, model: str | None, effort: Effort | str | None) -> ResolvedProfile:
-        """Build the fixed ``claude-code`` dispatch profile for this agent: its model
-        (``claude-code/<model>``, which the router turns into ``--model``) and effort as flags,
-        plus the project's ``execution.worker_isolation`` as ``isolated``. Claude Code
-        authenticates through its own login, so no stored Engine Profile is looked up."""
-        return ResolvedProfile(
-            name="claude-code",
-            arg_mode=ArgMode.flag,
-            model=model,
-            effort=str(effort) if effort is not None else None,
-            isolated=self._config.execution.worker_isolation,
+    async def _refused(
+        self, agent: str, task_id: str | None, node_id: str, error: str
+    ) -> AgentResult:
+        """The result of a dispatch whose profile could not be resolved: never started (no
+        usage row or interaction log), reported as an ``agent.result`` and, for a runner made
+        with ``raise_not_started``, raised as :class:`EngineStartError`."""
+        await self._bus.emit(
+            type=EventType.agent_result,
+            project_id=self._project_id,
+            task_id=task_id,
+            agent=agent,
+            payload={
+                "ok": False,
+                "cost_usd": None,
+                "model_reported": None,
+                "error": error,
+                "node_id": node_id,
+            },
         )
+        if self._raise_not_started:
+            raise EngineStartError(error, agent=agent, node_id=node_id)
+        return AgentResult(ok=False, error=error, not_started=True)

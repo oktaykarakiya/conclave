@@ -1,10 +1,12 @@
-"""The daemon's start-up clean-up of what the removed opencode engine left outside the database.
+"""The daemon's start-up clean-up of what the first opencode engine left outside the database.
 
-Claude Code is Conclave's only engine; migration 15 cleaned the stored settings that named
-opencode. Two things outlived it: ``$CONCLAVE_HOME/opencode-homes``, Conclave's copies of the
-operator's opencode credentials (with each model provider's opencode sessions and config), which
-:func:`remove_opencode_homes` deletes, and the environment variables that configured the engine,
-which nothing reads any more, so :func:`warn_unused_env` names them.
+That engine was removed (migration 15 cleaned the stored settings that named it) and opencode
+came back as a sandboxed engine with Conclave's own provider registry. Two things of the first
+one outlived it: ``$CONCLAVE_HOME/opencode-homes``, its copies of the operator's opencode
+credentials (with each model provider's opencode sessions and config), which
+:func:`remove_opencode_homes` deletes, and its default-engine switch ``CONCLAVE_ENGINE``, which
+nothing reads (each agent's model names its engine), so :func:`warn_unused_env` names it.
+``CONCLAVE_OPENCODE_BIN`` is read again: it picks the opencode binary.
 """
 
 from __future__ import annotations
@@ -16,10 +18,10 @@ from pathlib import Path
 
 logger = logging.getLogger("conclave.startup_cleanup")
 
-# Conclave's opencode folders, one per model provider, under the daemon's home.
+# The first opencode engine's folders, one per model provider, under the daemon's home.
 OPENCODE_HOMES = "opencode-homes"
-# The variables that configured the opencode engine: its default-engine switch and its binary.
-UNUSED_ENV = ("CONCLAVE_ENGINE", "CONCLAVE_OPENCODE_BIN")
+# The variables nothing reads any more: the first opencode engine's default-engine switch.
+UNUSED_ENV = ("CONCLAVE_ENGINE",)
 
 
 def remove_opencode_homes(home: Path) -> bool:
@@ -50,8 +52,8 @@ def warn_unused_env(env: Mapping[str, str]) -> list[str]:
     if unused:
         plural = len(unused) > 1
         logger.warning(
-            "unused environment variable%s %s: Claude Code is the only engine (models are "
-            "claude-code/<model>), so nothing reads %s",
+            "unused environment variable%s %s: each agent's model names its engine "
+            "(claude-code/<model> or opencode/<provider>/<model>), so nothing reads %s",
             "s" if plural else "",
             ", ".join(unused),
             "them" if plural else "it",

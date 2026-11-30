@@ -764,6 +764,22 @@ async def _builtin_presets_without_auto_merge(conn: Any) -> None:
     logger.info("built-in config presets without auto-merge: %d row(s) changed", changed)
 
 
+# Migration 17 — the model provider registry (Settings → Model providers): the OpenAI-compatible
+# endpoints opencode workers use, opencode/<name>/<model>. A provider's key is a row of secrets
+# (named model-provider:<name>), which no endpoint returns.
+_SQL_017 = """
+CREATE TABLE model_providers (
+  name         TEXT PRIMARY KEY,
+  label        TEXT NOT NULL DEFAULT '',
+  protocol     TEXT NOT NULL DEFAULT 'openai-chat',
+  base_url     TEXT NOT NULL,
+  models_json  TEXT NOT NULL DEFAULT '[]',
+  secret_id    TEXT REFERENCES secrets(id) ON DELETE SET NULL,
+  created_at   TEXT NOT NULL,
+  updated_at   TEXT NOT NULL
+);
+"""
+
 MIGRATIONS: list[Migration] = [
     Migration(version=1, name="initial_schema", sql=_SQL_001),
     Migration(version=2, name="add_ai_enriched_to_repo_knowledge", sql=_SQL_002),
@@ -796,4 +812,5 @@ MIGRATIONS: list[Migration] = [
         sql=_SQL_016,
         run=_builtin_presets_without_auto_merge,
     ),
+    Migration(version=17, name="model_provider_registry", sql=_SQL_017),
 ]

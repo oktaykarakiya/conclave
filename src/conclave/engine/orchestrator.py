@@ -35,6 +35,7 @@ from ..db import CheckpointStatus, Database, Project, Task, TaskState
 from ..db import repositories as repo
 from ..events import EventBus, EventType, build_notification_sink
 from ..providers import AgentResult, Provider, QuotaGate, WaitTracker
+from ..providers.sandbox import task_sandbox
 from .baseline import build_baseline_preamble
 from .context_limits import BulkBlock, BulkLimit, FitResult, fit_block, resolve_bulk_limit
 from .gate import GateResult, apply_quarantine, run_tests
@@ -790,6 +791,7 @@ class Orchestrator:
         runner = AgentRunner(
             self._db, self._bus, self._provider, project.id, config,
             quota_gate=self._quota_gate, waits=quota_waits, raise_not_started=True,
+            home=self._home,
         )
         wm = WorktreeManager(repo_path, self._home / "projects" / project.id / "worktrees")
         task_branch = f"{config.execution.branch_prefix}{task.id}"
@@ -873,6 +875,7 @@ class Orchestrator:
                     worktree, setup_cmd,
                     timeout_seconds=config.execution.setup_timeout_seconds,
                     cancel_event=cancel_event,
+                    sandbox=task_sandbox(config, self._home, project.id),
                 )
                 # A setup stopped by a cancel did not fail.
                 if cancel_event is not None and cancel_event.is_set():
@@ -1560,6 +1563,7 @@ class Orchestrator:
                             gate = await run_tests(
                                 worktree, cmd, timeout_seconds=gate_timeout,
                                 cancel_event=cancel_event,
+                                sandbox=task_sandbox(config, self._home, project.id),
                             )
                             # Cooperative cancellation — no infra re-run, next command or
                             # failed attempt once cancelled while the gate ran.
@@ -1577,6 +1581,7 @@ class Orchestrator:
                                     gate = await run_tests(
                                         worktree, cmd, timeout_seconds=gate_timeout,
                                         cancel_event=cancel_event,
+                                        sandbox=task_sandbox(config, self._home, project.id),
                                     )
                                     if cancel_event is not None and cancel_event.is_set():
                                         return await self._finish_cancelled(
@@ -1981,7 +1986,11 @@ class Orchestrator:
             payload={"sha": checkpoint[:12]},
         )
         gate = await run_tests(
-            worktree, test_command, timeout_seconds=gate_timeout, cancel_event=cancel_event
+            worktree,
+            test_command,
+            timeout_seconds=gate_timeout,
+            cancel_event=cancel_event,
+            sandbox=task_sandbox(config, self._home, task.project_id),
         )
         if gate.outcome == "cancelled":
             return _Baseline(target_branch, test_command)

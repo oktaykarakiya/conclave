@@ -254,7 +254,8 @@ async def test_each_new_tool_returns_its_rest_endpoints_json(
     assert "claude-code/p-proj" in proj["models"] and "claude-code/p-proj" not in glob["models"]
     assert proj["engines"] == {
         "claude_code_prefix": "claude-code/",
-        "available": {"claude": False},
+        "opencode_prefix": "opencode/",
+        "available": {"claude": False, "opencode": False},
     }
     # Without claude on the host only the configured default is offered, no built-in list.
     assert glob["models"] == ["claude-code/claude-opus-5-5"]

@@ -1,9 +1,10 @@
-"""Claude Code is the only engine: a model that names no engine is refused wherever it is saved.
+"""Every model names its engine: a model that names none is refused wherever it is saved.
 
-Every model string must start with ``claude-code/``. A REST write answers 422 and an MCP call
-``isError``, each naming the accepted form, and nothing is stored: agent defaults and overrides
-(the agent studio saves overrides through the project config), ``ui.model_choices``, workflow
-nodes and Store items. Deterministic: the FakeProvider, no CLI.
+A model string is ``claude-code/<model>`` or ``opencode/<provider>/<model>`` (a provider of the
+registry). A REST write of any other answers 422 and an MCP call ``isError``, each naming the
+accepted forms, and nothing is stored: agent defaults and overrides (the agent studio saves
+overrides through the project config), ``ui.model_choices``, workflow nodes and Store items.
+Deterministic: the FakeProvider, no CLI.
 """
 
 from __future__ import annotations
@@ -295,7 +296,30 @@ async def test_mcp_accepts_claude_code_models_and_the_cli_aliases(
     assert {n.id: n.model for n in workflow.nodes}["security"] == "claude-code/opus"
 
 
-async def test_the_engines_and_models_endpoints_name_claude_code_only(
+async def test_mcp_accepts_opencode_models_of_any_provider_name(
+    daemon: Daemon, db: Database, tmp_path: Path
+) -> None:
+    """The form is checked when saved; whether the registry has the provider is checked when
+    the agent is dispatched (a provider can be added after the settings name it)."""
+    project = await _project(db, tmp_path)
+    for model in ("opencode/qwen/qwen3.8-27b", "opencode/vllm/Qwen/Qwen3-32B"):
+        is_error, text = await _mcp(
+            daemon,
+            "conclave_configure_agent",
+            {"project_id": project.id, "agent": "reviewer", "model": model},
+        )
+        assert not is_error, text
+        assert json.loads(text)["agent_overrides"]["reviewer"]["model"] == model
+    for bad in ("opencode/qwen", "opencode/Qwen/m", "opencode//m"):
+        is_error, text = await _mcp(
+            daemon,
+            "conclave_configure_agent",
+            {"project_id": project.id, "agent": "reviewer", "model": bad},
+        )
+        assert is_error and "opencode" in text, (bad, text)
+
+
+async def test_the_engines_and_models_endpoints_name_both_engines(
     client: httpx.AsyncClient, daemon: Daemon, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("CONCLAVE_CLAUDE_BIN", sys.executable)  # "installed" on this host
@@ -303,7 +327,8 @@ async def test_the_engines_and_models_endpoints_name_claude_code_only(
     models = (await client.get("/api/models")).json()
     assert models["engines"] == {
         "claude_code_prefix": "claude-code/",
-        "available": {"claude": True},
+        "opencode_prefix": "opencode/",
+        "available": {"claude": True, "opencode": False},
     }
     assert models["default_model"] == "claude-code/claude-opus-5-5"
     assert models["models"] == [
@@ -325,6 +350,9 @@ async def test_the_engines_and_models_endpoints_name_claude_code_only(
     assert [(g["key"], g["engine"], g["closed"]) for g in gates] == [
         ("claude-code", "claude", True)
     ]
+    # An opencode model's usage limit is its provider's: one gate per registry provider.
+    opencode = ResolvedProfile(name="opencode", arg_mode=ArgMode.flag, model="opencode/q/m")
+    assert quota_key(opencode) == ("opencode", "opencode/q")
     is_error, text = await _mcp(daemon, "conclave_get_engine_quota", {})
     assert not is_error and json.loads(text)["gates"] == gates
 

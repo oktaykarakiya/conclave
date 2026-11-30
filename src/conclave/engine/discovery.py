@@ -51,6 +51,7 @@ async def discover_bug(
     cancel_event: asyncio.Event | None = None,
     quota_gate: QuotaGate | None = None,
     waits: WaitTracker | None = None,
+    home: Path | None = None,
 ) -> BugCandidate | None:
     """Run one hunter sweep; record and announce a genuinely new candidate, else ``None``.
 
@@ -80,7 +81,7 @@ async def discover_bug(
         return None
 
     runner = AgentRunner(
-        db, bus, provider, project.id, config, quota_gate=quota_gate, waits=waits
+        db, bus, provider, project.id, config, quota_gate=quota_gate, waits=waits, home=home
     )
     result = await runner.run(
         agent="hunter",

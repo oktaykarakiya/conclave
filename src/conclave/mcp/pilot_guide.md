@@ -140,15 +140,22 @@ lands. This guide is model-agnostic usage knowledge; read it once per session be
      project whose workers need any of that setup (an MCP server such as Playwright for UI
      tests, a skill), another tool or background tasks, set
      `execution.worker_isolation: false` (§11).
+   - `execution.sandbox_tool_paths` (default `[]`, at most 20 absolute or `~` paths): the folders
+     the worker sandbox shows read-only besides the system folders, for tools installed outside
+     them (node from fnm or nvm, uv, a toolchain under your home). Each one's `bin` (or the
+     folder itself) goes first on the sandbox's `PATH`. The sandbox runs every opencode worker
+     and, in a task whose agents include an opencode one, the setup, baseline and gate commands
+     (see "Engines and model strings").
    - `agent_defaults` (applies to every agent) and `agent_overrides.<agent>`:
      `model`, `effort`, `timeout_minutes`, `max_retries`, `compact_before_start`, `skills`
    - `experimental.planner_enabled`, `experimental.auto_planner_char_threshold` (default `0`: the
      planner runs for every task; a task's `use_planner` wins either way)
    - `ui.model_choices` (default `[]`): the models the UI pickers offer, each
-     `claude-code/<model>`. Empty offers the built-in list (`claude-code/claude-opus-5-5`,
-     `claude-code/claude-sonnet-5-5`, `claude-code/claude-haiku-5-5`) when Claude Code is on this
-     host; models the settings already use (agent defaults, overrides, workflow nodes) are always
-     offered. `conclave_list_models(project_id)`
+     `claude-code/<model>` or `opencode/<provider>/<model>`. Empty offers the built-in list
+     (`claude-code/claude-opus-5-5`, `claude-code/claude-sonnet-5-5`,
+     `claude-code/claude-haiku-5-5`) when Claude Code is on this host and every model of the
+     provider registry when opencode is; models the settings already use (agent defaults,
+     overrides, workflow nodes) are always offered. `conclave_list_models(project_id)`
      (REST `GET /api/models?project_id=<id>`) returns that project's list and its
      `agent_defaults.model` as `default_model`; without `project_id`, the global settings' list.
    - `system.hot_reload_watch` (default `false`): daemon-wide, so only the global settings count
@@ -228,27 +235,64 @@ lands. This guide is model-agnostic usage knowledge; read it once per session be
   the global target, `{effective, global}`). REST: `GET /api/projects/{id}/config?layers=true`.
 
 ### Engines and model strings
-- Claude Code is the only engine: every model is `claude-code/<model>` (e.g.
-  `claude-code/claude-opus-5-5`, the built-in default, or `claude-code/claude-sonnet-5-5`) and
-  runs on the **Claude Code** CLI with its own login. The CLI's aliases (`claude-code/opus`,
-  `claude-code/sonnet`, `claude-code/haiku`, `claude-code/default`) are accepted too, but not
-  offered. Under `execution.worker_isolation` (on by default) the user settings are not read, so
-  `claude-code/default` is Claude Code's own default model, not the `model` in
-  `~/.claude/settings.json`: name the model to pin one.
-- Any other model string is refused where it is saved, naming the accepted form: `isError` here,
-  `422` over REST, for `agent_defaults`, `agent_overrides.<agent>`, workflow nodes,
+- Every model names its engine: `claude-code/<model>` or `opencode/<provider>/<model>`.
+- **Claude Code** (`claude-code/<model>`, e.g. `claude-code/claude-opus-5-5`, the built-in
+  default, or `claude-code/claude-sonnet-5-5`) runs on the Claude Code CLI with its own login.
+  The CLI's aliases (`claude-code/opus`, `claude-code/sonnet`, `claude-code/haiku`,
+  `claude-code/default`) are accepted too, but not offered. Under `execution.worker_isolation`
+  (on by default) the user settings are not read, so `claude-code/default` is Claude Code's own
+  default model, not the `model` in `~/.claude/settings.json`: name the model to pin one.
+- **opencode** (`opencode/<provider>/<model>`, e.g. `opencode/qwen/qwen3.8-27b`) runs on the
+  opencode CLI (2 or later) against a provider of Conclave's **model provider registry**: an
+  OpenAI-compatible chat completions endpoint (vLLM, llama.cpp, a hosted API) with the models it
+  serves and their context windows. `<provider>` is the registry name (lowercase letters,
+  digits and `-`); `<model>` is the provider's model id and may hold a `/`. The operator manages
+  the registry in Settings → Model providers (REST `GET`/`POST /api/model-providers`, `PUT` and
+  `DELETE /api/model-providers/{name}`, `POST /api/model-providers/{name}/check` for a
+  connection test); no MCP tool edits it. A provider's key is stored in Conclave's database and
+  never returned: `conclave_list_models` lists the registry with `has_key` only. A provider that
+  some settings still use cannot be deleted (409 naming them). opencode is found at
+  `CONCLAVE_OPENCODE_BIN`, else `$CONCLAVE_HOME/engines/opencode/current/opencode`, else
+  `opencode` on `PATH`.
+- Every opencode worker runs in the **worker sandbox** (bubblewrap, Linux): the system folders
+  read-only, a private home folder per project (`$CONCLAVE_HOME/projects/<id>/sandbox/home`, kept
+  between dispatches) at your home's path, the folders of `execution.sandbox_tool_paths`, and
+  its working folder: the task worktree, writable (a planning turn reads the attached checkout,
+  read-only). Your home folder (keys, logins, other repositories, Conclave's database) does not
+  exist in it, nor do `/run`'s sockets or the host's `/tmp`; its environment is built, so no key
+  of the daemon's reaches it, and opencode loads no config, rule file or plugin of its own (the
+  project's rule files reach it in its prompt). The repository's git data is read-only with a
+  config of only its `core` settings, so the worker cannot stage, commit or reach a remote's
+  credentials: Conclave commits its changes. Code it wrote runs only there: a task whose agents
+  include an opencode one runs its setup, baseline and gate commands in the same sandbox, with
+  `.venv/bin` first on `PATH` (a setup command must build the environment from tools the
+  sandbox shows: add the folders of node, uv and the like to `execution.sandbox_tool_paths`).
+  Not covered: the network (a worker reaches any host, and its provider sees what it reads), the
+  provider key (its commands can read it from their environment), the repository's own git
+  hooks (they run on the host when Conclave commits), and Claude Code agents of the same task,
+  which run on the host over code an opencode worker wrote. A host where bubblewrap cannot start
+  fails each opencode dispatch with `engine_not_started`, and such a task's setup or gate with
+  exit 126.
+- Any other model string is refused where it is saved, naming the accepted forms: `isError`
+  here, `422` over REST, for `agent_defaults`, `agent_overrides.<agent>`, workflow nodes,
   `ui.model_choices` and Store presets and workflows. A workflow node with no `model` inherits.
-- `effort` (`low` | `medium` | `high` | `xhigh` | `max`) is passed to the engine. Unset (the
+  Whether the registry has an opencode model's provider and model is checked when the agent is
+  dispatched (a provider can be added after the settings name it): a missing one fails the
+  task with `engine_not_started`, naming Settings → Model providers.
+- `effort` (`low` | `medium` | `high` | `xhigh` | `max`) is passed to Claude Code. Unset (the
   default) means **auto**: `xhigh` on Claude Code (`max` only when you set it). A level the model
   lacks (a workflow node's effort is free text) is clamped to the nearest one it has (the lower
   one on a tie), with one `log` event `stage: "effort_clamped"` (§6), and never fails the
   dispatch. Claude Code also falls back on its own when a model lacks the level passed, without
-  a Conclave event. To go back to auto, unset the field:
+  a Conclave event. A registry model has no effort levels: auto passes none, and a set level is
+  clamped to none with the same event. To go back to auto, unset the field:
   `conclave_patch_config(unset: ["agent_defaults.effort"])` (or `agent_overrides.<agent>.effort`).
-- Only configure models that actually work with this host's Claude Code login; a quick low-cost
-  task is the cheapest way to confirm a new model string end to end. `conclave_list_models`
-  returns `engines`: `available` (whether each engine's CLI is on this host) and
-  `claude_code_prefix` (`claude-code/`).
+- Only configure models that actually work: a Claude Code model with this host's login, a
+  registry model whose connection check passes. A quick low-cost task is the cheapest way to
+  confirm a new model string end to end. `conclave_list_models` returns `engines`: `available`
+  (whether each engine's CLI is on this host), `claude_code_prefix` (`claude-code/`) and
+  `opencode_prefix` (`opencode/`), and `model_engines`, each offered model's engine. An
+  opencode dispatch reports no cost unless the provider prices its tokens.
 
 ### Project rule files
 - Every agent prompt has a PROJECT RULES section built from the workspace-level `AGENTS.md` (in
@@ -269,6 +313,9 @@ lands. This guide is model-agnostic usage knowledge; read it once per session be
   - A Claude Code worker that is not isolated loads `CLAUDE.md` with its imports itself, so
     Conclave leaves it out. It still gets `AGENTS.md`, which some Claude Code versions also load:
     a duplicate accepted when isolation is off.
+  - An opencode worker loads none (Conclave turns its project config and Claude Code
+    compatibility off) and gets them all, as an isolated Claude Code worker does, then a note on
+    the sandbox (git is read-only: Conclave commits).
 - `CONCLAVE.md` is the Conclave-only rule file: no engine loads it, so every agent gets it from
   Conclave. It is read only when the root has no `AGENTS.md`.
 
@@ -443,9 +490,9 @@ raise the threshold so that only longer requests are planned. Prefer several sma
   while its rate-limit info still reads `allowed` (or extra usage serves it) hit a short burst
   limit, not an exhausted window, so it waits `quota_retry_minutes`, not until the window's
   reset. There is one gate per engine account, `claude-code` for every Claude Code dispatch (the
-  host's one login): while it is closed, every dispatch on that account, in every project, waits
-  for it.
-- The interrupted session is continued (Claude Code `--resume`) with a short continuation prompt; without a session, or when the engine no longer has it, the
+  host's one login) and `opencode/<provider>` for each registry provider (its key): while it is
+  closed, every dispatch on that account, in every project, waits for it.
+- The interrupted session is continued (Claude Code `--resume`, opencode `--session`) with a short continuation prompt; without a session, or when the engine no longer has it, the
   original prompt runs again.
 - Where to see it: the task's (or planning session's) `quota.waiting` event (`engine`, `key`,
   `kind`: `rate_limit` | `billing`, `window`, `resets_at`, `reset_ignored`, `resumes_at`,
@@ -665,11 +712,14 @@ add guidance with `conclave_interject_planning_message`, then `conclave_approve_
   project's `target_branch`, or pass `apply_to_all_projects: true` (§3).
 - A task that fails at **baseline** usually means the test or setup command is wrong for the
   target branch — fix the config, not the code.
-- A task that fails with reason `engine_not_started` stopped because Claude Code exited before it
-  read the task (a wrong or broken binary, a flag it refused, no login). Its summary quotes the
-  CLI's first line of output; the stage it stopped at (the `task.failed` event's `stage`) is
-  marked `failed`. Fix the engine (`claude --version`, the login, `CONCLAVE_CLAUDE_BIN`), then
-  approve it again: retries without a fix would fail the same way, so none are made.
+- A task that fails with reason `engine_not_started` stopped because its engine exited before it
+  read the task: Claude Code (a wrong or broken binary, a flag it refused, no login), or opencode
+  (not installed or older than 2, a sandbox that cannot start, a provider or model missing from
+  the registry, a key the provider refused, a model it does not serve). Its summary quotes the
+  cause; the stage it stopped at (the `task.failed` event's `stage`) is marked `failed`. Fix the
+  engine (`claude --version`, the login, `CONCLAVE_CLAUDE_BIN`; for opencode Settings → Model
+  providers and its connection check, `CONCLAVE_OPENCODE_BIN`, bubblewrap), then approve it
+  again: retries without a fix would fail the same way, so none are made.
 - A task that fails with reason `no_test_command` had no test command: at once, before any agent
   ran, or at its gate when the command was removed while it ran (nothing was committed). Set
   `execution.baseline_test_command` (or `allow_no_test_command: true`) and approve it again
@@ -687,8 +737,9 @@ add guidance with `conclave_interject_planning_message`, then `conclave_approve_
   candidate whose fix task ends `done` is marked fixed while the fix waits on its branch.
 - If a model's `model_reported` differs from the configured one, stop and investigate before
   trusting results (wrong engine, wrong model string, or routing problem).
-- Settings saved before Claude Code became the only engine were cleaned at the upgrade: a stored
-  model that was not `claude-code/<model>` was removed, so that agent, node or picker now
+- Settings saved under the first opencode engine (before it was removed, and opencode came back
+  with the registry) were cleaned at that upgrade: a stored model that was not
+  `claude-code/<model>` was removed, so that agent, node or picker now
   inherits (an agent the built-in default `claude-code/claude-opus-5-5`, unless the global
   settings name another). Read `conclave_get_config(include_layers: true)` and set a cheaper
   `claude-code/<model>` where an agent should not run the default.
@@ -757,8 +808,8 @@ group for the first time.
   patched keys from every project.
 - `conclave_get_config_schema` — look up every valid config key with its type, default and
   description.
-- `conclave_list_models` — see the models the pickers offer, the default model and which
-  engines this host has.
+- `conclave_list_models` — see the models the pickers offer, the default model, the model
+  provider registry (without keys) and which engines this host has.
 
 ### Tasks
 - `conclave_list_tasks` — find tasks, optionally filtered by state; `ready_to_merge` marks a

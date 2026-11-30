@@ -26,7 +26,7 @@ from typing import Any, Protocol
 
 from .base import UNKNOWN_SESSION_RE, AgentResult, OnChunk, Provider, QuotaExhausted
 from .profiles import ResolvedProfile
-from .router import current_router, resolve_engine
+from .router import Engine, current_router, resolve_engine
 
 logger = logging.getLogger("conclave.providers.quota")
 
@@ -62,9 +62,12 @@ def quota_key(profile: ResolvedProfile) -> tuple[str, str]:
     """``(engine, key)`` of the account a dispatch of *profile* draws on.
 
     Every Claude Code dispatch runs as the router's one ``claude-code`` profile on the host's
-    login, so they all share a key.
+    login, so they all share a key. An opencode dispatch draws on its registry provider's key,
+    one per provider: ``opencode/<provider>`` (never ``claude-code``, whatever its name).
     """
-    engine, _ = resolve_engine(profile.model)
+    engine, model = resolve_engine(profile.model)
+    if engine == Engine.opencode and model is not None:
+        return str(engine), f"opencode/{model.partition('/')[0]}"
     return str(engine), "claude-code"
 
 

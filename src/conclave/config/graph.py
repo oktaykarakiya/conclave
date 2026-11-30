@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from enum import StrEnum
 from typing import TYPE_CHECKING, Self
 
@@ -10,21 +11,52 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 if TYPE_CHECKING:
     from .models import AgentsPolicy
 
-# Every model names its engine: ``claude-code/<model>`` runs on the Claude Code CLI, the one
-# engine so far. Defined here, the config module the others import, so the agent settings, the
+# Every model names its engine: ``claude-code/<model>`` runs on the Claude Code CLI and
+# ``opencode/<provider>/<model>`` on opencode with a model provider of the registry (Settings →
+# Model providers). Defined here, the config module the others import, so the agent settings, the
 # model choices and the workflow nodes share one rule (:func:`check_model`).
 CLAUDE_CODE_PREFIX = "claude-code/"
+OPENCODE_PREFIX = "opencode/"
+# A model provider's registry name: the <provider> of ``opencode/<provider>/<model>``.
+PROVIDER_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+# A model's id at its provider (vLLM serves ids such as ``Qwen/Qwen3-27B``, so ``/`` is allowed).
+PROVIDER_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,159}$")
+
+_MODEL_FORMS = (
+    "use claude-code/<model> (e.g. claude-code/claude-opus-5-5) or opencode/<provider>/<model> "
+    "(a model of a provider in Settings → Model providers, e.g. opencode/qwen/qwen3.8-27b)"
+)
+
+
+def split_opencode_model(model: str) -> tuple[str, str]:
+    """``(provider, model)`` of ``opencode/<provider>/<model>``, else ``ValueError`` naming the
+    accepted form. The provider is a registry name (:data:`PROVIDER_NAME_RE`), the model its id at
+    that provider (:data:`PROVIDER_MODEL_RE`)."""
+    provider, _, name = model.removeprefix(OPENCODE_PREFIX).partition("/")
+    if (
+        not model.startswith(OPENCODE_PREFIX)
+        or not PROVIDER_NAME_RE.match(provider)
+        or not PROVIDER_MODEL_RE.match(name)
+    ):
+        raise ValueError(
+            f"model {model!r} is no opencode model: use opencode/<provider>/<model>, where "
+            "<provider> is a name of Settings → Model providers (lowercase letters, digits and "
+            "-) and <model> one of its models"
+        )
+    return provider, name
 
 
 def check_model(model: str) -> str:
-    """*model* when it names its engine (``claude-code/<model>``), else ``ValueError`` naming
-    the accepted form. ``claude-code/default`` is the logged-in Claude Code default."""
-    if not model.startswith(CLAUDE_CODE_PREFIX):
-        raise ValueError(
-            f"model {model!r} names no engine: use claude-code/<model>, e.g. "
-            "claude-code/claude-opus-5-5 (Claude Code is the only engine)"
-        )
-    return model
+    """*model* when it names its engine (``claude-code/<model>`` or
+    ``opencode/<provider>/<model>``), else ``ValueError`` naming the accepted forms.
+    ``claude-code/default`` is the logged-in Claude Code default. Whether the provider is in the
+    registry is checked when a dispatch runs, which fails with ``engine_not_started`` if not."""
+    if model.startswith(CLAUDE_CODE_PREFIX):
+        return model
+    if model.startswith(OPENCODE_PREFIX):
+        split_opencode_model(model)
+        return model
+    raise ValueError(f"model {model!r} names no engine: {_MODEL_FORMS}")
 
 
 class NodeKind(StrEnum):
@@ -91,7 +123,10 @@ class WorkflowNode(BaseModel):
     position_y: float = Field(default=0.0)
     model: str | None = Field(
         default=None,
-        description="Optional per-node model override (claude-code/<model>); None inherits.",
+        description=(
+            "Optional per-node model override (claude-code/<model> or "
+            "opencode/<provider>/<model>); None inherits."
+        ),
     )
     effort: str | None = Field(
         default=None,

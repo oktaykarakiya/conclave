@@ -6,6 +6,7 @@ import type {
   Integrity,
   InteractionLog,
   ModelCatalog,
+  ModelProvider,
   ObservabilityStats,
   PlanningMessage,
   PlanningSession,
@@ -13,6 +14,7 @@ import type {
   Project,
   ProjectMode,
   ProjectStatus,
+  ProviderCheck,
   Quarantine,
   SqlQueryResult,
   StoreItem,
@@ -28,6 +30,7 @@ import type {
   WorkflowProposalState,
   WorkflowVersion,
 } from "./types";
+import type { ProviderBody } from "./modelProviders";
 import type { TaskDiff } from "./taskDiff";
 
 /** A non-2xx answer: the server's `detail` as the message (shown as before), and the status. */
@@ -418,6 +421,15 @@ export const api = {
   /** The model pickers' catalog, from the project's settings (global when omitted). */
   listModels: (projectId?: string) =>
     req<ModelCatalog>("GET", `/api/models${qs({ project_id: projectId })}`),
+  listModelProviders: () => req<ModelProvider[]>("GET", "/api/model-providers"),
+  createModelProvider: (body: ProviderBody) =>
+    req<ModelProvider>("POST", "/api/model-providers", body),
+  updateModelProvider: (name: string, body: ProviderBody) =>
+    req<ModelProvider>("PUT", `/api/model-providers/${encodeURIComponent(name)}`, body),
+  deleteModelProvider: (name: string) =>
+    req<{ deleted: string }>("DELETE", `/api/model-providers/${encodeURIComponent(name)}`),
+  checkModelProvider: (name: string) =>
+    req<ProviderCheck>("POST", `/api/model-providers/${encodeURIComponent(name)}/check`),
 
   // Context Compaction
   compactTask: (taskId: string) =>

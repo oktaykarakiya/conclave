@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ApiError, api } from "../api";
 import { diffConfig, isEmptyDiff, isPlainObject } from "../configDiff";
 import type { Integrity, Quarantine } from "../types";
+import { ModelProviders } from "../components/ModelProviders";
 import { Badge, Button, Card, Spinner, input } from "../ui";
 
 function asRecord(v: unknown): Record<string, unknown> {
@@ -16,6 +17,11 @@ function asRecord(v: unknown): Record<string, unknown> {
 function modelChoicesText(cfg: Record<string, unknown>): string {
   const choices = asRecord(cfg.ui).model_choices;
   return Array.isArray(choices) ? choices.map(String).join("\n") : "";
+}
+
+function toolPathsText(cfg: Record<string, unknown>): string {
+  const paths = asRecord(cfg.execution).sandbox_tool_paths;
+  return Array.isArray(paths) ? paths.map(String).join("\n") : "";
 }
 
 /** system.interaction_log_retention_days of a resolved config, or null when it is absent. */
@@ -49,6 +55,7 @@ export function SettingsView({
   const [rawJson, setRawJson] = useState("");
   // Raw textarea text, so typing a newline is not normalised away before the next model.
   const [modelChoices, setModelChoices] = useState("");
+  const [toolPaths, setToolPaths] = useState("");
   const [quarantine, setQuarantine] = useState<Quarantine[]>([]);
   const [integrity, setIntegrity] = useState<Integrity | null>(null);
   const [loading, setLoading] = useState(true);
@@ -99,6 +106,7 @@ export function SettingsView({
       setConfig(cfg);
       setRawJson(JSON.stringify(cfg, null, 2));
       setModelChoices(modelChoicesText(cfg));
+      setToolPaths(toolPathsText(cfg));
       setQuarantine(qList);
       setIntegrity(qHealth);
       setMcpInfo(mcp);
@@ -509,6 +517,35 @@ export function SettingsView({
             </span>
           </label>
 
+          <label className="block space-y-1 sm:col-span-2">
+            <span className="text-xs font-medium text-zinc-400">
+              Sandbox tool folders (one per line)
+            </span>
+            <textarea
+              rows={2}
+              className={`${input} font-mono`}
+              value={toolPaths}
+              onChange={(e) => {
+                setToolPaths(e.target.value);
+                updateSection(
+                  "execution",
+                  "sandbox_tool_paths",
+                  e.target.value
+                    .split("\n")
+                    .map((line) => line.trim())
+                    .filter(Boolean),
+                );
+              }}
+              placeholder={"~/.local/node\n~/.local/share/uv"}
+            />
+            <span className="block text-[11px] text-zinc-500">
+              opencode workers run in a sandbox, and so do the setup and test commands of a task
+              one takes part in. It shows the system folders (/usr, /etc, /opt) and these folders
+              read-only and the task's worktree writable; your home folder is hidden. List where
+              tools live outside the system folders (node, uv): each one's bin goes on PATH.
+            </span>
+          </label>
+
           <label className="block space-y-1">
             <span className="text-xs font-medium text-zinc-400">
               Planner threshold (request chars)
@@ -690,7 +727,8 @@ export function SettingsView({
                 ))}
               </select>
               <span className="block text-[11px] text-zinc-500">
-                Auto: xhigh on Claude Code; a level the model lacks is clamped.
+                Auto: xhigh on Claude Code; opencode models have no levels. A level the model
+                lacks is clamped.
               </span>
             </label>
 
@@ -716,8 +754,8 @@ export function SettingsView({
                 placeholder={"claude-code/claude-opus-5-5\nclaude-code/claude-sonnet-5-5"}
               />
               <span className="block text-[11px] text-zinc-500">
-                Each {"claude-code/<model>"}. Empty: the built-in list. Models in use are always
-                offered.
+                Each {"claude-code/<model>"} or {"opencode/<provider>/<model>"}. Empty: the built-in
+                list and every model of Model providers. Models in use are always offered.
               </span>
             </label>
           </div>
@@ -1007,6 +1045,8 @@ export function SettingsView({
           </div>
         )}
       </Card>
+
+      <ModelProviders />
 
       {/* Section 5: Advanced Raw JSON & Danger Zone */}
       <Card className="space-y-3">

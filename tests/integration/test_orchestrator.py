@@ -1338,10 +1338,17 @@ async def test_setup_timeout_seconds_from_config_is_passed_to_run_shell(
 
     _original = orch_mod.run_shell
 
-    async def _spy(cwd: Path, command: str, *, env=None, timeout_seconds=None, cancel_event=None):
+    async def _spy(
+        cwd: Path, command: str, *, env=None, timeout_seconds=None, cancel_event=None, sandbox=None
+    ):
         captured_timeouts.append(timeout_seconds)
         return await _original(
-            cwd, command, env=env, timeout_seconds=timeout_seconds, cancel_event=cancel_event
+            cwd,
+            command,
+            env=env,
+            timeout_seconds=timeout_seconds,
+            cancel_event=cancel_event,
+            sandbox=sandbox,
         )
 
     monkeypatch.setattr(orch_mod, "run_shell", _spy)
@@ -3210,3 +3217,62 @@ async def test_terminal_tasks_leave_no_running_or_waiting_checkpoint(
     marked = {cp.node_id: cp for cp in checkpoints if cp.artifact.get("interrupted")}
     assert set(marked) == interrupted
     assert all(cp.status.value == "skipped" for cp in marked.values())
+
+
+@pytest.mark.parametrize("opencode_seat", [True, False])
+async def test_setup_and_gate_run_in_the_sandbox_when_an_opencode_agent_takes_part(
+    db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, opencode_seat: bool
+) -> None:
+    """Code an opencode worker wrote runs only in the worker sandbox: a task whose agents
+    include an opencode one runs its setup, baseline and gate commands there; a Claude-only
+    task runs them on the host as before."""
+    from conclave.db import ProviderModel
+    from conclave.engine import orchestrator as orch_mod
+    from conclave.providers.sandbox import SandboxSpec
+
+    repo_path = tmp_path / "repo"
+    await _init_repo(repo_path)
+    config: dict[str, object] = {
+        "execution": {
+            "target_branch": "main",
+            "baseline_test_command": "echo ok",
+            "setup_command": "echo setup",
+        },
+    }
+    if opencode_seat:
+        config["agent_overrides"] = {"reviewer": {"model": "opencode/qwen/qwen3.8-27b"}}
+        await repo.save_model_provider(
+            db, name="qwen", label="", base_url="https://example.invalid/v1",
+            models=[ProviderModel(id="qwen3.8-27b")],
+        )
+    project = await repo.create_project(
+        db, name="t", path=str(repo_path), default_branch="main", config=config
+    )
+    await repo.create_task(
+        db, project_id=project.id, request="add a feature file", state=TaskState.approved
+    )
+    seen: list[tuple[str, SandboxSpec | None]] = []
+    shell, tests = orch_mod.run_shell, orch_mod.run_tests
+
+    async def _shell(cwd: Path, command: str, **kw: object) -> tuple[int, str]:
+        seen.append(("setup", kw.pop("sandbox", None)))  # type: ignore[arg-type]
+        return await shell(cwd, command, **kw)  # type: ignore[arg-type]
+
+    async def _tests(worktree: Path, command: str | None, **kw: object) -> object:
+        seen.append(("gate", kw.pop("sandbox", None)))  # type: ignore[arg-type]
+        return await tests(worktree, command, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(orch_mod, "run_shell", _shell)
+    monkeypatch.setattr(orch_mod, "run_tests", _tests)
+    home = tmp_path / "home"
+    orchestrator = Orchestrator(db, EventBus(db), FakeProvider(), home)
+    claimed = await repo.claim_next_approved(db, project.id)
+    assert claimed is not None
+    assert await orchestrator.process_task(claimed) is True
+
+    assert {stage for stage, _ in seen} == {"setup", "gate"}
+    sandboxes = {spec for _, spec in seen}
+    if opencode_seat:
+        assert sandboxes == {SandboxSpec(root=home / "projects" / project.id / "sandbox")}
+    else:
+        assert sandboxes == {None}

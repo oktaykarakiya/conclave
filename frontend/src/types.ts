@@ -320,9 +320,45 @@ export interface EngineQuotaGate {
 export interface ModelCatalog {
   /** agent_defaults.model of the resolved settings; null = the engine's own default. */
   default_model: string | null;
-  models: { id: string; label?: string; provider?: string; tier?: string }[];
+  /** The model strings the pickers offer, each naming its engine. */
+  models: string[];
+  /** Each offered model's engine: "claude" or "opencode". */
+  model_engines: Record<string, string>;
+  /** The provider registry, without keys. */
+  providers: Omit<ModelProvider, "protocol" | "created_at" | "updated_at">[];
   efforts: string[];
   skill_templates: string[];
+  engines: { available: Record<string, boolean> };
+}
+
+/** One model a registry provider serves. */
+export interface ProviderModel {
+  id: string;
+  context_window: number;
+  output_limit?: number | null;
+}
+
+/** A model provider of the registry (Settings → Model providers); its key never comes back. */
+export interface ModelProvider {
+  name: string;
+  label: string;
+  protocol: string;
+  base_url: string;
+  models: ProviderModel[];
+  has_key: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+/** What a provider's connection check found. */
+export interface ProviderCheck {
+  ok: boolean;
+  status: number | null;
+  latency_ms: number;
+  served: string[];
+  missing: string[];
+  has_key: boolean;
+  error: string | null;
 }
 
 export interface InteractionMessage {

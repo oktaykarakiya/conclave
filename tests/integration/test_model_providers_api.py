@@ -1,0 +1,287 @@
+"""The model provider registry's REST routes (Settings → Model providers).
+
+A key goes in and never comes out; bad settings answer 4xx and store nothing; a provider the
+settings still use cannot be deleted; the connection check calls the endpoint's ``/models`` with
+the stored key; the model pickers offer the registry's models when opencode is on the host.
+Deterministic: the FakeProvider and a local HTTP server, no CLI.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import threading
+from collections.abc import AsyncIterator, Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+import pytest_asyncio
+from fake_provider import FakeProvider
+from httpx import ASGITransport
+
+from conclave.config import create_project_with_config, save_global_config
+from conclave.db import Database
+from conclave.db import repositories as repo
+from conclave.runtime import Daemon
+from conclave.web import create_app
+
+_KEY = "sk-registry-test-key"
+_BASE = "/api/model-providers"
+
+
+@pytest_asyncio.fixture
+async def daemon(db: Database, tmp_path: Path) -> AsyncIterator[Daemon]:
+    instance = Daemon(db, tmp_path / "home", FakeProvider(), workers_enabled=False)
+    try:
+        yield instance
+    finally:
+        await instance.shutdown()
+
+
+@pytest_asyncio.fixture
+async def client(daemon: Daemon) -> AsyncIterator[httpx.AsyncClient]:
+    app = create_app(daemon, manage_lifecycle=False)
+    async with httpx.AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
+        yield c
+
+
+def _body(**over: Any) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "name": "qwen",
+        "label": "Qwen",
+        "base_url": "https://example.invalid/v1/",
+        "models": [{"id": "qwen3.8-27b", "context_window": 262144}],
+        "api_key": _KEY,
+    }
+    body.update(over)
+    return body
+
+
+async def test_a_provider_is_added_listed_and_its_key_never_returned(
+    client: httpx.AsyncClient, db: Database
+) -> None:
+    created = await client.post(_BASE, json=_body())
+    assert created.status_code == 201, created.text
+    data = created.json()
+    assert data["name"] == "qwen" and data["has_key"] is True
+    assert data["base_url"] == "https://example.invalid/v1"  # the trailing slash dropped
+    assert data["models"] == [
+        {"id": "qwen3.8-27b", "context_window": 262144, "output_limit": None}
+    ]
+    listed = await client.get(_BASE)
+    assert [p["name"] for p in listed.json()] == ["qwen"]
+    for answer in (created, listed, await client.get("/api/models")):
+        assert _KEY not in answer.text and "api_key" not in answer.text
+    assert await repo.model_provider_key(db, "qwen") == _KEY
+
+    again = await client.post(_BASE, json=_body())
+    assert again.status_code == 409 and "exists already" in again.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    ("over", "says"),
+    [
+        ({"name": "Qwen"}, "lowercase"),
+        ({"name": "-q"}, "lowercase"),
+        ({"name": "x" * 41}, "40"),
+        ({"base_url": "ftp://example.invalid"}, "http(s)"),
+        ({"base_url": "https://user:pw@example.invalid/v1"}, "credentials"),
+        ({"base_url": "https://example.invalid/v1?key=1"}, "query"),
+        ({"models": []}, "at least 1"),
+        ({"models": [{"id": "a b"}]}, "model id"),
+        ({"models": [{"id": "m"}, {"id": "m"}]}, "repeats"),
+        ({"models": [{"id": "m", "context_window": 10}]}, "greater than or equal"),
+        ({"models": [{"id": "m", "context_window": 4096, "output_limit": 8192}]}, "exceeds"),
+        ({"api_key": "two words"}, "spaces"),
+        ({"api_key": "  "}, "empty"),
+        ({"clear_key": True, "api_key": None}, "no key to clear"),
+        ({"surprise": 1}, "extra"),
+    ],
+)
+async def test_bad_settings_are_refused_and_store_nothing(
+    client: httpx.AsyncClient, db: Database, over: dict[str, Any], says: str
+) -> None:
+    answer = await client.post(_BASE, json=_body(**over))
+    assert answer.status_code == 422, answer.text
+    assert says.lower() in answer.text.lower()
+    assert await repo.list_model_providers(db) == []
+
+
+async def test_an_edit_keeps_replaces_or_clears_the_key(
+    client: httpx.AsyncClient, db: Database
+) -> None:
+    await client.post(_BASE, json=_body())
+    edit = {"label": "", "base_url": "https://example.invalid/v2", "models": [{"id": "m"}]}
+    kept = await client.put(f"{_BASE}/qwen", json=edit)
+    assert kept.status_code == 200 and kept.json()["has_key"] is True
+    assert kept.json()["base_url"].endswith("/v2")
+    assert await repo.model_provider_key(db, "qwen") == _KEY
+
+    await client.put(f"{_BASE}/qwen", json={**edit, "api_key": "sk-other"})
+    assert await repo.model_provider_key(db, "qwen") == "sk-other"
+    both = await client.put(f"{_BASE}/qwen", json={**edit, "api_key": "k", "clear_key": True})
+    assert both.status_code == 422
+    cleared = await client.put(f"{_BASE}/qwen", json={**edit, "clear_key": True})
+    assert cleared.json()["has_key"] is False
+    assert await repo.model_provider_key(db, "qwen") is None
+    # The name is the registry's key: a body cannot rename it.
+    renamed = await client.put(f"{_BASE}/qwen", json={**edit, "name": "other"})
+    assert renamed.status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [("put", "/nope"), ("delete", "/nope"), ("post", "/nope/check")],
+)
+async def test_an_unknown_provider_is_404(
+    client: httpx.AsyncClient, method: str, path: str
+) -> None:
+    kwargs: dict[str, Any] = {}
+    if method == "put":
+        kwargs["json"] = {"base_url": "https://example.invalid", "models": [{"id": "m"}]}
+    answer = await client.request(method.upper(), _BASE + path, **kwargs)
+    assert answer.status_code == 404 and "nope" in answer.json()["detail"]
+
+
+async def test_a_provider_in_use_cannot_be_deleted(
+    client: httpx.AsyncClient, db: Database, tmp_path: Path
+) -> None:
+    await client.post(_BASE, json=_body())
+    await save_global_config(db, {"ui": {"model_choices": ["opencode/qwen/qwen3.8-27b"]}})
+    project = await create_project_with_config(
+        db,
+        name="web",
+        path=str(tmp_path / "repo"),
+        default_branch="main",
+        patch={"agent_overrides": {"reviewer": {"model": "opencode/qwen/qwen3.8-27b"}}},
+    )
+    refused = await client.delete(f"{_BASE}/qwen")
+    assert refused.status_code == 409
+    detail = refused.json()["detail"]
+    assert "global settings" in detail and "project web" in detail
+    assert await repo.get_model_provider(db, "qwen") is not None
+
+    await save_global_config(db, {"ui": {"model_choices": []}})
+    await repo.update_project_config(db, project.id, {})
+    deleted = await client.delete(f"{_BASE}/qwen")
+    assert deleted.status_code == 200 and deleted.json() == {"deleted": "qwen"}
+    assert await repo.list_model_providers(db) == []
+    assert await db.fetchval("SELECT COUNT(*) FROM secrets") == 0
+
+
+# --- the connection check ------------------------------------------------------------------
+
+
+class _Endpoint:
+    """A local OpenAI-compatible ``/v1/models``: what it serves, and what it was sent."""
+
+    def __init__(self) -> None:
+        self.served: list[str] = ["qwen3.8-27b", "other"]
+        self.status = 200
+        self.seen: list[dict[str, str]] = []
+
+
+@pytest.fixture
+def endpoint() -> Iterator[tuple[_Endpoint, str]]:
+    state = _Endpoint()
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            state.seen.append({k.lower(): v for k, v in self.headers.items()} | {"path": self.path})
+            body = json.dumps({"object": "list", "data": [{"id": m} for m in state.served]})
+            self.send_response(state.status)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(body.encode())
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield state, f"http://127.0.0.1:{server.server_address[1]}/v1"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+async def test_the_check_calls_models_with_the_key_and_names_missing_models(
+    client: httpx.AsyncClient, endpoint: tuple[_Endpoint, str]
+) -> None:
+    state, url = endpoint
+    await client.post(
+        _BASE,
+        json=_body(base_url=url, models=[{"id": "qwen3.8-27b"}, {"id": "not-served"}]),
+    )
+    result = (await client.post(f"{_BASE}/qwen/check")).json()
+    assert result["status"] == 200 and result["error"] is None and result["has_key"] is True
+    assert result["served"] == ["qwen3.8-27b", "other"]
+    assert result["missing"] == ["not-served"] and result["ok"] is False
+    (seen,) = state.seen
+    assert seen["path"] == "/v1/models" and seen["authorization"] == f"Bearer {_KEY}"
+    assert seen["user-agent"].startswith("conclave/")
+    assert _KEY not in json.dumps(result)
+
+    await client.put(
+        f"{_BASE}/qwen", json={"base_url": url, "models": [{"id": "qwen3.8-27b"}]}
+    )
+    assert (await client.post(f"{_BASE}/qwen/check")).json()["ok"] is True
+
+
+async def test_the_check_names_a_refused_key_and_an_unreachable_endpoint(
+    client: httpx.AsyncClient, endpoint: tuple[_Endpoint, str]
+) -> None:
+    state, url = endpoint
+    state.status = 401
+    await client.post(_BASE, json=_body(base_url=url))
+    refused = (await client.post(f"{_BASE}/qwen/check")).json()
+    assert refused["ok"] is False and refused["status"] == 401
+    assert "refused the API key" in refused["error"]
+
+    await client.post(_BASE, json=_body(name="gone", base_url="http://127.0.0.1:9/v1"))
+    gone = (await client.post(f"{_BASE}/gone/check")).json()
+    assert gone["ok"] is False and gone["status"] is None
+    assert "could not be reached" in gone["error"]
+
+
+# --- the model pickers ---------------------------------------------------------------------
+
+
+async def test_the_pickers_offer_registry_models_when_opencode_is_installed(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CONCLAVE_CLAUDE_BIN", sys.executable)
+    await client.post(
+        _BASE, json=_body(models=[{"id": "qwen3.8-27b"}, {"id": "Qwen/Qwen3-32B"}])
+    )
+    absent = (await client.get("/api/models")).json()
+    assert not [m for m in absent["models"] if m.startswith("opencode/")]
+    assert [p["name"] for p in absent["providers"]] == ["qwen"]
+
+    monkeypatch.setenv("CONCLAVE_OPENCODE_BIN", sys.executable)  # "installed" on this host
+    present = (await client.get("/api/models")).json()
+    assert present["engines"]["available"] == {"claude": True, "opencode": True}
+    assert present["models"][-2:] == ["opencode/qwen/qwen3.8-27b", "opencode/qwen/Qwen/Qwen3-32B"]
+    assert present["model_engines"]["opencode/qwen/Qwen/Qwen3-32B"] == "opencode"
+    assert present["model_engines"]["claude-code/claude-opus-5-5"] == "claude"
+    (provider,) = present["providers"]
+    assert provider["has_key"] is True and "api_key" not in provider
+
+
+async def test_the_routes_survive_a_hot_reload_of_the_routes(
+    client: httpx.AsyncClient, daemon: Daemon
+) -> None:
+    """A reload rebuilds the app's routes from each router module: the registry's are kept."""
+    from conclave.hot_reload import refresh_fastapi_routes
+
+    assert daemon.app is not None
+    refresh_fastapi_routes(daemon.app)
+    listed = await client.get(_BASE)
+    assert listed.status_code == 200 and listed.json() == []
+    gone = await client.post(f"{_BASE}/nope/check")
+    assert gone.status_code == 404 and "no model provider named" in gone.json()["detail"]

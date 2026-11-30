@@ -894,6 +894,8 @@ _CATALOG_KEYS = {
     "skills",
     "skill_templates",
     "engines",
+    "model_engines",
+    "providers",
 }
 
 
@@ -944,7 +946,13 @@ async def test_models_default_and_list_follow_global_and_project_settings(
     assert glob["default_model"] == "claude-code/g-global"
     assert glob["models"] == [*builtins, "claude-code/g-global"]
     assert glob["recommended_models"] == glob["models"]
-    assert glob["engines"] == {"claude_code_prefix": "claude-code/", "available": {"claude": True}}
+    assert glob["engines"] == {
+        "claude_code_prefix": "claude-code/",
+        "opencode_prefix": "opencode/",
+        "available": {"claude": True, "opencode": False},
+    }
+    assert glob["providers"] == []
+    assert set(glob["model_engines"].values()) == {"claude"}
     assert "xhigh" in glob["efforts"]
 
     proj = (await client.get("/api/models", params={"project_id": project.id})).json()
@@ -997,7 +1005,7 @@ async def test_models_fallback_lists_only_the_engines_on_this_host(
     _engines(monkeypatch, tmp_path, claude=claude)
     data = (await client.get("/api/models")).json()
 
-    assert data["engines"]["available"] == {"claude": claude}
+    assert data["engines"]["available"] == {"claude": claude, "opencode": False}
     # The configured default is always offered; the other built-in models only when Claude
     # Code is installed.
     assert data["models"] == (_BUILTIN_MODELS if claude else ["claude-code/claude-opus-5-5"])
