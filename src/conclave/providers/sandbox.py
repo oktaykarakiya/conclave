@@ -394,13 +394,28 @@ def build_command(
         args += ["--ro-bind", str(real), str(real)]
     bind = "--bind" if writable else "--ro-bind"
     args += [bind, str(folder), str(folder)]
+    git = _git_mounts(folder, spec.state)
+    args += git
     if at is not None:
-        args += [bind, str(folder), str(at)]
-    args += _git_mounts(folder, spec.state)
+        # A second mount of the host folder, without the first one's read-only git mounts: they
+        # are made again there, or a worker could rewrite .git through it.
+        args += [bind, str(folder), str(at), *_moved(git, folder, at)]
     if hidden is not None:
         args += ["--remount-ro", str(hidden)]
     args += ["--chdir", str(at or folder), "--", *argv]
     return args
+
+
+def _moved(mounts: Sequence[str], folder: Path, at: Path) -> list[str]:
+    """The mounts of *mounts* (``flag source target`` triples) that show something inside
+    *folder*, at the same place under *at*."""
+    moved: list[str] = []
+    for i in range(0, len(mounts), 3):
+        flag, source, target = mounts[i : i + 3]
+        inside = Path(target)
+        if inside.is_relative_to(folder):
+            moved += [flag, source, str(at / inside.relative_to(folder))]
+    return moved
 
 
 def _hidden_conclave_home() -> Path | None:

@@ -158,6 +158,22 @@ def test_a_worker_is_shown_its_folder_at_the_workspace_and_conclaves_folder_is_h
     assert "--remount-ro" not in build_command(_spec(tmp_path), folder, ["x"], writable=True)
 
 
+def test_the_workspace_shows_git_read_only_as_the_real_path_does(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    worktree = tmp_path / "wt"
+    _git(repo, "worktree", "add", "-q", "-b", "task", str(worktree))
+    for folder, inside in ((worktree, [".git"]), (repo, [".git", ".git/config"])):
+        args = _bwrap_part(
+            build_command(_spec(tmp_path), folder, ["x"], writable=True, at=WORKSPACE)
+        )
+        ro = _pairs(args, "--ro-bind")
+        for name in inside:
+            real = next(src for src, dest in ro if dest == str(folder / name))
+            assert (real, str(WORKSPACE / name)) in ro, name
+            # Each after the folder's own mount at /workspace, so it covers it.
+            assert args.index(str(WORKSPACE / name)) > args.index(str(WORKSPACE))
+
+
 def test_a_folder_that_is_no_worktree_is_read_only(tmp_path: Path) -> None:
     folder = tmp_path / "checkout"
     folder.mkdir()
@@ -480,6 +496,8 @@ def test_a_worker_starts_at_the_workspace_and_a_misspelled_path_fails(
     script = (
         'echo "AT=$(pwd)"; git status --short --branch | head -1; '
         f"echo one > /workspace/a.py && cat {worktree}/a.py; "
+        "echo x >> /workspace/.git 2>/dev/null && echo WROTE-WORKSPACE-DOTGIT; "
+        f"echo x >> {worktree}/.git 2>/dev/null && echo WROTE-REAL-DOTGIT; "
         f"mkdir -p {wrong} 2>/dev/null || echo MISSPELLED-REFUSED; "
         f"cat {home}/conclave.db 2>/dev/null || echo DB-HIDDEN; {engine}/tool"
     )
@@ -496,6 +514,8 @@ def test_a_worker_starts_at_the_workspace_and_a_misspelled_path_fails(
     assert "AT=/workspace" in out and "## task" in out
     assert "one" in out and (worktree / "a.py").read_text() == "one\n"
     assert "MISSPELLED-REFUSED" in out and "DB-HIDDEN" in out and "ENGINE-RAN" in out
+    assert "WROTE-WORKSPACE-DOTGIT" not in out and "WROTE-REAL-DOTGIT" not in out
+    assert (worktree / ".git").read_text().startswith("gitdir:")
     assert not list(spec.home.rglob("t1")), "nothing lands in the private home"
 
 
