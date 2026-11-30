@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 import {
+  KEY_HOST_CHANGED,
   emptyForm,
   fmtContext,
   formOf,
   isOpencodeModel,
+  keyFollowsNewHost,
   modelRef,
+  originOf,
   providerBody,
   readableError,
   type ProviderForm,
@@ -47,6 +50,30 @@ describe("providerBody", () => {
     expect("body" in both && both.body.clear_key).toBe(undefined);
     const fresh = providerBody(form({ clearKey: true }), true);
     expect("body" in fresh && fresh.body.clear_key).toBe(undefined);
+  });
+
+  it("keeps a stored key only while the URL stays on its host", () => {
+    const stored = { base_url: "https://example.com/v1", has_key: true };
+    // Another path, an explicit default port or a capital letter is the same host.
+    for (const baseUrl of ["https://example.com/other", "https://EXAMPLE.com:443/v1"]) {
+      expect("body" in providerBody(form({ baseUrl }), false, stored)).toBe(true);
+    }
+    // Another host, scheme or port: the key is typed again or removed.
+    for (const baseUrl of [
+      "https://evil.example/v1",
+      "http://example.com/v1",
+      "https://example.com:8443/v1",
+    ]) {
+      expect(keyFollowsNewHost(form({ baseUrl }), stored)).toBe(true);
+      expect(providerBody(form({ baseUrl }), false, stored)).toEqual({ error: KEY_HOST_CHANGED });
+      expect("body" in providerBody(form({ baseUrl, apiKey: "k2" }), false, stored)).toBe(true);
+      expect("body" in providerBody(form({ baseUrl, clearKey: true }), false, stored)).toBe(true);
+    }
+    // No stored key, nothing to follow.
+    const keyless = { base_url: "https://example.com/v1", has_key: false };
+    expect(keyFollowsNewHost(form({ baseUrl: "https://evil.example/v1" }), keyless)).toBe(false);
+    expect(originOf("not a url")).toBe(null);
+    expect(originOf("ftp://example.com")).toBe(null);
   });
 
   it("sends the name only when creating", () => {

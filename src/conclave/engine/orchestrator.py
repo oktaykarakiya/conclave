@@ -875,7 +875,7 @@ class Orchestrator:
                     worktree, setup_cmd,
                     timeout_seconds=config.execution.setup_timeout_seconds,
                     cancel_event=cancel_event,
-                    sandbox=task_sandbox(config, self._home, project.id),
+                    sandbox=task_sandbox(config, self._home, project.id, task_id=task.id),
                 )
                 # A setup stopped by a cancel did not fail.
                 if cancel_event is not None and cancel_event.is_set():
@@ -1563,7 +1563,9 @@ class Orchestrator:
                             gate = await run_tests(
                                 worktree, cmd, timeout_seconds=gate_timeout,
                                 cancel_event=cancel_event,
-                                sandbox=task_sandbox(config, self._home, project.id),
+                                sandbox=task_sandbox(
+                                    config, self._home, project.id, task_id=task.id
+                                ),
                             )
                             # Cooperative cancellation — no infra re-run, next command or
                             # failed attempt once cancelled while the gate ran.
@@ -1581,7 +1583,9 @@ class Orchestrator:
                                     gate = await run_tests(
                                         worktree, cmd, timeout_seconds=gate_timeout,
                                         cancel_event=cancel_event,
-                                        sandbox=task_sandbox(config, self._home, project.id),
+                                        sandbox=task_sandbox(
+                                            config, self._home, project.id, task_id=task.id
+                                        ),
                                     )
                                     if cancel_event is not None and cancel_event.is_set():
                                         return await self._finish_cancelled(
@@ -1990,7 +1994,7 @@ class Orchestrator:
             test_command,
             timeout_seconds=gate_timeout,
             cancel_event=cancel_event,
-            sandbox=task_sandbox(config, self._home, task.project_id),
+            sandbox=task_sandbox(config, self._home, task.project_id, task_id=task.id),
         )
         if gate.outcome == "cancelled":
             return _Baseline(target_branch, test_command)

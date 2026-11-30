@@ -3276,3 +3276,10 @@ async def test_setup_and_gate_run_in_the_sandbox_when_an_opencode_agent_takes_pa
         assert sandboxes == {SandboxSpec(root=home / "projects" / project.id / "sandbox")}
     else:
         assert sandboxes == {None}
+    # The task keeps its sandbox when its opencode seat goes: that worker's code stays in it.
+    from conclave.config import ConclaveConfig
+    from conclave.providers.sandbox import task_sandbox
+
+    claude_only = ConclaveConfig.model_validate({"execution": {"target_branch": "main"}})
+    kept = task_sandbox(claude_only, home, project.id, task_id=claimed.id)
+    assert (kept is not None) is opencode_seat

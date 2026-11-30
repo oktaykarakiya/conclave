@@ -178,7 +178,7 @@ async def _run_sandboxed(
     sandbox: SandboxSpec,
 ) -> tuple[int, str]:
     """:func:`run_shell` in the worker sandbox *sandbox*."""
-    problem = await asyncio.to_thread(check_available)
+    problem = await asyncio.to_thread(check_available, sandbox.network)
     if problem is None:
         try:
             argv = await asyncio.to_thread(

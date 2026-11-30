@@ -187,13 +187,13 @@ class EngineCheck:
     problem: str | None = None
 
 
-_CHECKS: dict[tuple[str, float], EngineCheck] = {}
+_CHECKS: dict[tuple[str, float, str], EngineCheck] = {}
 
 
 def check_engine(binary: str, spec: SandboxSpec) -> EngineCheck:
     """Whether *binary* is opencode 2 or later and runs in the sandbox *spec* (blocking: callers
-    run it in a thread; cached per binary and modification time). The version is read inside the
-    sandbox, so the check also proves the sandbox starts."""
+    run it in a thread; cached per binary, modification time and network). The version is read
+    inside the sandbox, so the check also proves the sandbox starts."""
     path = shutil.which(binary) if not os.path.isabs(binary) else binary
     if path is None or not os.path.isfile(path):
         return EngineCheck(
@@ -205,10 +205,10 @@ def check_engine(binary: str, spec: SandboxSpec) -> EngineCheck:
             ),
         )
     real = os.path.realpath(path)
-    key = (real, os.path.getmtime(real))
+    key = (real, os.path.getmtime(real), spec.network)
     if key in _CHECKS:
         return _CHECKS[key]
-    sandbox_problem = check_available()
+    sandbox_problem = check_available(spec.network)
     if sandbox_problem is not None:
         return EngineCheck(
             binary=real, problem=f"the worker sandbox cannot start: {sandbox_problem}"

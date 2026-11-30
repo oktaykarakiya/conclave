@@ -35,7 +35,8 @@ merge it (turn on **auto-merge** in Settings to let it merge itself).
   endpoints (vLLM, llama.cpp, a hosted API) with their models and keys; a key is stored in
   Conclave's database and never shown again. opencode workers, and the setup and test commands
   of a task they take part in, run in a bubblewrap sandbox: system folders read-only, the task's
-  worktree writable, a private home folder, git read-only, and nothing else of your machine.
+  worktree writable, a private home folder, git read-only, a network of its own (the internet,
+  none of your machine's services), and nothing else of your machine.
 - **Repo intelligence** — repo context comes from the project's `AGENTS.md`, `CONCLAVE.md` or
   `CLAUDE.md`, sent to each agent once — no separate onboarding/analysis step.
 - **Grounded verification + green-gate** — reviewer/security/tester verdicts must cite evidence that
@@ -55,7 +56,8 @@ merge it (turn on **auto-merge** in Settings to let it merge itself).
 - **Python ≥ 3.12** and **git**. (Node ≥ 18 is only needed for frontend development.)
 - Optional, for `opencode/` models: **opencode 2** or later (set `CONCLAVE_OPENCODE_BIN`, or put
   it at `$CONCLAVE_HOME/engines/opencode/current/opencode`; else `opencode` on `PATH`) and
-  **bubblewrap** (`bwrap`, Linux, with unprivileged user namespaces).
+  **bubblewrap** (`bwrap`, Linux, with unprivileged user namespaces) and **passt** (`pasta`, for
+  the sandbox's own network; or set `execution.sandbox_network` to `host`).
 
 ## Quick start
 

@@ -5,10 +5,12 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api } from "../api";
 import {
+  KEY_HOST_CHANGED,
   emptyForm,
   emptyModelRow,
   fmtContext,
   formOf,
+  keyFollowsNewHost,
   modelRef,
   providerBody,
   readableError,
@@ -80,7 +82,7 @@ export function ModelProviders() {
   async function save() {
     if (!editing) return;
     const creating = editing.mode === "create";
-    const out = providerBody(form, creating);
+    const out = providerBody(form, creating, creating ? undefined : stored);
     if ("error" in out) {
       setFormError(out.error);
       return;
@@ -422,6 +424,11 @@ export function ModelProviders() {
               Kept in Conclave's database and never shown again. An opencode worker's commands can
               read it, as they reach the provider with it.
             </span>
+            {editing.mode === "edit" &&
+              formError !== KEY_HOST_CHANGED &&
+              keyFollowsNewHost(form, stored) && (
+                <span className="block text-[11px] text-amber-300">{KEY_HOST_CHANGED}</span>
+              )}
             {stored?.has_key && (
               <label className="flex items-center gap-2 text-xs text-zinc-300">
                 <input

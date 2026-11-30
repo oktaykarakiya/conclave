@@ -135,6 +135,35 @@ class ProviderCreate(ProviderInput):
         return value
 
 
+# Why an update that moves a provider to another host must bring its key (or drop it).
+KEY_HOST_CHANGED = (
+    "the base URL now names another host: enter the API key again, or remove the stored key "
+    "(a stored key is only ever sent to the host it was entered for)"
+)
+
+
+def url_origin(url: str) -> tuple[str, str, int | None]:
+    """The scheme, host and port of *url*, lowercased, with the scheme's default port (pure)."""
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    return scheme, (parts.hostname or "").lower(), port or {"http": 80, "https": 443}.get(scheme)
+
+
+def key_follows_new_host(current: ModelProvider, update: ProviderInput) -> bool:
+    """Whether saving *update* over *current* would keep a stored key for another host: the
+    base URL's scheme, host or port changes and the update neither gives a key nor drops it."""
+    return (
+        current.has_key
+        and update.api_key is None
+        and not update.clear_key
+        and url_origin(current.base_url) != url_origin(update.base_url)
+    )
+
+
 async def provider_uses(db: Database, name: str) -> list[str]:
     """Where the settings use a model of the provider *name*: ``global settings`` and each
     project (by name) whose effective config dispatches with or offers one."""

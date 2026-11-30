@@ -64,3 +64,28 @@ export function diffConfig(before: ConfigDoc, after: ConfigDoc): ConfigDiff {
 export function isEmptyDiff(diff: ConfigDiff): boolean {
   return Object.keys(diff.patch).length === 0 && diff.unset.length === 0;
 }
+
+/** A refused settings save as sentences: FastAPI's 422 list of problems becomes
+ * "<setting>: <message>" each (pydantic's "Value error, " dropped); any other message stays as it
+ * is. Pure. */
+export function settingsErrorText(message: string): string {
+  try {
+    const parsed: unknown = JSON.parse(message);
+    if (Array.isArray(parsed)) {
+      const lines = parsed
+        .map((item: unknown) => {
+          if (!item || typeof item !== "object" || !("msg" in item)) return "";
+          const msg = String(item.msg).replace(/^Value error, /, "");
+          const loc = "loc" in item && Array.isArray(item.loc) ? item.loc : [];
+          const where = loc.filter((part) => part !== "body").join(".");
+          const text = msg.charAt(0).toUpperCase() + msg.slice(1);
+          return where ? `${where}: ${text}` : text;
+        })
+        .filter(Boolean);
+      if (lines.length) return `Not saved. ${lines.join(" ")}`;
+    }
+  } catch {
+    /* not JSON: the message as it is */
+  }
+  return message;
+}

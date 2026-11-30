@@ -46,6 +46,14 @@ os.chdir(cwd)
 os.execvp(argv[0], argv)
 """
 
+# pasta runs what follows its "--" (the network namespace is the real one's job).
+_FAKE_PASTA = f"""#!{sys.executable}
+import os, sys
+args = sys.argv[1:]
+argv = args[args.index("--") + 1:]
+os.execvp(argv[0], argv)
+"""
+
 # MODE: ok | flaky (a dropped connection, then ok) | auth | rate | sleep | old | silent-fail
 _FAKE_OPENCODE = f"""#!{sys.executable}
 import json, os, sys, time
@@ -114,18 +122,22 @@ def fakes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str,
     bins = tmp_path / "bins"
     bins.mkdir()
     bwrap = _script(bins / "bwrap", _FAKE_BWRAP)
+    pasta = _script(bins / "pasta", _FAKE_PASTA)
     engine = tmp_path / "engine"
     engine.mkdir()
     opencode = _script(engine / "opencode", _FAKE_OPENCODE)
     monkeypatch.setenv("CONCLAVE_BWRAP_BIN", str(bwrap))
+    monkeypatch.setenv("CONCLAVE_PASTA_BIN", str(pasta))
     monkeypatch.setenv("CONCLAVE_OPENCODE_BIN", str(opencode))
     monkeypatch.setattr(opencode_cli, "_RETRY_DELAY_S", 0.0)
     sandbox._probe.cache_clear()
+    sandbox._probe_network.cache_clear()
     opencode_cli._CHECKS.clear()
     worktree = tmp_path / "home" / "projects" / "p1" / "worktrees" / "task-1"
     worktree.mkdir(parents=True)
     yield {"worktree": worktree, "record": tmp_path / "record.json", "opencode": opencode}
     sandbox._probe.cache_clear()
+    sandbox._probe_network.cache_clear()
     opencode_cli._CHECKS.clear()
 
 
@@ -264,6 +276,30 @@ async def test_an_old_or_missing_opencode_or_sandbox_does_not_start(
     opencode_cli._CHECKS.clear()
     no_sandbox = await _run(tmp_path, fakes)
     assert no_sandbox.not_started and "the worker sandbox cannot start" in no_sandbox.error
+
+
+async def test_an_isolated_network_without_pasta_does_not_start_and_names_the_fix(
+    tmp_path: Path, fakes: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    monkeypatch.setenv("CONCLAVE_PASTA_BIN", str(tmp_path / "missing" / "pasta"))
+    refused = await _run(tmp_path, fakes)
+    assert refused.not_started and "passt" in (refused.error or "")
+    assert "execution.sandbox_network to host" in (refused.error or "")
+    # On the host's network the sandbox needs no pasta.
+    profile = _profile(tmp_path, fakes)
+    assert profile.opencode is not None
+    host = replace(
+        profile,
+        opencode=replace(
+            profile.opencode, sandbox=SandboxSpec(root=tmp_path / "sbx", network="host")
+        ),
+    )
+    done = await OpencodeCliProvider().run_agent(
+        profile=host, prompt="hi", timeout_seconds=30, cwd=fakes["worktree"]
+    )
+    assert done.ok, done.error
 
 
 async def test_a_dispatch_without_its_target_or_folder_does_not_start(tmp_path: Path) -> None:

@@ -9,7 +9,9 @@ web UI's config forms, so the UI is the sole editor — no hand-edited YAML.
 
 from __future__ import annotations
 
+import os
 from enum import StrEnum
+from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from pydantic import (
@@ -21,6 +23,7 @@ from pydantic import (
     field_validator,
 )
 
+from ..home import conclave_home
 from .graph import WorkflowGraph, check_model
 
 
@@ -131,9 +134,54 @@ class AgentSettings(BaseModel):
         return None if value is None else check_model(value)
 
 
+# Folders of the operator's home that hold logins and keys: no tool folder is one of them, inside
+# one or holds one (``execution.sandbox_tool_paths``).
+SECRET_HOME_FOLDERS = (
+    ".ssh",
+    ".gnupg",
+    ".pki",
+    ".config",
+    ".aws",
+    ".azure",
+    ".kube",
+    ".docker",
+    ".password-store",
+    ".mozilla",
+    ".claude",
+    ".local/share/keyrings",
+    ".local/share/opencode",
+)
+
+
+def refused_tool_path(path: Path, *, home: Path, conclave_home: Path) -> str | None:
+    """Why the worker sandbox must not show the folder *path* (absolute, normalized), or
+    ``None``: the whole system, the operator's home folder or one of its parents, Conclave's own
+    folder (its database holds the provider keys) or a folder of logins and keys
+    (:data:`SECRET_HOME_FOLDERS`), or a folder that holds one of them (pure)."""
+    if path == Path(path.anchor):
+        return "the whole file system"
+    if home.is_relative_to(path):
+        return "your home folder"
+    if conclave_home.is_relative_to(path) or path.is_relative_to(conclave_home):
+        return "Conclave's own folder, whose database holds the provider keys"
+    for name in SECRET_HOME_FOLDERS:
+        secret = home / name
+        if secret.is_relative_to(path) or path.is_relative_to(secret):
+            return f"~/{name}, which holds logins or keys"
+    return None
+
+
 def _check_tool_path(value: str) -> str:
     if not value.startswith(("/", "~")):
         raise ValueError(f"sandbox tool path {value!r} must be absolute (start with / or ~)")
+    path = Path(os.path.normpath(os.path.expanduser(value)))
+    shown = refused_tool_path(path, home=Path.home(), conclave_home=conclave_home())
+    if shown is not None:
+        raise ValueError(
+            f"sandbox tool path {value!r} is refused: it would show every sandboxed worker "
+            f"{shown}. Name the tool's own folder (e.g. "
+            "~/.local/share/fnm/node-versions/v24.21.0/installation)"
+        )
     return value
 
 
@@ -205,7 +253,19 @@ class ExecutionSettings(BaseModel):
             "goes on the sandbox's PATH. The sandbox runs every opencode worker, and the "
             "setup and test commands of a task whose agents include one: the home folder and "
             "everything else outside the system folders, the task's worktree and these folders "
-            "is hidden."
+            "is hidden. Refused: /, the home folder or a parent of it, Conclave's own folder "
+            "and folders of logins and keys (~/.ssh, ~/.config, ...)."
+        ),
+    )
+    sandbox_network: Literal["isolated", "host"] = Field(
+        default="isolated",
+        description=(
+            "The worker sandbox's network. isolated (built-in): its own network, through passt's "
+            "pasta: the internet (the model API, package registries) and DNS, nothing of this "
+            "computer (Conclave's API, local databases, any service on its loopback). host: this "
+            "computer's network, its local services and Conclave's API included, for a "
+            "project whose tests need a local service. A daemon bound to another address than "
+            "the loopback (CONCLAVE_HOST) may still be reached through it, as from the LAN."
         ),
     )
     setup_command: str | None = Field(

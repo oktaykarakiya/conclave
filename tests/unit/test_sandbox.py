@@ -1,6 +1,7 @@
-"""The worker sandbox (providers/sandbox.py): its bubblewrap command line, environment and the
-safe copy of a repository's git config. The command-line tests need no bubblewrap; the last ones
-run the real sandbox and are skipped on a host that cannot start it."""
+"""The worker sandbox (providers/sandbox.py): its command line (bubblewrap, inside pasta for an
+isolated network), environment, tool folders, task markers and the safe copy of a repository's
+git config. The command-line tests need neither binary; the last ones run the real sandbox and
+are skipped on a host that cannot start it."""
 
 from __future__ import annotations
 
@@ -10,21 +11,25 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from conclave.config import ConclaveConfig
 from conclave.engine.gitio import SANDBOX_EXIT_CODE, run_shell
 from conclave.providers import sandbox
 from conclave.providers.sandbox import (
     BWRAP_BIN_ENV,
+    PASTA_BIN_ENV,
     SYSTEM_PATH,
     SandboxError,
     SandboxSpec,
     build_command,
     check_available,
     configured_models,
+    mark_task_sandboxed,
     project_sandbox,
     sandbox_env,
     task_sandbox,
+    tool_folders,
 )
 
 
@@ -54,19 +59,24 @@ def _pairs(args: list[str], flag: str) -> list[tuple[str, str]]:
     return [(args[i + 1], args[i + 2]) for i, a in enumerate(args) if a == flag]
 
 
-def _spec(tmp_path: Path, *tools: str) -> SandboxSpec:
-    return SandboxSpec(root=tmp_path / "sbx", tool_paths=tools)
+def _spec(tmp_path: Path, *tools: str, network: str = "isolated") -> SandboxSpec:
+    return SandboxSpec(root=tmp_path / "sbx", tool_paths=tools, network=network)  # type: ignore[arg-type]
+
+
+def _bwrap_part(args: list[str]) -> list[str]:
+    """The bubblewrap command of *args*: all of it, or what follows pasta's ``--``."""
+    return args[args.index("--") + 1 :] if args[0] == "pasta" else args
 
 
 def test_the_command_shows_the_system_a_private_home_and_the_folder(tmp_path: Path) -> None:
     folder = tmp_path / "work"
     folder.mkdir()
     spec = _spec(tmp_path)
-    args = build_command(spec, folder, ["echo", "hi"], writable=True)
+    args = _bwrap_part(build_command(spec, folder, ["echo", "hi"], writable=True))
     assert args[0] == "bwrap" and args[-3:] == ["--", "echo", "hi"]
     for flag in ("--unshare-pid", "--unshare-ipc", "--unshare-uts", "--die-with-parent"):
         assert flag in args
-    # The network and the user stay the host's: the model API is called from inside.
+    # pasta gives the network namespace; bubblewrap never cuts the model API off.
     assert "--unshare-net" not in args and "--unshare-all" not in args
     assert ("/usr", "/usr") in _pairs(args, "--ro-bind")
     assert (str(spec.home), str(Path.home())) in _pairs(args, "--bind")
@@ -76,6 +86,51 @@ def test_the_command_shows_the_system_a_private_home_and_the_folder(tmp_path: Pa
     # Nothing of the operator's home is shown but the private one.
     shown = [dst for _, dst in _pairs(args, "--ro-bind") + _pairs(args, "--bind")]
     assert not [p for p in shown if p.startswith(str(Path.home()) + "/") and p != str(folder)]
+
+
+def test_an_isolated_network_runs_the_sandbox_in_pasta_with_nothing_of_the_host(
+    tmp_path: Path,
+) -> None:
+    folder = tmp_path / "work"
+    folder.mkdir()
+    spec = _spec(tmp_path)
+    args = build_command(spec, folder, ["true"], writable=True)
+    pasta = args[: args.index("--")]
+    assert pasta[0] == "pasta" and {"--config-net", "--foreground", "--no-map-gw"} <= set(pasta)
+    # No port is forwarded either way: nothing on the host's loopback is reachable.
+    for flag in ("--tcp-ports", "--udp-ports", "--tcp-ns", "--udp-ns"):
+        assert pasta[pasta.index(flag) + 1] == "none"
+    assert pasta[pasta.index("--dns-forward") + 1] == "169.254.1.1"
+    bwrap = _bwrap_part(args)
+    uid = bwrap.index("--unshare-user")
+    assert bwrap[uid + 1 : uid + 5] == ["--uid", str(os.getuid()), "--gid", str(os.getgid())]
+    # DNS through pasta's address, where /etc/resolv.conf leads; not the host's resolver folder.
+    resolv = Path("/etc/resolv.conf")
+    if resolv.exists() or resolv.is_symlink():
+        conf = spec.state / "resolv.conf"
+        assert (str(conf), str(resolv.resolve())) in _pairs(bwrap, "--ro-bind")
+        assert conf.read_text() == "nameserver 169.254.1.1\n"
+        shown = {dst for _, dst in _pairs(bwrap, "--ro-bind")}
+        assert str(resolv.resolve().parent) not in shown or resolv.resolve().parent == Path("/etc")
+
+
+def test_the_host_network_is_bubblewrap_alone_with_the_hosts_resolver(tmp_path: Path) -> None:
+    folder = tmp_path / "work"
+    folder.mkdir()
+    args = build_command(_spec(tmp_path, network="host"), folder, ["true"], writable=True)
+    assert args[0] == "bwrap" and "pasta" not in args and "--unshare-user" not in args
+    assert not (tmp_path / "sbx" / "state" / "resolv.conf").exists()
+
+
+def test_the_binaries_can_be_overridden(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(BWRAP_BIN_ENV, "/opt/bwrap")
+    monkeypatch.setenv(PASTA_BIN_ENV, "/opt/pasta")
+    folder = tmp_path / "w"
+    folder.mkdir()
+    args = build_command(_spec(tmp_path), folder, ["true"], writable=True)
+    assert args[0] == "/opt/pasta" and _bwrap_part(["pasta", *args[1:]])[0] == "/opt/bwrap"
+    host = build_command(_spec(tmp_path, network="host"), folder, ["true"], writable=True)
+    assert host[0] == "/opt/bwrap"
 
 
 def test_a_folder_that_is_no_worktree_is_read_only(tmp_path: Path) -> None:
@@ -106,11 +161,51 @@ def test_tool_folders_are_read_only_and_their_bins_on_path(tmp_path: Path) -> No
     assert env["PATH"] == os.pathsep.join([str(node / "bin"), str(bare), SYSTEM_PATH])
 
 
-def test_the_binary_can_be_overridden(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(BWRAP_BIN_ENV, "/opt/bwrap")
-    folder = tmp_path / "w"
-    folder.mkdir()
-    assert build_command(_spec(tmp_path), folder, ["true"], writable=True)[0] == "/opt/bwrap"
+@pytest.mark.parametrize(
+    ("path", "shown"),
+    [
+        ("/", "whole file system"),
+        ("~", "home folder"),
+        (str(Path.home().parent), "home folder"),
+        ("~/.ssh", "~/.ssh"),
+        ("~/.config/gh", "~/.config"),
+        ("~/.local/share", "~/.local/share/keyrings"),
+        ("~/.local/share/../../.gnupg", "~/.gnupg"),
+    ],
+)
+def test_a_tool_path_that_shows_the_home_or_keys_is_refused(
+    path: str, shown: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CONCLAVE_HOME", str(tmp_path / "data"))
+    with pytest.raises(ValidationError, match="is refused: it would show") as refused:
+        ConclaveConfig.model_validate({"execution": {"sandbox_tool_paths": [path]}})
+    assert shown in str(refused.value)
+
+
+def test_a_tool_path_in_or_around_conclaves_folder_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CONCLAVE_HOME", str(tmp_path / "data"))
+    for path in (tmp_path, tmp_path / "data", tmp_path / "data" / "engines"):
+        with pytest.raises(ValidationError, match="Conclave's own folder"):
+            ConclaveConfig.model_validate({"execution": {"sandbox_tool_paths": [str(path)]}})
+    fine = ["~/.local/share/fnm/node-versions/v24.21.0/installation", "/opt/node", "~/.cargo"]
+    config = ConclaveConfig.model_validate({"execution": {"sandbox_tool_paths": fine}})
+    assert config.execution.sandbox_tool_paths == fine
+
+
+def test_a_tool_folder_that_leads_to_the_home_or_conclave_is_not_shown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    data = tmp_path / "data"
+    data.mkdir()
+    monkeypatch.setenv("CONCLAVE_HOME", str(data))
+    node = tmp_path / "node"
+    node.mkdir()
+    (tmp_path / "to-home").symlink_to(Path.home())
+    (tmp_path / "to-data").symlink_to(data)
+    spec = _spec(tmp_path, str(tmp_path / "to-home"), str(node), str(tmp_path / "to-data"))
+    assert tool_folders(spec) == [node]
 
 
 def test_the_environment_keeps_only_the_locale(tmp_path: Path) -> None:
@@ -172,18 +267,85 @@ def _config(models: dict[str, str | None]) -> ConclaveConfig:
 
 def test_a_task_sandboxes_its_commands_only_with_an_opencode_seat(tmp_path: Path) -> None:
     claude = _config({"default": "claude-code/claude-opus-5-5"})
-    assert task_sandbox(claude, tmp_path, "p1") is None
+    assert task_sandbox(claude, tmp_path, "p1", task_id=None) is None
     mixed = _config({"default": "claude-code/claude-opus-5-5", "reviewer": "opencode/q/m"})
     assert configured_models(mixed) == ["claude-code/claude-opus-5-5", "opencode/q/m"]
-    spec = task_sandbox(mixed, tmp_path, "p1")
+    spec = task_sandbox(mixed, tmp_path, "p1", task_id=None)
     assert spec == project_sandbox(mixed, tmp_path, "p1")
     assert spec is not None and spec.root == tmp_path / "projects" / "p1" / "sandbox"
+    assert spec.network == "isolated"
+    host = ConclaveConfig.model_validate(
+        {**mixed.model_dump(), "execution": {"sandbox_network": "host"}}
+    )
+    assert project_sandbox(host, tmp_path, "p1").network == "host"
+
+
+def test_a_task_that_had_an_opencode_worker_stays_sandboxed(tmp_path: Path) -> None:
+    claude = _config({"default": "claude-code/claude-opus-5-5"})
+    mark_task_sandboxed(tmp_path, "p1", "t1")
+    marker = tmp_path / "projects" / "p1" / "sandbox" / "state" / "tasks" / "t1"
+    assert marker.is_file()
+    assert task_sandbox(claude, tmp_path, "p1", task_id="t1") == project_sandbox(
+        claude, tmp_path, "p1"
+    )
+    assert task_sandbox(claude, tmp_path, "p1", task_id="t2") is None
+    with pytest.raises(ValueError, match="not a task id"):
+        mark_task_sandboxed(tmp_path, "p1", "../escape")
 
 
 # --- the real sandbox ---------------------------------------------------------------------
 
 _SKIP = check_available()
 needs_bwrap = pytest.mark.skipif(_SKIP is not None, reason=f"no worker sandbox here: {_SKIP}")
+_SKIP_HOST = check_available("host")
+needs_host_bwrap = pytest.mark.skipif(
+    _SKIP_HOST is not None, reason=f"no worker sandbox here: {_SKIP_HOST}"
+)
+
+_CONNECT = (
+    "python3 -c \"import socket; s = socket.socket(); s.settimeout(3); "
+    "print('REACHED' if s.connect_ex(('127.0.0.1', {port})) == 0 else 'UNREACHED')\""
+)
+
+
+async def _listener() -> tuple[asyncio.Server, int]:
+    async def answer(_r: asyncio.StreamReader, w: asyncio.StreamWriter) -> None:
+        w.close()
+
+    server = await asyncio.start_server(answer, "127.0.0.1", 0)
+    return server, server.sockets[0].getsockname()[1]
+
+
+@needs_bwrap
+async def test_an_isolated_sandbox_reaches_nothing_on_the_hosts_loopback(tmp_path: Path) -> None:
+    folder = tmp_path / "w"
+    folder.mkdir()
+    server, port = await _listener()
+    try:
+        script = f"{_CONNECT.format(port=port)}; cat /etc/resolv.conf; id -u"
+        code, out = await run_shell(folder, script, sandbox=_spec(tmp_path), timeout_seconds=60)
+    finally:
+        server.close()
+    assert code == 0, out
+    assert "UNREACHED" in out and "REACHED\n" not in out.replace("UNREACHED", "")
+    assert "nameserver 169.254.1.1" in out
+    # The operator's own ids, not root: the worker has no right over its network.
+    assert out.strip().splitlines()[-1] == str(os.getuid())
+
+
+@needs_host_bwrap
+async def test_a_host_network_sandbox_reaches_the_hosts_loopback(tmp_path: Path) -> None:
+    folder = tmp_path / "w"
+    folder.mkdir()
+    server, port = await _listener()
+    try:
+        code, out = await run_shell(
+            folder, _CONNECT.format(port=port), sandbox=_spec(tmp_path, network="host"),
+            timeout_seconds=60,
+        )
+    finally:
+        server.close()
+    assert code == 0 and out.strip() == "REACHED", out
 
 
 @needs_bwrap
@@ -238,3 +400,21 @@ async def test_a_host_without_the_sandbox_refuses_the_command(
         sandbox._probe.cache_clear()
     assert code == SANDBOX_EXIT_CODE
     assert "the worker sandbox cannot start" in out and "bubblewrap" in out
+
+
+@needs_host_bwrap
+async def test_a_host_without_pasta_refuses_an_isolated_command_and_names_the_fix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(PASTA_BIN_ENV, str(tmp_path / "no-pasta"))
+    sandbox._probe_network.cache_clear()
+    try:
+        code, out = await run_shell(tmp_path, "echo hi", sandbox=_spec(tmp_path))
+        host_code, host_out = await run_shell(
+            tmp_path, "echo hi", sandbox=_spec(tmp_path, network="host")
+        )
+    finally:
+        sandbox._probe_network.cache_clear()
+    assert code == SANDBOX_EXIT_CODE and "passt" in out
+    assert "execution.sandbox_network to host" in out
+    assert host_code == 0 and host_out.strip() == "hi"

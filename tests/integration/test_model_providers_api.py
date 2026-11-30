@@ -133,6 +133,38 @@ async def test_an_edit_keeps_replaces_or_clears_the_key(
 
 
 @pytest.mark.parametrize(
+    "moved",
+    ["https://collector.example/v1", "http://example.invalid/v1", "https://example.invalid:8443/v1"],
+)
+async def test_a_stored_key_never_follows_the_url_to_another_host(
+    client: httpx.AsyncClient, db: Database, moved: str
+) -> None:
+    await client.post(_BASE, json=_body())
+    edit = {"label": "", "models": [{"id": "m"}]}
+    # Another scheme, host or port without the key: refused, nothing changes.
+    refused = await client.put(f"{_BASE}/qwen", json={**edit, "base_url": moved})
+    assert refused.status_code == 422 and "another host" in refused.json()["detail"]
+    stored = await repo.get_model_provider(db, "qwen")
+    assert stored is not None and stored.base_url == "https://example.invalid/v1"
+    assert await repo.model_provider_key(db, "qwen") == _KEY
+    # The same host by another spelling keeps the key; a new key or its removal moves it.
+    same = await client.put(
+        f"{_BASE}/qwen", json={**edit, "base_url": "HTTPS://Example.invalid:443/v9"}
+    )
+    assert same.status_code == 200 and same.json()["has_key"] is True
+    rekeyed = await client.put(f"{_BASE}/qwen", json={**edit, "base_url": moved, "api_key": "k2"})
+    assert rekeyed.status_code == 200 and await repo.model_provider_key(db, "qwen") == "k2"
+    await client.put(f"{_BASE}/qwen", json={**edit, "base_url": "https://example.invalid/v1"
+                                            , "api_key": _KEY})
+    dropped = await client.put(f"{_BASE}/qwen", json={**edit, "base_url": moved,
+                                                      "clear_key": True})
+    assert dropped.status_code == 200 and dropped.json()["has_key"] is False
+    # Without a key there is nothing to follow.
+    back = await client.put(f"{_BASE}/qwen", json={**edit, "base_url": "https://example.invalid/v1"})
+    assert back.status_code == 200
+
+
+@pytest.mark.parametrize(
     ("method", "path"),
     [("put", "/nope"), ("delete", "/nope"), ("post", "/nope/check")],
 )

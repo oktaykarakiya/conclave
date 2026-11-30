@@ -181,7 +181,7 @@ class BugFixerController:
             test_command=self._repro_test_command(config, repro),
             timeout_seconds=self._gate_timeout(config),
             cancel_event=cancel_event,
-            sandbox=task_sandbox(config, self._home, project.id),
+            sandbox=task_sandbox(config, self._home, project.id, task_id=None),
         )
 
         if result.outcome == ReproOutcome.reproduced:

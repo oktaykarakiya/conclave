@@ -145,7 +145,13 @@ lands. This guide is model-agnostic usage knowledge; read it once per session be
      them (node from fnm or nvm, uv, a toolchain under your home). Each one's `bin` (or the
      folder itself) goes first on the sandbox's `PATH`. The sandbox runs every opencode worker
      and, in a task whose agents include an opencode one, the setup, baseline and gate commands
-     (see "Engines and model strings").
+     (see "Engines and model strings"). Refused (422): `/`, the home folder or a parent of it,
+     Conclave's own folder and folders of logins and keys (`~/.ssh`, `~/.config`, ...); a folder
+     that leads there through a symlink is not shown.
+   - `execution.sandbox_network` (default `isolated`): the worker sandbox's own network through
+     passt's `pasta`: the internet and DNS, nothing of this computer (Conclave's API, local
+     databases, any service on its loopback). `host` gives it this computer's network, for a
+     project whose tests need a local service; sandboxed workers can then reach Conclave's API.
    - `agent_defaults` (applies to every agent) and `agent_overrides.<agent>`:
      `model`, `effort`, `timeout_minutes`, `max_retries`, `compact_before_start`, `skills`
    - `experimental.planner_enabled`, `experimental.auto_planner_char_threshold` (default `0`: the
@@ -250,7 +256,9 @@ lands. This guide is model-agnostic usage knowledge; read it once per session be
   the registry in Settings → Model providers (REST `GET`/`POST /api/model-providers`, `PUT` and
   `DELETE /api/model-providers/{name}`, `POST /api/model-providers/{name}/check` for a
   connection test); no MCP tool edits it. A provider's key is stored in Conclave's database and
-  never returned: `conclave_list_models` lists the registry with `has_key` only. A provider that
+  never returned: `conclave_list_models` lists the registry with `has_key` only. A stored key
+  never follows the base URL to another scheme, host or port: such an update brings the key
+  again or removes it (else 422). A provider that
   some settings still use cannot be deleted (409 naming them). opencode is found at
   `CONCLAVE_OPENCODE_BIN`, else `$CONCLAVE_HOME/engines/opencode/current/opencode`, else
   `opencode` on `PATH`.
@@ -263,16 +271,20 @@ lands. This guide is model-agnostic usage knowledge; read it once per session be
   of the daemon's reaches it, and opencode loads no config, rule file or plugin of its own (the
   project's rule files reach it in its prompt). The repository's git data is read-only with a
   config of only its `core` settings, so the worker cannot stage, commit or reach a remote's
-  credentials: Conclave commits its changes. Code it wrote runs only there: a task whose agents
-  include an opencode one runs its setup, baseline and gate commands in the same sandbox, with
+  credentials: Conclave commits its changes. Its network is its own (`execution.sandbox_network:
+  isolated`, through passt's `pasta`): the internet, nothing on this computer's loopback, so a
+  worker cannot reach Conclave's API. Code it wrote runs only there: a task whose agents include
+  an opencode one, or that has had an opencode worker, runs its setup, baseline and gate commands
+  in the same sandbox, with
   `.venv/bin` first on `PATH` (a setup command must build the environment from tools the
   sandbox shows: add the folders of node, uv and the like to `execution.sandbox_tool_paths`).
-  Not covered: the network (a worker reaches any host, and its provider sees what it reads), the
-  provider key (its commands can read it from their environment), the repository's own git
-  hooks (they run on the host when Conclave commits), and Claude Code agents of the same task,
-  which run on the host over code an opencode worker wrote. A host where bubblewrap cannot start
-  fails each opencode dispatch with `engine_not_started`, and such a task's setup or gate with
-  exit 126.
+  Not covered: the internet (a worker reaches any host, and its provider sees what it reads), a
+  daemon bound to another address than the loopback (`CONCLAVE_HOST`; reachable through another
+  address of the host, as from the LAN), the provider key (its commands can read it from their
+  environment), the repository's own git hooks (they run on the host when Conclave commits), and
+  Claude Code agents of the same task, which run on the host over code an opencode worker wrote.
+  A host where bubblewrap (or, for an isolated network, pasta) cannot start fails each opencode
+  dispatch with `engine_not_started`, and such a task's setup or gate with exit 126.
 - Any other model string is refused where it is saved, naming the accepted forms: `isError`
   here, `422` over REST, for `agent_defaults`, `agent_overrides.<agent>`, workflow nodes,
   `ui.model_choices` and Store presets and workflows. A workflow node with no `model` inherits.
@@ -718,7 +730,7 @@ add guidance with `conclave_interject_planning_message`, then `conclave_approve_
   the registry, a key the provider refused, a model it does not serve). Its summary quotes the
   cause; the stage it stopped at (the `task.failed` event's `stage`) is marked `failed`. Fix the
   engine (`claude --version`, the login, `CONCLAVE_CLAUDE_BIN`; for opencode Settings → Model
-  providers and its connection check, `CONCLAVE_OPENCODE_BIN`, bubblewrap), then approve it
+  providers and its connection check, `CONCLAVE_OPENCODE_BIN`, bubblewrap, passt), then approve it
   again: retries without a fix would fail the same way, so none are made.
 - A task that fails with reason `no_test_command` had no test command: at once, before any agent
   ran, or at its gate when the command was removed while it ran (nothing was committed). Set

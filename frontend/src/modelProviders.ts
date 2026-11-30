@@ -105,10 +105,37 @@ function urlProblem(raw: string): string | null {
   return null;
 }
 
-/** The body that saves *form*, or the first problem it has. *creating* adds the name. */
+/** Why a stored key cannot stay when the base URL moves to another host (the server's 422). */
+export const KEY_HOST_CHANGED =
+  "The base URL now names another host: enter the API key again, or remove the stored key. A stored key is only ever sent to the host it was entered for.";
+
+/** The scheme, host and port of an http(s) URL (as the browser normalizes them), else null. */
+export function originOf(raw: string): string | null {
+  try {
+    const url = new URL(raw.trim());
+    return url.protocol === "http:" || url.protocol === "https:" ? url.origin : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether saving *form* over *stored* would keep its key for another host: the URL's origin
+ * changes and the form neither gives a key nor removes the stored one. */
+export function keyFollowsNewHost(
+  form: ProviderForm,
+  stored: Pick<ModelProvider, "base_url" | "has_key"> | undefined,
+): boolean {
+  if (!stored?.has_key || form.apiKey.trim() || form.clearKey) return false;
+  const next = originOf(form.baseUrl);
+  return next !== null && next !== originOf(stored.base_url);
+}
+
+/** The body that saves *form*, or the first problem it has. *creating* adds the name; *stored*
+ * is the provider an edit replaces. */
 export function providerBody(
   form: ProviderForm,
   creating: boolean,
+  stored?: Pick<ModelProvider, "base_url" | "has_key">,
 ): { body: ProviderBody } | { error: string } {
   const name = form.name.trim();
   if (creating && !PROVIDER_NAME_RE.test(name)) {
@@ -149,6 +176,7 @@ export function providerBody(
     }
     models.push(entry);
   }
+  if (!creating && keyFollowsNewHost(form, stored)) return { error: KEY_HOST_CHANGED };
   const body: ProviderBody = { label: form.label.trim(), base_url: baseUrl, models };
   if (creating) body.name = name;
   const key = form.apiKey.trim();

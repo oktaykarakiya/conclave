@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { ApiError, api } from "../api";
-import { diffConfig, isEmptyDiff, isPlainObject } from "../configDiff";
+import { diffConfig, isEmptyDiff, isPlainObject, settingsErrorText } from "../configDiff";
 import type { Integrity, Quarantine } from "../types";
 import { ModelProviders } from "../components/ModelProviders";
 import { Badge, Button, Card, Spinner, input } from "../ui";
@@ -184,7 +184,8 @@ export function SettingsView({
     try {
       await saveChanges(config, "cfg", "Settings saved.");
     } catch (e) {
-      setNotice({ kind: "err", text: String(e) });
+      const text = settingsErrorText(e instanceof Error ? e.message : String(e));
+      setNotice({ kind: "err", text });
     } finally {
       setSaving(false);
     }
@@ -200,7 +201,8 @@ export function SettingsView({
       }
       await saveChanges(parsed, "rawcfg", "Raw configuration applied.");
     } catch (e) {
-      setNotice({ kind: "err", text: String(e) });
+      const text = settingsErrorText(e instanceof Error ? e.message : String(e));
+      setNotice({ kind: "err", text });
     } finally {
       setSaving(false);
     }
@@ -517,6 +519,23 @@ export function SettingsView({
             </span>
           </label>
 
+          <label className="block space-y-1">
+            <span className="text-xs font-medium text-zinc-400">Sandbox network</span>
+            <select
+              className={input}
+              value={String(execution.sandbox_network ?? "isolated")}
+              onChange={(e) => updateSection("execution", "sandbox_network", e.target.value)}
+            >
+              <option value="isolated">isolated: the internet, nothing of this computer</option>
+              <option value="host">host: this computer's network and services too</option>
+            </select>
+            <span className="block text-[11px] text-zinc-500">
+              Isolated (default) needs passt (pasta) installed. Choose host only when the tests
+              need a local service such as a database: sandboxed workers can then reach
+              Conclave's own API too.
+            </span>
+          </label>
+
           <label className="block space-y-1 sm:col-span-2">
             <span className="text-xs font-medium text-zinc-400">
               Sandbox tool folders (one per line)
@@ -543,6 +562,8 @@ export function SettingsView({
               one takes part in. It shows the system folders (/usr, /etc, /opt) and these folders
               read-only and the task's worktree writable; your home folder is hidden. List where
               tools live outside the system folders (node, uv): each one's bin goes on PATH.
+              Refused: /, your home folder, Conclave's own folder and folders of logins and keys
+              (~/.ssh, ~/.config).
             </span>
           </label>
 

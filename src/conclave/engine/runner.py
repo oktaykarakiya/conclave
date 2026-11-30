@@ -33,6 +33,7 @@ from ..providers import (
     dispatch_with_quota,
     resolve_dispatch_effort,
 )
+from ..providers.sandbox import mark_task_sandboxed
 from .dispatch_profile import DispatchProfileError, resolve_dispatch_profile
 from .project_rules import ProjectRules, rules_for_dispatch
 
@@ -351,6 +352,10 @@ class AgentRunner:
             )
         except DispatchProfileError as exc:
             return await self._refused(agent, task_id, node_id or agent, str(exc))
+        if profile.opencode is not None and task_id is not None:
+            # From now on the task's setup and test commands run in the sandbox, whatever its
+            # settings become: this worker's code is in its worktree.
+            await asyncio.to_thread(mark_task_sandboxed, self._home, self._project_id, task_id)
         rules = rules_for_dispatch(project_rules, profile) if project_rules is not None else ""
         full_prompt = assemble_prompt(system, repo_knowledge, rules, prompt, skills=skills)
 
