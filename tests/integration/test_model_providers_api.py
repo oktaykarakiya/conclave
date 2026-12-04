@@ -130,8 +130,13 @@ async def test_an_edit_keeps_replaces_or_clears_the_key(
 
     await client.put(f"{_BASE}/qwen", json={**edit, "api_key": "sk-other"})
     assert await repo.model_provider_key(db, "qwen") == "sk-other"
-    both = await client.put(f"{_BASE}/qwen", json={**edit, "api_key": "k", "clear_key": True})
+    both = await client.put(
+        f"{_BASE}/qwen", json={**edit, "api_key": "sk-refused-key", "clear_key": True}
+    )
     assert both.status_code == 422
+    # A refused body never comes back: not the key the model check saw with the rest of it.
+    assert "sk-refused-key" not in both.text
+    assert all(set(e) <= {"loc", "msg", "type"} for e in both.json()["detail"])
     cleared = await client.put(f"{_BASE}/qwen", json={**edit, "clear_key": True})
     assert cleared.json()["has_key"] is False
     assert await repo.model_provider_key(db, "qwen") is None

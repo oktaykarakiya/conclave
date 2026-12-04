@@ -10,7 +10,10 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 
 from .. import __version__
 from ..bootstrap import seed_global_defaults
@@ -344,6 +347,19 @@ class _IdempotencyMiddleware:
         await self._app(scope, receive, _capturing_send)
 
 
+# What a 422 keeps of each refused field: where it is, why, and the error's type. Never what was
+# sent (pydantic's "input", and "ctx", which may quote it): a refused secret, such as a model
+# provider's key, must not come back in the answer or the UI.
+_VALIDATION_ERROR_KEYS = ("loc", "msg", "type")
+
+
+async def _validation_error(_request: Request, exc: Exception) -> JSONResponse:
+    """The 422 of a request that does not validate: each error's location, message and type."""
+    errors = exc.errors() if isinstance(exc, RequestValidationError) else []
+    detail = [{key: e[key] for key in _VALIDATION_ERROR_KEYS if key in e} for e in errors]
+    return JSONResponse(status_code=422, content={"detail": jsonable_encoder(detail)})
+
+
 def create_app(daemon: Daemon, *, manage_lifecycle: bool = True) -> FastAPI:
     """Build the app. When ``manage_lifecycle`` is set, the app connects the DB, seeds
     defaults, and starts workers on startup (and tears down on shutdown). Tests that
@@ -361,6 +377,7 @@ def create_app(daemon: Daemon, *, manage_lifecycle: bool = True) -> FastAPI:
             await daemon.db.close()
 
     app = FastAPI(title="Conclave", version=__version__, lifespan=lifespan)
+    app.add_exception_handler(RequestValidationError, _validation_error)
     app.state.daemon = daemon
     daemon.app = app
     app.include_router(api_router)
