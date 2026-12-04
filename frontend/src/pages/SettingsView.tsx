@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import { ApiError, api } from "../api";
 import { diffConfig, isEmptyDiff, isPlainObject, settingsErrorText } from "../configDiff";
 import type { Integrity, Quarantine } from "../types";
+import { ClaudeCodeToken } from "../components/ClaudeCodeToken";
 import { ModelProviders } from "../components/ModelProviders";
 import { Badge, Button, Card, Spinner, input } from "../ui";
 
@@ -514,7 +515,26 @@ export function SettingsView({
               <span className="block text-[11px] text-zinc-500">
                 On (default): Claude Code workers run without MCP servers, user settings and the
                 plugins they enable, skills and auto-memory, with only the tools a coding task
-                needs. Their commands still run as you and can read your other files.
+                needs. Outside the sandbox their commands still run as you and can read your
+                other files.
+              </span>
+            </span>
+          </label>
+
+          <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-zinc-800/80 bg-zinc-950/60 px-3 py-2 hover:border-zinc-700">
+            <input
+              type="checkbox"
+              checked={Boolean(execution.sandbox_claude_code ?? true)}
+              onChange={(e) => updateSection("execution", "sandbox_claude_code", e.target.checked)}
+              className="mt-0.5 rounded border-zinc-700 bg-zinc-900 text-indigo-600 focus:ring-indigo-500"
+            />
+            <span className="space-y-0.5">
+              <span className="block text-xs text-zinc-300">Sandbox Claude Code workers</span>
+              <span className="block text-[11px] text-zinc-500">
+                On (default for new projects): Claude Code workers and the task's setup and test
+                commands run in the worker sandbox, as opencode workers do, with your home folder
+                (keys, logins, other repositories) hidden. They log in with the token of the
+                Claude Code login card below. Off: they run on this computer as you.
               </span>
             </span>
           </label>
@@ -558,10 +578,11 @@ export function SettingsView({
               placeholder={"~/.local/node\n~/.local/share/uv"}
             />
             <span className="block text-[11px] text-zinc-500">
-              opencode workers run in a sandbox, and so do the setup and test commands of a task
-              one takes part in. It shows the system folders (/usr, /etc, /opt) and these folders
-              read-only and the task's worktree writable; your home folder is hidden. List where
-              tools live outside the system folders (node, uv): each one's bin goes on PATH.
+              opencode workers run in a sandbox, Claude Code workers too when sandboxed, and so
+              do their tasks' setup and test commands. It shows the system folders (/usr, /etc,
+              /opt) and these folders read-only and the task's worktree writable; your home folder
+              is hidden. List where tools live outside the system folders (node, uv): each one's
+              bin goes on PATH.
               Refused: /, your home folder, Conclave's own folder and folders of logins and keys
               (~/.ssh, ~/.config).
             </span>
@@ -1066,6 +1087,8 @@ export function SettingsView({
           </div>
         )}
       </Card>
+
+      <ClaudeCodeToken />
 
       <ModelProviders />
 

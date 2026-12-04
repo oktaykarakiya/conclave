@@ -1,6 +1,8 @@
 import type {
   AgentPersona,
   BugCandidate,
+  ClaudeCodeTokenCheck,
+  ClaudeCodeTokenStatus,
   EngineQuotaGate,
   EventRow,
   Integrity,
@@ -430,6 +432,13 @@ export const api = {
     req<{ deleted: string }>("DELETE", `/api/model-providers/${encodeURIComponent(name)}`),
   checkModelProvider: (name: string) =>
     req<ProviderCheck>("POST", `/api/model-providers/${encodeURIComponent(name)}/check`),
+  claudeCodeToken: () => req<ClaudeCodeTokenStatus>("GET", "/api/engines/claude-code/token"),
+  saveClaudeCodeToken: (token: string) =>
+    req<ClaudeCodeTokenStatus>("PUT", "/api/engines/claude-code/token", { token }),
+  deleteClaudeCodeToken: () =>
+    req<ClaudeCodeTokenStatus>("DELETE", "/api/engines/claude-code/token"),
+  checkClaudeCodeToken: () =>
+    req<ClaudeCodeTokenCheck>("POST", "/api/engines/claude-code/token/check"),
 
   // Context Compaction
   compactTask: (taskId: string) =>

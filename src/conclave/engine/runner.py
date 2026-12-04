@@ -2,8 +2,10 @@
 
 Each dispatch's profile comes from the engine its model names
 (:func:`~conclave.engine.dispatch_profile.resolve_dispatch_profile`): the fixed ``claude-code``
-profile with the per-agent model and effort, or an opencode model's registry provider and worker
-sandbox. A model whose provider is not in the registry does not start (``not_started``). The
+profile with the per-agent model and effort (in the worker sandbox, with the stored Claude Code
+token, under ``execution.sandbox_claude_code``), or an opencode model's registry provider and
+worker sandbox. A model whose provider is not in the registry, or a sandboxed Claude Code model
+without a stored token, does not start (``not_started``). The
 runner assembles the full prompt (persona + repo knowledge + project rules + task), invokes
 the provider through the usage-limit wait (:func:`~conclave.providers.dispatch_with_quota`),
 records usage, and emits dispatch/result events. The project rules are chosen per dispatch, for
@@ -352,7 +354,7 @@ class AgentRunner:
             )
         except DispatchProfileError as exc:
             return await self._refused(agent, task_id, node_id or agent, str(exc))
-        if profile.opencode is not None and task_id is not None:
+        if (profile.opencode is not None or profile.sandbox is not None) and task_id is not None:
             # From now on the task's setup and test commands run in the sandbox, whatever its
             # settings become: this worker's code is in its worktree.
             await asyncio.to_thread(mark_task_sandboxed, self._home, self._project_id, task_id)

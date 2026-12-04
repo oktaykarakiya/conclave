@@ -12,7 +12,9 @@ An ``isolated`` profile (the default; ``execution.worker_isolation``) also keeps
 own Claude Code setup out of the dispatch, limits it to the built-in tools a coding task needs
 and turns off background tasks and native rule-file loading (see ``_ISOLATION_ARGS``,
 ``ISOLATED_WORKER_TOOLS`` and ``_ISOLATION_ENV``), in a way no settings file can undo
-(``_isolation_settings``).
+(``_isolation_settings``). A ``sandbox`` profile (``execution.sandbox_claude_code``) runs in the
+worker sandbox and logs in with Conclave's stored Claude Code token (``_SANDBOX_ENV``,
+:class:`ClaudeSandbox`).
 
 ``build_invocation`` is pure and the most heavily tested function here.
 """
@@ -100,6 +102,19 @@ _ISOLATION_ENV: dict[str, str] = {
 }
 
 
+# A worker in the sandbox (``execution.sandbox_claude_code``): its login is Conclave's stored
+# token (``CLAUDE_CODE_OAUTH_TOKEN``, set from ``ClaudeSandbox.token``), and its binary is the
+# host's, shown read-only, so it never updates itself (a download into the private home would
+# change nothing Conclave runs). Its shell commands, hooks and MCP servers get the environment
+# without credentials (Claude Code's subprocess scrub, which on Linux also gives each command a
+# PID namespace of its own, so none reads the CLI's environment through /proc).
+TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
+_SANDBOX_ENV: dict[str, str] = {
+    "DISABLE_AUTOUPDATER": "1",
+    "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1",
+}
+
+
 def _isolation_settings(extra_env: Mapping[str, str]) -> str:
     """The isolation variables as inline ``--settings`` JSON (``{"env": {...}}``, no file).
 
@@ -131,6 +146,17 @@ class OpencodeTarget:
 
 
 @dataclass(frozen=True)
+class ClaudeSandbox:
+    """Where a sandboxed Claude Code dispatch runs (``execution.sandbox_claude_code``): the
+    project's worker sandbox, whether the dispatch's folder is writable (a task worktree) and
+    the stored Claude Code token it logs in with."""
+
+    spec: SandboxSpec
+    writable: bool = True
+    token: str | None = field(default=None, repr=False)  # sensitive: the stored token
+
+
+@dataclass(frozen=True)
 class ResolvedProfile:
     """A fully-resolved dispatch spec (profile defaults overlaid with agent overrides
     and the resolved secret value)."""
@@ -150,6 +176,8 @@ class ResolvedProfile:
     resume_session_id: str | None = None
     # Set for a model on opencode (opencode/<provider>/<model>): its provider and sandbox.
     opencode: OpencodeTarget | None = None
+    # Set for a Claude Code model in the worker sandbox (execution.sandbox_claude_code).
+    sandbox: ClaudeSandbox | None = None
 
 
 @dataclass(frozen=True)
@@ -165,7 +193,8 @@ def build_invocation(profile: ResolvedProfile) -> Invocation:
     ``--settings`` (when ``profile.isolated``), ``--resume <id>`` (when
     ``profile.resume_session_id`` is set), then ``--model``/``--effort`` (flag mode). Without
     isolation or a session to resume nothing is added, so the args and environment are exactly
-    those of a profile that predates them.
+    those of a profile that predates them. A sandboxed profile adds no argument: its login and
+    switches (``_SANDBOX_ENV``) are environment only, a secret never on the command line.
     """
     args: list[str] = [*profile.cli_flags, *_BASE_ARGS]
     env: dict[str, str] = {}
@@ -173,6 +202,10 @@ def build_invocation(profile: ResolvedProfile) -> Invocation:
     if profile.isolated:
         args += [*_ISOLATION_ARGS, "--settings", _isolation_settings(profile.extra_env)]
         env.update(_ISOLATION_ENV)
+    if profile.sandbox is not None:
+        env.update(_SANDBOX_ENV)
+        if profile.sandbox.token:
+            env[TOKEN_ENV] = profile.sandbox.token
     if profile.resume_session_id:
         args += ["--resume", profile.resume_session_id]
 

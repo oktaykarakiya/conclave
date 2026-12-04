@@ -780,6 +780,43 @@ CREATE TABLE model_providers (
 );
 """
 
+# Migration 18 — Claude Code workers run in the worker sandbox (execution.sandbox_claude_code,
+# built-in on): a data step keeps every project attached before it on the host, as it ran, until
+# the operator switches it on (see _claude_code_on_the_host).
+_SQL_018 = """
+INSERT OR IGNORE INTO pending_data_migrations(version) VALUES (18);
+"""
+
+
+async def _claude_code_on_the_host(conn: Any) -> None:
+    """v18: store ``execution.sandbox_claude_code: false`` in the config of every project that
+    has none, so an upgrade moves no project's Claude Code workers, or its setup and test
+    commands, into the sandbox: those may need tools and services of the host that the sandbox
+    hides. Projects attached later inherit the built-in (on). A stored config that is not a JSON
+    object is left as it is."""
+    cur = await conn.execute("SELECT id, config_json FROM projects")
+    changed = 0
+    for proj in list(await cur.fetchall()):
+        stored = _json_object(proj["config_json"])
+        if stored is None:
+            logger.warning("project %s: stored config is not a JSON object; left as is", proj["id"])
+            continue
+        execution = stored.get("execution")
+        if execution is None:
+            execution = stored["execution"] = {}
+        if not isinstance(execution, dict):
+            logger.warning("project %s: stored execution is not an object; left as is", proj["id"])
+            continue
+        if "sandbox_claude_code" in execution:
+            continue
+        execution["sandbox_claude_code"] = False
+        await conn.execute(
+            "UPDATE projects SET config_json = ? WHERE id = ?", (json.dumps(stored), proj["id"])
+        )
+        changed += 1
+    logger.info("projects keeping Claude Code workers on the host: %d", changed)
+
+
 MIGRATIONS: list[Migration] = [
     Migration(version=1, name="initial_schema", sql=_SQL_001),
     Migration(version=2, name="add_ai_enriched_to_repo_knowledge", sql=_SQL_002),
@@ -813,4 +850,10 @@ MIGRATIONS: list[Migration] = [
         run=_builtin_presets_without_auto_merge,
     ),
     Migration(version=17, name="model_provider_registry", sql=_SQL_017),
+    Migration(
+        version=18,
+        name="claude_code_on_the_host_for_existing_projects",
+        sql=_SQL_018,
+        run=_claude_code_on_the_host,
+    ),
 ]

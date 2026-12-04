@@ -31,6 +31,7 @@ from conclave.config import (
     save_project_config,
     workflow_templates,
 )
+from conclave.config import models as config_models
 from conclave.db import Database, Project, StoreItemKind
 from conclave.db import repositories as repo
 from conclave.db.migrations import MIGRATIONS
@@ -654,6 +655,13 @@ EXPECTED_DELTAS: dict[str, dict[str, Any]] = {
 }
 
 
+def _after_v18(delta: dict[str, Any]) -> dict[str, Any]:
+    """*delta* as the later migration 18 leaves it: the project's Claude Code workers kept on the
+    host (``execution.sandbox_claude_code: false``)."""
+    execution = {**delta.get("execution", {}), "sandbox_claude_code": False}
+    return {**delta, "execution": execution}
+
+
 async def _connect(path: Path) -> Database:
     database = Database(path)
     await database.connect()
@@ -726,7 +734,7 @@ async def test_migration_13_rewrites_stored_configs_to_minimal_deltas(
         for name, pid in ids.items():
             project = await repo.get_project(database, pid)
             assert project is not None
-            assert project.config == EXPECTED_DELTAS[name], name
+            assert project.config == _after_v18(EXPECTED_DELTAS[name]), name
             effective = await resolve_project_config(database, project)
             assert effective == effective_before[name], name
             assert await _merge_branch(database, pid) == legacy_branches[name], name
@@ -737,8 +745,13 @@ async def test_migration_13_rewrites_stored_configs_to_minimal_deltas(
             LEGACY_ROWS["frozen"]
         )  # the legacy built-in + stored config too
         rows = await _raw_rows(database)
-        for pid in left_alone:  # corrupt or invalid: left as it is
-            assert rows[pid] == rows_before[pid]
+        for pid in left_alone:  # corrupt or invalid: migration 13 leaves it as it is
+            branch, raw = rows_before[pid]
+            if raw.startswith("{not"):
+                assert rows[pid] == rows_before[pid]
+            else:  # migration 18 still keeps an invalid project's Claude Code on the host
+                assert rows[pid][0] == branch
+                assert json.loads(rows[pid][1]) == _after_v18(json.loads(raw))
         assert "5 of 8 rewritten" in caplog.text
     finally:
         await database.close()
@@ -751,6 +764,9 @@ async def test_migration_13_rewrites_stored_configs_to_minimal_deltas(
         await database.execute("INSERT INTO pending_data_migrations(version) VALUES (13)")
     finally:
         await database.close()
+    # With the built-in of execution.sandbox_claude_code as it ships (on), migration 18's false is
+    # a delta the step keeps (the suite turns the built-in off, which would make it none).
+    monkeypatch.setattr(config_models, "SANDBOX_CLAUDE_CODE_BUILTIN", True)
     database = await _connect(path)  # and running the step again changes nothing
     try:
         assert await _raw_rows(database) == rows

@@ -193,6 +193,12 @@ SandboxToolPath = Annotated[
 ]
 
 
+# The built-in value of ``execution.sandbox_claude_code``: Claude Code workers in the worker
+# sandbox. Read at each validation (the test suite runs Claude Code on the host unless a test
+# turns the sandbox on).
+SANDBOX_CLAUDE_CODE_BUILTIN = True
+
+
 class ExecutionSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -240,7 +246,23 @@ class ExecutionSettings(BaseModel):
             "message other sessions, schedule agents, send notifications, start workflows or "
             "leave the worktree) and no background tasks: long commands run in the foreground, "
             "up to the agent's timeout. The repository's project and local settings still apply. "
-            "The worker's commands run as the operator and can read the operator's other files."
+            "Outside the worker sandbox (sandbox_claude_code off) the worker's commands run as "
+            "the operator and can read the operator's other files."
+        ),
+    )
+    sandbox_claude_code: bool = Field(
+        default_factory=lambda: SANDBOX_CLAUDE_CODE_BUILTIN,
+        json_schema_extra={"default": True},
+        description=(
+            "Run Claude Code workers in the worker sandbox, as every opencode worker runs, and "
+            "with them the task's setup and test commands: the system folders, the task's "
+            "worktree, the sandbox tool folders and a private home of the project; the "
+            "operator's home folder (keys, logins, other repositories) and Conclave's own folder "
+            "are hidden. They log in with the Claude Code token of Settings → Claude Code login "
+            "(made by `claude setup-token`), never with the operator's own login; without one "
+            "a dispatch does not start. Off: Claude Code workers and their tasks' commands run "
+            "on the host as the operator. Projects attached before this setting existed keep it "
+            "off until it is switched on."
         ),
     )
     sandbox_tool_paths: list[SandboxToolPath] = Field(
@@ -250,11 +272,11 @@ class ExecutionSettings(BaseModel):
             "Folders the worker sandbox shows read-only, for tools installed outside the system "
             "folders (/usr, /etc, /opt), e.g. ~/.local/share/fnm/node-versions/v24.21.0/"
             "installation for node. Each folder's bin (or the folder itself, when it has none) "
-            "goes on the sandbox's PATH. The sandbox runs every opencode worker, and the "
-            "setup and test commands of a task whose agents include one: the home folder and "
-            "everything else outside the system folders, the task's worktree and these folders "
-            "is hidden. Refused: /, the home folder or a parent of it, Conclave's own folder "
-            "and folders of logins and keys (~/.ssh, ~/.config, ...)."
+            "goes on the sandbox's PATH. The sandbox runs every opencode worker, every Claude "
+            "Code worker under sandbox_claude_code, and the setup and test commands of their "
+            "tasks: the home folder and everything else outside the system folders, the task's "
+            "worktree and these folders is hidden. Refused: /, the home folder or a parent of "
+            "it, Conclave's own folder and folders of logins and keys (~/.ssh, ~/.config, ...)."
         ),
     )
     sandbox_network: Literal["isolated", "host"] = Field(

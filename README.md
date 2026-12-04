@@ -11,10 +11,10 @@ reason at the highest level their model supports, and a green task waits on its 
 merge it (turn on **auto-merge** in Settings to let it merge itself).
 
 > **Two engines.** Every model names its engine: `claude-code/<model>` (e.g.
-> `claude-code/claude-sonnet-5-5`) runs on the **Claude Code** CLI with its own login;
-> `opencode/<provider>/<model>` (e.g. `opencode/qwen/qwen3.8-27b`) runs on **opencode** against a
-> provider you add in **Settings → Model providers**, always inside a sandbox. Any other model
-> string is refused.
+> `claude-code/claude-sonnet-5-5`) runs on the **Claude Code** CLI, by default inside a sandbox
+> with a token of its own (**Settings → Claude Code login**); `opencode/<provider>/<model>` (e.g.
+> `opencode/qwen/qwen3.8-27b`) runs on **opencode** against a provider you add in **Settings →
+> Model providers**, always inside a sandbox. Any other model string is refused.
 
 ## Highlights
 
@@ -26,17 +26,22 @@ merge it (turn on **auto-merge** in Settings to let it merge itself).
   browser. Config lives in SQLite, not YAML files. Single-page-per-tab, responsive (works from your
   phone). Agents always get the whole task request and plan; only diffs and test/setup output are
   capped (the `context` settings), and every cut is marked in the prompt and shown in the Live tab.
-- **A model per agent, on two engines** — each agent's `model` is `claude-code/<model>`, run
-  with your Claude Code login (`claude-code/default` = its own default model), or
-  `opencode/<provider>/<model>`, so a Haiku tester or a self-hosted Qwen reviewer can sit beside
-  an Opus planner. Claude Code workers run isolated by default: no MCP servers, user settings,
-  skills or auto-memory, only the tools a coding task needs.
-- **Your own models, sandboxed** — **Settings → Model providers** keeps OpenAI-compatible
-  endpoints (vLLM, llama.cpp, a hosted API) with their models and keys; a key is stored in
-  Conclave's database and never shown again. opencode workers, and the setup and test commands
-  of a task they take part in, run in a bubblewrap sandbox: system folders read-only, the task's
-  worktree writable (the worker sees it at `/workspace`), a private home folder, git read-only, a network of its own (the internet,
-  none of your machine's services), and nothing else of your machine.
+- **A model per agent, on two engines** — each agent's `model` is `claude-code/<model>`
+  (`claude-code/default` = Claude Code's own default model), or `opencode/<provider>/<model>`, so
+  a Haiku tester or a self-hosted Qwen reviewer can sit beside an Opus planner. Claude Code
+  workers run isolated by default: no MCP servers, user settings, skills or auto-memory, only the
+  tools a coding task needs.
+- **Sandboxed workers** — Claude Code workers (by default; `execution.sandbox_claude_code`) and
+  opencode workers (always), and the setup and test commands of their tasks, run in a bubblewrap
+  sandbox: system folders read-only, the task's worktree writable (the worker sees it at
+  `/workspace`), a private home folder, git read-only, a network of its own (the internet, none of
+  your machine's services), and nothing else of your machine: not your SSH keys, logins or other
+  repositories. Sandboxed Claude Code logs in with a token of its own (`claude setup-token`,
+  pasted into **Settings → Claude Code login**), never with yours. Projects attached before the
+  sandbox existed keep Claude Code on the host until you switch it on.
+- **Your own models** — **Settings → Model providers** keeps OpenAI-compatible endpoints (vLLM,
+  llama.cpp, a hosted API) with their models and keys; a key or token is stored in Conclave's
+  database and never shown again.
 - **Repo intelligence** — repo context comes from the project's `AGENTS.md`, `CONCLAVE.md` or
   `CLAUDE.md`, sent to each agent once — no separate onboarding/analysis step.
 - **Grounded verification + green-gate** — reviewer/security/tester verdicts must cite evidence that
@@ -50,23 +55,29 @@ merge it (turn on **auto-merge** in Settings to let it merge itself).
 
 ## Prerequisites
 
-- **Claude Code** installed and logged in once interactively (`claude`). The launcher finds it on
-  `PATH` or in its default install dirs (`~/.local/bin`, `~/.claude/local`); override with
-  `CONCLAVE_CLAUDE_BIN`.
+- **Claude Code** installed (its native installer puts it in `~/.local/share/claude`). The
+  launcher finds it on `PATH` or in its default install dirs (`~/.local/bin`, `~/.claude/local`);
+  override with `CONCLAVE_CLAUDE_BIN`.
 - **Python ≥ 3.12** and **git**. (Node ≥ 18 is only needed for frontend development.)
+- For the worker sandbox (Linux): **bubblewrap** (`bwrap`, with unprivileged user namespaces) and
+  **passt** (`pasta`, for the sandbox's own network; or set `execution.sandbox_network` to
+  `host`). Without them, turn `execution.sandbox_claude_code` off to run Claude Code workers on
+  the host (opencode workers need the sandbox).
 - Optional, for `opencode/` models: **opencode 2** or later (set `CONCLAVE_OPENCODE_BIN`, or put
-  it at `$CONCLAVE_HOME/engines/opencode/current/opencode`; else `opencode` on `PATH`) and
-  **bubblewrap** (`bwrap`, Linux, with unprivileged user namespaces) and **passt** (`pasta`, for
-  the sandbox's own network; or set `execution.sandbox_network` to `host`).
+  it at `$CONCLAVE_HOME/engines/opencode/current/opencode`; else `opencode` on `PATH`).
 
 ## Quick start
 
-First, log in to Claude Code (one time) — Conclave's agents use that login:
+First, make the token sandboxed Claude Code workers log in with (one time):
 
 ```bash
-claude                          # log in interactively once
-claude -p "say hi"              # optional: smoke-test headless before wiring up Conclave
+claude setup-token              # opens your browser to log in, then prints a one-year token
 ```
+
+Paste it into **Settings → Claude Code login** once Conclave runs (**Check token** tries it).
+Workers never use your own Claude Code login, and do not start without the token. (With
+`execution.sandbox_claude_code` off, they run on the host with your login: run `claude` once to
+log in.)
 
 Then start Conclave:
 
@@ -75,8 +86,8 @@ Then start Conclave:
 # open http://127.0.0.1:8700  (or http://<your-LAN-ip>:8700 from another device)
 ```
 
-Every agent defaults to **Claude Opus 5.5** (`claude-code/claude-opus-5-5`), so your Claude Code
-login is all you need. Change models in the UI (**Config → agent defaults**, or per agent): e.g.
+Every agent defaults to **Claude Opus 5.5** (`claude-code/claude-opus-5-5`), so the token is all
+you need. Change models in the UI (**Config → agent defaults**, or per agent): e.g.
 `claude-code/claude-haiku-5-5` for a tester, or `opencode/<provider>/<model>` once you add a
 provider in **Settings → Model providers** (its tools outside the system folders, such as node,
 go in **Sandbox tool folders**). Any other value is refused. Reasoning effort is automatic unless

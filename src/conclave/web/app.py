@@ -21,6 +21,7 @@ from ..db import repositories as repo
 from ..hot_reload import mount_spa_routes
 from ..runtime import Daemon
 from .api import router as api_router
+from .claude_code_routes import router as claude_code_router
 from .mcp_routes import router as mcp_router
 from .provider_routes import router as provider_router
 from .ws import router as ws_router
@@ -349,7 +350,7 @@ class _IdempotencyMiddleware:
 
 # What a 422 keeps of each refused field: where it is, why, and the error's type. Never what was
 # sent (pydantic's "input", and "ctx", which may quote it): a refused secret, such as a model
-# provider's key, must not come back in the answer or the UI.
+# provider's key or the Claude Code token, must not come back in the answer or the UI.
 _VALIDATION_ERROR_KEYS = ("loc", "msg", "type")
 
 
@@ -382,6 +383,7 @@ def create_app(daemon: Daemon, *, manage_lifecycle: bool = True) -> FastAPI:
     daemon.app = app
     app.include_router(api_router)
     app.include_router(provider_router)
+    app.include_router(claude_code_router)
     app.include_router(mcp_router)
     app.include_router(ws_router)
     app.add_middleware(_IdempotencyMiddleware, daemon=daemon)

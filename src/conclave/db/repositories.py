@@ -2114,6 +2114,50 @@ async def model_provider_key(db: Database, name: str) -> str | None:
     return str(row["value"]) if row else None
 
 
+# --- the Claude Code token of sandboxed workers ------------------------------
+
+# The secrets row of the token sandboxed Claude Code workers log in with (Settings → Claude Code
+# login, made by `claude setup-token`).
+_CLAUDE_CODE_TOKEN_SECRET = "claude-code:oauth-token"
+
+
+async def claude_code_token(db: Database) -> str | None:
+    """The stored Claude Code token: for a dispatch only, never an answer."""
+    row = await db.fetchone(
+        "SELECT value FROM secrets WHERE name = ?", (_CLAUDE_CODE_TOKEN_SECRET,)
+    )
+    return str(row["value"]) if row else None
+
+
+async def claude_code_token_saved_at(db: Database) -> str | None:
+    """When the stored Claude Code token was saved (``None`` without one); never the token."""
+    row = await db.fetchone(
+        "SELECT created_at FROM secrets WHERE name = ?", (_CLAUDE_CODE_TOKEN_SECRET,)
+    )
+    return str(row["created_at"]) if row else None
+
+
+async def save_claude_code_token(db: Database, token: str) -> str:
+    """Store *token* as the Claude Code token, replacing any other; when it was saved."""
+    ts = now_iso()
+    async with db.transaction() as conn:
+        await conn.execute("DELETE FROM secrets WHERE name = ?", (_CLAUDE_CODE_TOKEN_SECRET,))
+        await conn.execute(
+            "INSERT INTO secrets(id, name, value, created_at) VALUES (?, ?, ?, ?)",
+            (new_id(), _CLAUDE_CODE_TOKEN_SECRET, token, ts),
+        )
+    return ts
+
+
+async def delete_claude_code_token(db: Database) -> bool:
+    """Remove the stored Claude Code token; whether there was one."""
+    async with db._write() as conn:
+        cur = await conn.execute(
+            "DELETE FROM secrets WHERE name = ?", (_CLAUDE_CODE_TOKEN_SECRET,)
+        )
+        return bool(cur.rowcount > 0)
+
+
 # --- interaction logs (agent session ledger) ---------------------------------
 
 _FORBIDDEN_SQL_RE = re.compile(

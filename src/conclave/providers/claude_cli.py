@@ -15,6 +15,12 @@ usage limit found there is reported as ``quota``, not as a timeout.
 
 When one session ends several turns in a stream (a background task that finished after the
 answer wakes it again), their per-turn counts are summed, see :func:`_merge_results`.
+
+A sandboxed profile (``profile.sandbox``, ``execution.sandbox_claude_code``) runs the CLI in the
+worker sandbox (:mod:`.sandbox`), shown its folder at ``/workspace``, with the sandbox's built
+environment and the stored Claude Code token (:func:`check_sandboxed_cli` first proves the binary
+runs there). A run whose login is missing or refused never succeeds as it is, so it is reported
+``not_started`` with the fix (:func:`_login_refusal`).
 """
 
 from __future__ import annotations
@@ -29,14 +35,26 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from ..config.models import refused_tool_path
+from ..home import conclave_home
 from ..procs import stop_process, tagged_env
 from .base import AgentResult, OnChunk, QuotaExhausted, QuotaKind, epoch_to_utc
-from .profiles import ResolvedProfile, build_invocation
+from .profiles import ClaudeSandbox, ResolvedProfile, build_invocation
+from .sandbox import (
+    WORKSPACE,
+    SandboxError,
+    SandboxSpec,
+    build_command,
+    check_available,
+    sandbox_env,
+    spawn,
+)
 
 
 def _build_win_subprocess_kw() -> dict[str, Any]:
@@ -129,19 +147,29 @@ class ClaudeCliProvider:
         cancel_event: asyncio.Event | None = None,
     ) -> AgentResult:
         invocation = build_invocation(profile)
-        # Strip provider-controlled env vars from the parent environment so they
-        # never leak into inherit/flag-mode dispatches. invocation.env reintroduces
-        # them for env-mode profiles.
-        env = {
-            k: v for k, v in os.environ.items() if k not in _PROVIDER_ENV_KEYS
-        }
-        if profile.isolated:
-            env.update(_bash_timeout_env(timeout_seconds))
-        env.update(invocation.env)  # last, so the profile's extra_env wins
-
+        sandbox = profile.sandbox
         # An isolated dispatch's args also carry its isolation variables as inline --settings
         # JSON, which no project or local settings file outranks (profiles._isolation_settings).
         exec_bin, exec_args = _resolve_cli_exec(profile.cli, list(invocation.args))
+        command: list[str] | None = None
+        if sandbox is not None:
+            # The sandbox's environment is built, not inherited: none of the daemon's variables
+            # (its keys, a parent session's identity) reaches the worker. extra_env still wins.
+            timeouts = _bash_timeout_env(timeout_seconds) if profile.isolated else {}
+            env = sandbox_env(sandbox.spec, {**timeouts, **invocation.env}, base=os.environ)
+            prepared = await _sandboxed_command(profile.cli, sandbox, cwd, exec_args)
+            if isinstance(prepared, AgentResult):
+                return prepared
+            command = prepared
+        else:
+            # Strip provider-controlled env vars from the parent environment so they
+            # never leak into inherit/flag-mode dispatches. invocation.env reintroduces
+            # them for env-mode profiles.
+            env = {k: v for k, v in os.environ.items() if k not in _PROVIDER_ENV_KEYS}
+            if profile.isolated:
+                env.update(_bash_timeout_env(timeout_seconds))
+            env.update(invocation.env)  # last, so the profile's extra_env wins
+
         last_result: AgentResult | None = None
         for attempt_idx in range(_CLAUDE_MAX_ATTEMPTS):
             if attempt_idx > 0:
@@ -151,22 +179,10 @@ class ClaudeCliProvider:
                 return AgentResult(ok=False, error="cancelled", cancelled=True)
             # Each run gets a token of its own, set last, by which a stop finds all its processes.
             run_env, token = tagged_env(env)
-            try:
-                proc = await asyncio.create_subprocess_exec(
-                    exec_bin,
-                    *exec_args,
-                    stdin=asyncio.subprocess.PIPE,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.STDOUT,
-                    env=run_env,
-                    cwd=str(cwd) if cwd is not None else None,
-                    start_new_session=True,
-                    **_WIN_SUBPROCESS_KW,
-                )
-            except FileNotFoundError:
-                return AgentResult(ok=False, error=f"CLI not found: {profile.cli!r}")
-            except OSError as exc:  # e.g. not executable (EACCES) or no valid binary (ENOEXEC)
-                return AgentResult(ok=False, error=f"CLI could not be started: {exc}")
+            started = await _start(exec_bin, exec_args, run_env, cwd, command, cli=profile.cli)
+            if isinstance(started, AgentResult):
+                return started
+            proc, stdin_writer, stdout_reader, close_pipes = started
 
             # Everything the run streams. Kept outside drive() so a stopped run can still be
             # parsed; safe to share, since only one coroutine runs at a time.
@@ -177,12 +193,10 @@ class ClaudeCliProvider:
                 p: asyncio.subprocess.Process = proc,
                 parts: list[str] = output,
                 refusals: _RefusalWatch = watch,
+                stdin: asyncio.StreamWriter = stdin_writer,
+                stdout: asyncio.StreamReader = stdout_reader,
+                close: Callable[[], None] = close_pipes,
             ) -> str:
-                assert p.stdin is not None
-                assert p.stdout is not None
-                # Capture narrowed types so mypy sees them inside the inner coroutines.
-                stdin = p.stdin
-                stdout = p.stdout
 
                 async def _read_stdout() -> None:
                     """Consume all stdout chunks, appending to parts and streaming on_chunk. One
@@ -203,8 +217,13 @@ class ClaudeCliProvider:
                 # Run stdin-writing and stdout-reading concurrently so a chatty child
                 # that emits a large volume of stdout while stdin is still being
                 # written cannot fill the OS pipe buffer and deadlock.
-                await asyncio.gather(_send_prompt(stdin, prompt.encode("utf-8")), _read_stdout())
-                await p.wait()
+                try:
+                    await asyncio.gather(
+                        _send_prompt(stdin, prompt.encode("utf-8")), _read_stdout()
+                    )
+                    await p.wait()
+                finally:
+                    close()
                 return "".join(parts)
 
             drive_task = asyncio.create_task(drive())
@@ -227,6 +246,7 @@ class ClaudeCliProvider:
                 with contextlib.suppress(ProcessLookupError):
                     await proc.wait()
                 await _cancel_tasks(drive_task, refusal_task, cancel_wait_task)
+                close_pipes()
                 raise
 
             # --- cancellation won the race ---
@@ -235,6 +255,7 @@ class ClaudeCliProvider:
                 with contextlib.suppress(ProcessLookupError):
                     await proc.wait()
                 await _cancel_tasks(drive_task, refusal_task)
+                close_pipes()
                 return AgentResult(ok=False, error="cancelled", cancelled=True)
 
             # --- drive completed normally ---
@@ -246,6 +267,16 @@ class ClaudeCliProvider:
                 # refused again. The shared dispatch path waits for the reset instead.
                 if last_result.quota is not None:
                     return last_result
+                # Nor is a login that is missing or refused: no run succeeds until it is fixed.
+                refusal = _login_refusal(raw)
+                if refusal is not None:
+                    return last_result.model_copy(
+                        update={
+                            "ok": False,
+                            "error": _login_fix(refusal, sandboxed=sandbox is not None),
+                            "not_started": True,
+                        }
+                    )
                 # Match the outcome only, not the whole stream: tool output in the
                 # transcript (e.g. a test printing ECONNREFUSED) must not re-run the agent.
                 outcome = last_result.error or last_result.text
@@ -264,6 +295,7 @@ class ClaudeCliProvider:
             with contextlib.suppress(ProcessLookupError):
                 await proc.wait()
             await _cancel_tasks(drive_task, refusal_task, cancel_wait_task)
+            close_pipes()
             # A usage limit the run reported before it was stopped is a usage limit, not a
             # timeout: the shared dispatch path waits for the reset and resumes the session.
             stopped = _parse_envelope("".join(output), proc.returncode)
@@ -295,6 +327,214 @@ async def _send_prompt(stdin: asyncio.StreamWriter, data: bytes) -> None:
             raise
     with contextlib.suppress(BrokenPipeError, ConnectionResetError, RuntimeError):
         stdin.close()
+
+
+# A started run: its process, its input, its output (stdout and stderr together) and what
+# closes Conclave's ends of its pipes.
+_Started = tuple[
+    asyncio.subprocess.Process, asyncio.StreamWriter, asyncio.StreamReader, Callable[[], None]
+]
+
+
+def _no_pipes_to_close() -> None:
+    """A host run's pipes belong to its process object, which closes them."""
+
+
+async def _start(
+    exec_bin: str,
+    exec_args: list[str],
+    env: dict[str, str],
+    cwd: Path | None,
+    command: list[str] | None,
+    *,
+    cli: str,
+) -> _Started | AgentResult:
+    """Start one run: the sandbox *command* when given (real OS pipes, :func:`.sandbox.spawn`),
+    else *exec_bin* (the configured *cli*) on the host in *cwd*. A run that cannot start is an
+    ``AgentResult``."""
+    if command is not None:
+        try:
+            spawned = await spawn(command, env=env, stdin=True)
+        except OSError as exc:
+            return AgentResult(
+                ok=False,
+                not_started=True,
+                error=f"the worker sandbox could not be started ({command[0]}): {exc}",
+            )
+        assert spawned.stdin is not None
+        return spawned.proc, spawned.stdin, spawned.stdout, spawned.close
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            exec_bin,
+            *exec_args,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+            env=env,
+            cwd=str(cwd) if cwd is not None else None,
+            start_new_session=True,
+            **_WIN_SUBPROCESS_KW,
+        )
+    except FileNotFoundError:
+        return AgentResult(ok=False, error=f"CLI not found: {cli!r}")
+    except OSError as exc:  # e.g. not executable (EACCES) or no valid binary (ENOEXEC)
+        return AgentResult(ok=False, error=f"CLI could not be started: {exc}")
+    assert proc.stdin is not None
+    assert proc.stdout is not None
+    return proc, proc.stdin, proc.stdout, _no_pipes_to_close
+
+
+async def _sandboxed_command(
+    cli: str, sandbox: ClaudeSandbox, cwd: Path | None, exec_args: list[str]
+) -> list[str] | AgentResult:
+    """The command line of a sandboxed run of *cli* with *exec_args* in *cwd*, shown at
+    :data:`~.sandbox.WORKSPACE`, or why it cannot start (``not_started``): no folder, a binary
+    that is not there, sits in a folder the sandbox must not show or does not run there."""
+    if cwd is None:
+        return AgentResult(
+            ok=False, not_started=True, error="a sandboxed Claude Code dispatch needs a folder"
+        )
+    check = await asyncio.to_thread(check_sandboxed_cli, cli, sandbox.spec)
+    if check.problem is not None:
+        return AgentResult(ok=False, not_started=True, error=check.problem)
+    try:
+        return await asyncio.to_thread(
+            build_command,
+            sandbox.spec,
+            cwd,
+            [check.binary, *exec_args],
+            writable=sandbox.writable,
+            read_only=[Path(check.binary).parent],
+            at=WORKSPACE,
+        )
+    except (OSError, SandboxError) as exc:
+        return AgentResult(
+            ok=False, not_started=True, error=f"the worker sandbox cannot start: {exc}"
+        )
+
+
+@dataclass(frozen=True)
+class SandboxedCliCheck:
+    """What :func:`check_sandboxed_cli` found: the binary's real path and version, or why it
+    cannot run a sandboxed dispatch."""
+
+    binary: str
+    version: str | None = None
+    problem: str | None = None
+
+
+_VERSION_RE = re.compile(r"\b(\d+\.\d+\.\d+)\b")
+_VERSION_TIMEOUT_S = 60.0
+_SANDBOX_CHECKS: dict[tuple[str, float, str, tuple[str, ...]], SandboxedCliCheck] = {}
+
+
+def check_sandboxed_cli(cli: str, spec: SandboxSpec) -> SandboxedCliCheck:
+    """Whether the Claude Code binary *cli* (a path, or a name on the daemon's PATH) runs in the
+    sandbox *spec*: ``claude --version`` inside it, from the folder of its real path shown
+    read-only, which must be one the sandbox may show (blocking: callers run it in a thread;
+    cached per binary, modification time, network and tool folders, which an npm install's
+    node comes from)."""
+    path = cli if os.path.isabs(cli) else shutil.which(cli)
+    if path is None or not os.path.isfile(path):
+        return SandboxedCliCheck(
+            binary=cli,
+            problem=(
+                f"Claude Code was not found ({cli}): install it, or set CONCLAVE_CLAUDE_BIN to "
+                "its binary"
+            ),
+        )
+    real = os.path.realpath(path)
+    folder = Path(real).parent
+    refused = refused_tool_path(
+        folder, home=Path.home().resolve(), conclave_home=conclave_home().resolve()
+    )
+    if refused is not None:
+        return SandboxedCliCheck(
+            binary=real,
+            problem=(
+                f"Claude Code's binary is in {folder}, which the worker sandbox must not show "
+                f"({refused}): install Claude Code with its installer (it puts the binary in "
+                "~/.local/share/claude/versions), or turn execution.sandbox_claude_code off"
+            ),
+        )
+    key = (real, os.path.getmtime(real), spec.network, spec.tool_paths)
+    if key in _SANDBOX_CHECKS:
+        return _SANDBOX_CHECKS[key]
+    problem = check_available(spec.network)
+    if problem is not None:
+        return SandboxedCliCheck(
+            binary=real,
+            problem=(
+                f"the worker sandbox cannot start: {problem}; or turn "
+                "execution.sandbox_claude_code off"
+            ),
+        )
+    try:
+        command = build_command(
+            spec, spec.state, [real, "--version"], writable=False, read_only=[folder]
+        )
+        done = subprocess.run(
+            command,
+            env=sandbox_env(spec, {"DISABLE_AUTOUPDATER": "1"}, base=os.environ),
+            capture_output=True,
+            timeout=_VERSION_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError, SandboxError) as exc:
+        return SandboxedCliCheck(
+            binary=real, problem=f"Claude Code could not start in the worker sandbox: {exc}"
+        )
+    said = (done.stdout + done.stderr).decode("utf-8", errors="replace").strip()
+    match = _VERSION_RE.search(said)
+    if done.returncode != 0 or match is None:
+        first = next((ln.strip() for ln in said.splitlines() if ln.strip()), "")
+        check = SandboxedCliCheck(
+            binary=real,
+            problem=(
+                f"`{real} --version` failed in the worker sandbox (exit {done.returncode}"
+                f"{': ' + first[:_NOT_STARTED_LINE_CHARS] if first else ''}); a Claude Code "
+                "installed with npm needs node's folder in execution.sandbox_tool_paths"
+            ),
+        )
+    else:
+        check = SandboxedCliCheck(binary=real, version=match.group(1))
+    _SANDBOX_CHECKS[key] = check
+    return check
+
+
+# An assistant message's top-level ``error``, and a result's ``api_error``, of a run whose login
+# is refused or missing.
+_LOGIN_ERRORS = frozenset({"authentication_failed"})
+_LOGIN_API_ERRORS = frozenset({"no_credential"})
+
+
+def _login_refusal(raw: str) -> str | None:
+    """The CLI's own words when the run ended because its login is missing or refused (the last
+    assistant message's ``error`` is ``authentication_failed``, or the result's ``api_error`` is
+    ``no_credential``), else ``None``."""
+    scan = _scan_stream(raw, {})
+    result = scan.result or {}
+    api_error = result.get("api_error")
+    api_refused = isinstance(api_error, str) and api_error in _LOGIN_API_ERRORS
+    if scan.error not in _LOGIN_ERRORS and not api_refused:
+        return None
+    said = result.get("result")
+    text = said.strip() if isinstance(said, str) and said.strip() else scan.error_text
+    return text or str(scan.error or api_error)
+
+
+def _login_fix(refusal: str, *, sandboxed: bool) -> str:
+    """Why a run whose login is missing or refused did not start, and the fix."""
+    if sandboxed:
+        return (
+            f"Claude Code refused the stored Claude Code token ({refusal}): run "
+            "`claude setup-token` in a terminal and replace the token in Settings → Claude Code "
+            "login"
+        )
+    return (
+        f"Claude Code is not logged in, or its login was refused ({refusal}): log in by running "
+        "`claude` as the user that runs Conclave"
+    )
 
 
 # The longest first line of a CLI's own output that :func:`_not_started_error` quotes.

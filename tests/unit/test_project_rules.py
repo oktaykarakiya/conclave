@@ -17,8 +17,15 @@ import pytest
 
 from conclave.config import ArgMode
 from conclave.engine import project_rules
-from conclave.engine.project_rules import ProjectRules, read_project_rules, rules_for_dispatch
+from conclave.engine.project_rules import (
+    SANDBOX_NOTE,
+    ProjectRules,
+    read_project_rules,
+    rules_for_dispatch,
+)
 from conclave.providers import ResolvedProfile
+from conclave.providers.profiles import ClaudeSandbox
+from conclave.providers.sandbox import SandboxSpec
 
 _CLAUDE = "claude-code/sonnet"
 _CLAUDE_MDS_OFF = "CLAUDE_CODE_DISABLE_CLAUDE_MDS"
@@ -131,6 +138,22 @@ def test_claude_code_gets_claude_md_when_it_does_not_load_it(
 
     rules = _rules(root, _profile(_CLAUDE, isolated=False))
     assert rules == (_joined(_WORKSPACE, _C) if sent else _WORKSPACE)
+
+
+def test_a_sandboxed_claude_code_worker_chooses_from_its_own_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The daemon's switch does not reach a worker in the sandbox, whose environment is built;
+    # the worker is then told it runs in the sandbox, as an opencode worker is.
+    monkeypatch.setenv(_CLAUDE_MDS_OFF, "1")
+    root = _checkout(tmp_path, {"AGENTS.md": _A, "CLAUDE.md": _C})
+    sandbox = ClaudeSandbox(spec=SandboxSpec(root=tmp_path / "sbx"), token="t")
+
+    isolated = replace(_profile(_CLAUDE), sandbox=sandbox)
+    assert _rules(root, isolated) == _joined(_WORKSPACE, _A, _C, SANDBOX_NOTE)
+    not_isolated = replace(_profile(_CLAUDE, isolated=False), sandbox=sandbox)
+    assert _rules(root, not_isolated) == _joined(_WORKSPACE, _A, SANDBOX_NOTE)
+    assert rules_for_dispatch(ProjectRules(), isolated) == SANDBOX_NOTE
 
 
 def test_the_profile_extra_env_counts(tmp_path: Path) -> None:

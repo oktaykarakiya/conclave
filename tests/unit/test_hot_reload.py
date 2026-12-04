@@ -414,8 +414,14 @@ async def test_dispatches_after_a_hot_reload_run_on_a_router_of_the_reloaded_cod
     kept = _router_of_an_earlier_load()
     daemon = Daemon(db, tmp_path / "home", kept, workers_enabled=False)
     create_app(daemon, manage_lifecycle=False)
+    # Its Claude Code workers run on the host (faked below): the reload restores the shipped
+    # built-in of execution.sandbox_claude_code, which the suite turns off.
     project = await repo.create_project(
-        db, name="demo", path=str(tmp_path), default_branch="main"
+        db,
+        name="demo",
+        path=str(tmp_path),
+        default_branch="main",
+        config={"execution": {"sandbox_claude_code": False}},
     )
 
     assert (await daemon.reload_now())["reloaded"] is True

@@ -361,6 +361,24 @@ export interface ProviderCheck {
   error: string | null;
 }
 
+/** Settings → Claude Code login: whether the sandbox's token is stored (never the token itself). */
+export interface ClaudeCodeTokenStatus {
+  has_token: boolean;
+  saved_at: string | null;
+}
+
+/** One short sandboxed Claude Code request with the stored token, which runs one command. */
+export interface ClaudeCodeTokenCheck {
+  ok: boolean;
+  ms: number;
+  model: string | null;
+  detail: string | null;
+  /** It ran the check's shell command in the sandbox. */
+  ran_command: boolean;
+  /** Whether that command could not read the token (null when it did not run). */
+  token_hidden: boolean | null;
+}
+
 export interface InteractionMessage {
   role: string;
   time?: string;

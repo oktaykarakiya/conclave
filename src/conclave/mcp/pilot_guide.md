@@ -129,25 +129,37 @@ lands. This guide is model-agnostic usage knowledge; read it once per session be
      itself (`CLAUDE_CODE_DISABLE_CLAUDE_MDS=1`): Conclave sends the project's rule files in its
      prompt instead (see "Project rule files" below). Per-machine prompt sections (working
      directory, environment, git status) move into the first user message, so the system prompt
-     is the same in every worktree and caches across dispatches. A worker can still reach the
-     daemon's HTTP API from its shell. It needs Claude Code 2.1.101 or later. A CLI older than
+     is the same in every worktree and caches across dispatches. Outside the worker sandbox a
+     worker can still reach the daemon's HTTP API from its shell. It needs Claude Code 2.1.101 or
+     later. A CLI older than
      2.1.98 rejects a flag, and the dispatch fails with that error in `agent.result.error`;
      2.1.98 to 2.1.100 accept the flags but can delete Claude Code conversation history older
-     than 30 days when user settings are not loaded. What isolation does not cover: the
-     worker's commands run as you and can read any file you can (SSH keys, cloud logins,
-     other repositories, Conclave's database with its secrets), and keys in the daemon's
-     environment reach the worker; per-agent scoped access is planned. To opt out, for a
+     than 30 days when user settings are not loaded. What isolation alone does not cover (with
+     `execution.sandbox_claude_code` off): the worker's commands run as you and can read any
+     file you can (SSH keys, cloud logins, other repositories, Conclave's database with its
+     secrets), and keys in the daemon's environment reach the worker. To opt out, for a
      project whose workers need any of that setup (an MCP server such as Playwright for UI
      tests, a skill), another tool or background tasks, set
      `execution.worker_isolation: false` (§11).
+   - `execution.sandbox_claude_code` (built-in `true`; projects attached before it store
+     `false`): Claude Code workers run in the worker sandbox, as opencode workers do, and so do
+     their task's setup, baseline and gate commands (see "Engines and model strings"). They log
+     in with the token the operator made with `claude setup-token` and stored in Settings →
+     Claude Code login, never with this host's own Claude Code login, and do not start without
+     it: the task fails at once with `engine_not_started` naming the fix (a refused or expired
+     token too). The pilot never handles that token: ask the operator, whose **Check token**
+     there runs one sandboxed request and says whether a worker's commands can read the token.
+     Before switching a project on, list the tools its setup and tests need outside the system
+     folders in `execution.sandbox_tool_paths` and check its gate in the sandbox; a project whose
+     tests need a local service needs `execution.sandbox_network: host`.
    - `execution.sandbox_tool_paths` (default `[]`, at most 20 absolute or `~` paths): the folders
      the worker sandbox shows read-only besides the system folders, for tools installed outside
      them (node from fnm or nvm, uv, a toolchain under your home). Each one's `bin` (or the
-     folder itself) goes first on the sandbox's `PATH`. The sandbox runs every opencode worker
-     and, in a task whose agents include an opencode one, the setup, baseline and gate commands
-     (see "Engines and model strings"). Refused (422): `/`, the home folder or a parent of it,
-     Conclave's own folder and folders of logins and keys (`~/.ssh`, `~/.config`, ...); a folder
-     that leads there through a symlink is not shown.
+     folder itself) goes first on the sandbox's `PATH`. The sandbox runs every opencode worker,
+     every Claude Code worker under `execution.sandbox_claude_code`, and the setup, baseline and
+     gate commands of their tasks (see "Engines and model strings"). Refused (422): `/`, the home
+     folder or a parent of it, Conclave's own folder and folders of logins and keys (`~/.ssh`,
+     `~/.config`, ...); a folder that leads there through a symlink is not shown.
    - `execution.sandbox_network` (default `isolated`): the worker sandbox's own network through
      passt's `pasta`: the internet and DNS, nothing of this computer (Conclave's API, local
      databases, any service on its loopback). `host` gives it this computer's network, for a
@@ -243,7 +255,9 @@ lands. This guide is model-agnostic usage knowledge; read it once per session be
 ### Engines and model strings
 - Every model names its engine: `claude-code/<model>` or `opencode/<provider>/<model>`.
 - **Claude Code** (`claude-code/<model>`, e.g. `claude-code/claude-opus-5-5`, the built-in
-  default, or `claude-code/claude-sonnet-5-5`) runs on the Claude Code CLI with its own login.
+  default, or `claude-code/claude-sonnet-5-5`) runs on the Claude Code CLI: in the worker sandbox
+  with the stored Claude Code token under `execution.sandbox_claude_code` (see below), else on
+  the host with its own login.
   The CLI's aliases (`claude-code/opus`, `claude-code/sonnet`, `claude-code/haiku`,
   `claude-code/default`) are accepted too, but not offered. Under `execution.worker_isolation`
   (on by default) the user settings are not read, so `claude-code/default` is Claude Code's own
@@ -262,7 +276,8 @@ lands. This guide is model-agnostic usage knowledge; read it once per session be
   some settings still use cannot be deleted (409 naming them). opencode is found at
   `CONCLAVE_OPENCODE_BIN`, else `$CONCLAVE_HOME/engines/opencode/current/opencode`, else
   `opencode` on `PATH`.
-- Every opencode worker runs in the **worker sandbox** (bubblewrap, Linux): the system folders
+- Every opencode worker runs in the **worker sandbox** (bubblewrap, Linux), and so does every
+  Claude Code worker of a project with `execution.sandbox_claude_code`: the system folders
   read-only, a private home folder per project (`$CONCLAVE_HOME/projects/<id>/sandbox/home`, kept
   between dispatches) at your home's path, the folders of `execution.sandbox_tool_paths`, and
   its working folder: the task worktree, writable (a planning turn reads the attached checkout,
@@ -270,22 +285,26 @@ lands. This guide is model-agnostic usage knowledge; read it once per session be
   at its real path). Your home folder (keys, logins, other repositories, Conclave's database) does not
   exist in it, nor do `/run`'s sockets or the host's `/tmp`; its environment is built, so no key
   of the daemon's reaches it, and opencode loads no config, rule file or plugin of its own (the
-  project's rule files reach it in its prompt). The repository's git data is read-only with a
+  project's rule files reach it in its prompt; a sandboxed Claude Code worker logs in with the
+  stored Claude Code token, `CLAUDE_CODE_OAUTH_TOKEN` in its environment, and never sees this
+  host's own Claude Code login). The repository's git data is read-only with a
   config of only its `core` settings, so the worker cannot stage, commit or reach a remote's
   credentials: Conclave commits its changes. Its network is its own (`execution.sandbox_network:
   isolated`, through passt's `pasta`): the internet, nothing on this computer's loopback, so a
   worker cannot reach Conclave's API. Code it wrote runs only there: a task whose agents include
-  an opencode one, or that has had an opencode worker, runs its setup, baseline and gate commands
-  in the same sandbox, with
+  an opencode one, whose Claude Code workers are sandboxed, or that has had a sandboxed worker,
+  runs its setup, baseline and gate commands in the same sandbox, with
   `.venv/bin` first on `PATH` (a setup command must build the environment from tools the
   sandbox shows: add the folders of node, uv and the like to `execution.sandbox_tool_paths`).
   Not covered: the internet (a worker reaches any host, and its provider sees what it reads), a
   daemon bound to another address than the loopback (`CONCLAVE_HOST`; reachable through another
   address of the host, as from the LAN), the provider key (its commands can read it from their
-  environment), the repository's own git hooks (they run on the host when Conclave commits), and
-  Claude Code agents of the same task, which run on the host over code an opencode worker wrote.
-  A host where bubblewrap (or, for an isolated network, pasta) cannot start fails each opencode
-  dispatch with `engine_not_started`, and such a task's setup or gate with exit 126.
+  environment, and so is the Claude Code token, though Claude Code strips it from the commands
+  it runs), the repository's own git hooks (they run on the host when Conclave commits), and,
+  with `execution.sandbox_claude_code` off, Claude Code agents of the same task, which run on the
+  host over code an opencode worker wrote. A host where bubblewrap (or, for an isolated network,
+  pasta) cannot start fails each sandboxed dispatch with `engine_not_started`, and such a task's
+  setup or gate with exit 126.
 - Any other model string is refused where it is saved, naming the accepted forms: `isError`
   here, `422` over REST, for `agent_defaults`, `agent_overrides.<agent>`, workflow nodes,
   `ui.model_choices` and Store presets and workflows. A workflow node with no `model` inherits.
@@ -328,7 +347,8 @@ lands. This guide is model-agnostic usage knowledge; read it once per session be
     a duplicate accepted when isolation is off.
   - An opencode worker loads none (Conclave turns its project config and Claude Code
     compatibility off) and gets them all, as an isolated Claude Code worker does, then a note on
-    the sandbox (git is read-only: Conclave commits).
+    the sandbox (git is read-only: Conclave commits). A sandboxed Claude Code worker gets what it
+    would get on the host, then the same note.
 - `CONCLAVE.md` is the Conclave-only rule file: no engine loads it, so every agent gets it from
   Conclave. It is read only when the root has no `AGENTS.md`.
 
@@ -726,11 +746,13 @@ add guidance with `conclave_interject_planning_message`, then `conclave_approve_
 - A task that fails at **baseline** usually means the test or setup command is wrong for the
   target branch — fix the config, not the code.
 - A task that fails with reason `engine_not_started` stopped because its engine exited before it
-  read the task: Claude Code (a wrong or broken binary, a flag it refused, no login), or opencode
+  read the task: Claude Code (a wrong or broken binary, a flag it refused, no login or a refused
+  one; in the sandbox, no stored Claude Code token, or one it refused), or opencode
   (not installed or older than 2, a sandbox that cannot start, a provider or model missing from
   the registry, a key the provider refused, a model it does not serve). Its summary quotes the
   cause; the stage it stopped at (the `task.failed` event's `stage`) is marked `failed`. Fix the
-  engine (`claude --version`, the login, `CONCLAVE_CLAUDE_BIN`; for opencode Settings → Model
+  engine (`claude --version`, the login, `CONCLAVE_CLAUDE_BIN`; for a sandboxed Claude Code
+  worker the operator's token in Settings → Claude Code login; for opencode Settings → Model
   providers and its connection check, `CONCLAVE_OPENCODE_BIN`, bubblewrap, passt), then approve it
   again: retries without a fix would fail the same way, so none are made.
 - A task that fails with reason `no_test_command` had no test command: at once, before any agent

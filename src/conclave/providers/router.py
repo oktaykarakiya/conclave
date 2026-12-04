@@ -1,7 +1,8 @@
 """Per-dispatch engine routing: every model names the engine that runs it.
 
-``claude-code/<model>`` runs on the ``claude`` CLI with ``--model <model>``;
-``claude-code/default`` (or no model at all) passes none, i.e. the logged-in Claude Code default.
+``claude-code/<model>`` runs on the ``claude`` CLI with ``--model <model>`` (in the worker sandbox
+under ``execution.sandbox_claude_code``, ``ResolvedProfile.sandbox``); ``claude-code/default`` (or
+no model at all) passes none, i.e. the logged-in Claude Code default.
 ``opencode/<provider>/<model>`` runs on the ``opencode`` CLI in the worker sandbox, with the
 model provider of the registry the dispatch's profile carries (``ResolvedProfile.opencode``,
 resolved from the database by :mod:`conclave.engine.dispatch_profile`). The settings refuse a
@@ -43,6 +44,11 @@ class Engine(StrEnum):
     opencode = "opencode"
 
 
+def claude_bin() -> str:
+    """The claude binary: ``CONCLAVE_CLAUDE_BIN``, else ``claude`` on PATH (read at each call)."""
+    return os.environ.get("CONCLAVE_CLAUDE_BIN", "claude")
+
+
 def _found(binary: str) -> bool:
     return os.path.isfile(binary) if os.path.isabs(binary) else shutil.which(binary) is not None
 
@@ -50,7 +56,7 @@ def _found(binary: str) -> bool:
 def engine_status() -> dict[str, Any]:
     """Which engines this daemon can dispatch to (binary found on PATH / via override)."""
     bins = {
-        Engine.claude: os.environ.get("CONCLAVE_CLAUDE_BIN", "claude"),
+        Engine.claude: claude_bin(),
         Engine.opencode: opencode_bin(),
     }
     return {
@@ -127,7 +133,8 @@ class EngineRouter:
             if result.model_reported is None:
                 result.model_reported = profile.model
             return result
-        # Claude Code takes model/effort as flags and authenticates via its own login.
+        # Claude Code takes model/effort as flags and authenticates via its own login, or, in
+        # the worker sandbox, with the stored token the profile carries (profile.sandbox).
         claude_profile = replace(
             profile,
             name="claude-code",

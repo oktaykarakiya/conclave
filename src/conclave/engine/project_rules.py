@@ -19,6 +19,9 @@ does not load. Nothing is cut: a file is left out only for an engine that receiv
   ``AGENTS.md``, ``opencode.json`` and ``.opencode/``), as are its Claude Code files, and its
   home is the sandbox's own. So it gets every file from Conclave, as an isolated Claude Code
   worker does, and then :data:`SANDBOX_NOTE`.
+- A Claude Code worker in the worker sandbox (``execution.sandbox_claude_code``) chooses as one on
+  the host does, from the environment the sandbox gives it (built, not the daemon's), and then
+  gets :data:`SANDBOX_NOTE` too.
 - ``CONCLAVE.md`` is read by Conclave only, so it reaches every engine.
 """
 
@@ -139,13 +142,18 @@ SANDBOX_NOTE = (
 
 def rules_for_dispatch(rules: ProjectRules, profile: ResolvedProfile) -> str:
     """The PROJECT RULES of one dispatch of *profile*. On Claude Code the environment decides,
-    as its provider passes these variables: the daemon's own, then the overrides of
-    :func:`~conclave.providers.build_invocation` (isolation, then ``extra_env``). On opencode
-    (``profile.opencode``) every file is sent, then :data:`SANDBOX_NOTE`."""
+    as its provider passes these variables: the daemon's own (none of them in the worker sandbox,
+    whose environment is built), then the overrides of
+    :func:`~conclave.providers.build_invocation` (isolation, then ``extra_env``); a sandboxed
+    worker then gets :data:`SANDBOX_NOTE`. On opencode (``profile.opencode``) every file is sent,
+    then :data:`SANDBOX_NOTE`."""
     if profile.opencode is not None:
         selected = rules.select({_CLAUDE_MDS_OFF: "1"})
-        return f"{selected}\n\n{SANDBOX_NOTE}" if selected else SANDBOX_NOTE
-    return rules.select({**os.environ, **build_invocation(profile).env})
+    elif profile.sandbox is not None:
+        selected = rules.select(build_invocation(profile).env)
+    else:
+        return rules.select({**os.environ, **build_invocation(profile).env})
+    return f"{selected}\n\n{SANDBOX_NOTE}" if selected else SANDBOX_NOTE
 
 
 def _read(path: Path) -> str:

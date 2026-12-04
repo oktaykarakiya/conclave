@@ -1,9 +1,10 @@
 """The worker sandbox: bubblewrap with the system read-only, the command's folder, a private home
 and nothing else of the host.
 
-Every opencode dispatch runs in it, and so do the setup and test commands of a task whose agents
-include an opencode one (:func:`task_sandbox`): code an opencode worker wrote runs there, never
-on the host. What it shows:
+Every opencode dispatch runs in it, every Claude Code dispatch of a project with
+``execution.sandbox_claude_code`` too, and so do the setup and test commands of their tasks
+(:func:`task_sandbox`): code a sandboxed worker wrote runs there, never on the host. What it
+shows:
 
 - the system folders, read-only: ``/usr`` (and ``/bin``, ``/sbin``, ``/lib*`` as the host has
   them: a symlink stays a symlink), ``/etc``, ``/opt``, ``/nix`` and ``/sys``, and the DNS
@@ -265,19 +266,22 @@ def configured_models(config: ConclaveConfig) -> list[str]:
 def task_sandbox(
     config: ConclaveConfig, home: Path, project_id: str, *, task_id: str | None
 ) -> SandboxSpec | None:
-    """The sandbox a task's setup and test commands run in: the project's, when *config*
-    dispatches any opencode model or task *task_id* has had an opencode worker
-    (:func:`mark_task_sandboxed`; its code is in the worktree whatever the settings say now),
-    else ``None``."""
-    if any(model.startswith(OPENCODE_PREFIX) for model in configured_models(config)) or (
-        task_id is not None and _task_marker(home, project_id, task_id).is_file()
+    """The sandbox a task's setup and test commands run in: the project's, when *config* runs
+    its Claude Code workers in the sandbox (``execution.sandbox_claude_code``) or dispatches any
+    opencode model, or task *task_id* has had a sandboxed worker (:func:`mark_task_sandboxed`;
+    its code is in the worktree whatever the settings say now), else ``None``."""
+    if (
+        config.execution.sandbox_claude_code
+        or any(model.startswith(OPENCODE_PREFIX) for model in configured_models(config))
+        or (task_id is not None and _task_marker(home, project_id, task_id).is_file())
     ):
         return project_sandbox(config, home, project_id)
     return None
 
 
 def mark_task_sandboxed(home: Path, project_id: str, task_id: str) -> None:
-    """Record that an opencode worker is dispatched into task *task_id*'s worktree: from then on
+    """Record that a sandboxed worker (opencode, or Claude Code under
+    ``execution.sandbox_claude_code``) is dispatched into task *task_id*'s worktree: from then on
     its setup and test commands run in the sandbox (:func:`task_sandbox`). The marker is in the
     sandbox's state folder, which no sandboxed command sees (blocking, small)."""
     marker = _task_marker(home, project_id, task_id)
