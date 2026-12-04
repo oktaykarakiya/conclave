@@ -82,3 +82,4 @@ cd frontend && npm run build       # build SPA into src/conclave/web/static/
 - `pytest-asyncio` mode is `auto`; `PYTHONPATH=src` (set in pyproject.toml).
 - Filterwarnings: errors on all warnings except `PytestUnraisableExceptionWarning` (benign asyncio subprocess GC race in per-test event loops).
 - SPA logic that runs without React or the DOM lives in pure modules with a `*.test.ts` beside them (e.g. `frontend/src/eventStream.ts`), run by `npx vitest run` in the node environment (no DOM).
+- Inside the worker sandbox (a sandboxed Conclave task on Conclave itself), the tests that start a real worker sandbox skip, since a nested `pasta` finds no `/dev/net/tun` (8 of them: `test_sandbox.py`, `test_claude_code_sandbox.py`). A change to `providers/sandbox.py` or to how a provider runs in it needs a run of the suite on the host as well; say so in the final message.
