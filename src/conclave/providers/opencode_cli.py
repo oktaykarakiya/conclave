@@ -13,7 +13,9 @@ opencode loads nothing of the repository or the operator by itself: no project c
 repository's ``opencode.json``, ``.opencode/`` and ``AGENTS.md``), no Claude Code files
 (``CLAUDE.md``, skills) and no global config or credentials (the sandbox's home is its own);
 Conclave sends the rule files (:mod:`conclave.engine.project_rules`). No update check, model
-catalogue fetch or free models.
+catalogue fetch or free models, and no web search (``permission.websearch: deny``, which also
+takes the tool off the model's list): opencode's search first asks which search service to send
+the query to, a question a headless run cannot answer, so a search ended the whole run failed.
 
 The JSON events: ``step_start``, ``tool_use`` (``part.tool``), ``step_finish`` (``part.tokens``,
 ``part.cost``), ``text`` (``part.text``) and ``error`` (``error.type``, ``message``, ``status``,
@@ -156,6 +158,7 @@ def opencode_config(target: OpencodeTarget) -> dict[str, Any]:
         "model": ref,
         "small_model": ref,
         "enabled_providers": [pid],
+        "permission": {"websearch": "deny"},
         "provider": {
             pid: {
                 "npm": _COMPATIBLE_NPM,

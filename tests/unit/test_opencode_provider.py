@@ -185,6 +185,8 @@ def test_the_config_holds_one_prefixed_provider_with_the_model(tmp_path: Path) -
     assert config["model"] == ref and config["small_model"] == ref
     assert config["enabled_providers"] == [pid]
     assert config["autoupdate"] is False and config["share"] == "disabled"
+    # Web search would ask which service to use, which ends a headless run as failed.
+    assert config["permission"] == {"websearch": "deny"}
     block = config["provider"][pid]
     assert block["npm"] == "@ai-sdk/openai-compatible" and block["name"] == "Qwen"
     # The key is a reference to the environment, never the value.

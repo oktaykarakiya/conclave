@@ -287,8 +287,9 @@ lands. This guide is model-agnostic usage knowledge; read it once per session be
   read-only), which the worker sees at `/workspace` (a short path no model misspells; it is also
   at its real path). Your home folder (keys, logins, other repositories, Conclave's database) does not
   exist in it, nor do `/run`'s sockets or the host's `/tmp`; its environment is built, so no key
-  of the daemon's reaches it, and opencode loads no config, rule file or plugin of its own (the
-  project's rule files reach it in its prompt; a sandboxed Claude Code worker logs in with the
+  of the daemon's reaches it, and opencode loads no config, rule file or plugin of its own and
+  has no web search (its search asks which service to use, which a headless run cannot answer;
+  it still fetches pages) (the project's rule files reach it in its prompt; a sandboxed Claude Code worker logs in with the
   stored Claude Code token, `CLAUDE_CODE_OAUTH_TOKEN` in its environment, and never sees this
   host's own Claude Code login). The repository's git data is read-only with a
   config of only its `core` settings, so the worker cannot stage, commit or reach a remote's
