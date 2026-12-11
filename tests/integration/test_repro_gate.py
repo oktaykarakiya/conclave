@@ -364,3 +364,46 @@ async def test_no_infra_retry_starts_once_cancelled(
     assert result.outcome is ReproOutcome.infra
     await _assert_untouched(db, project, candidate)
     assert not wm.path_for(f"repro-{candidate.id}").exists()
+
+
+async def test_the_setup_command_provisions_the_throwaway_worktree(
+    db: Database, tmp_path: Path
+) -> None:
+    """The project's setup command runs in the repro worktree before its test: a test command
+    that runs from what the setup installs (``.venv/bin/python``) reproduces instead of finding
+    no command (it was ``missing_command``, so a bug sweep never got past its candidates)."""
+    project, config, wm, candidate = await _make(db, tmp_path)
+    setup = f"mkdir -p .venv/bin && ln -s {shlex.quote(sys.executable)} .venv/bin/python"
+    command = f".venv/bin/python -m pytest -q {shlex.quote(_REPRO_PATH)}"
+
+    without = await reproduce_bug(
+        db, EventBus(db), project, config, candidate, ReproTest(path=_REPRO_PATH, body=_FAILING),
+        wm=wm, test_command=command,
+    )
+    assert without.outcome is ReproOutcome.infra
+
+    result = await reproduce_bug(
+        db, EventBus(db), project, config, candidate, ReproTest(path=_REPRO_PATH, body=_FAILING),
+        wm=wm, test_command=command, setup_command=setup,
+    )
+    assert result.outcome is ReproOutcome.reproduced
+    assert not wm.path_for(f"repro-{candidate.id}").exists()
+
+
+async def test_a_failed_setup_is_infra_and_says_why(db: Database, tmp_path: Path) -> None:
+    project, config, wm, candidate = await _make(db, tmp_path)
+    result = await reproduce_bug(
+        db, EventBus(db), project, config, candidate, ReproTest(path=_REPRO_PATH, body=_FAILING),
+        wm=wm, test_command=_pytest_command(_REPRO_PATH),
+        setup_command="echo no index here >&2; exit 3",
+    )
+    assert result.outcome is ReproOutcome.infra
+    stored = await repo.get_bug_candidate(db, candidate.id)
+    assert stored is not None and stored.status is BugStatus.discovered
+    logs = [e.payload for e in await repo.list_events(db, project_id=project.id)
+            if e.type == EventType.log]
+    assert any(
+        p["stage"] == "repro/setup" and "exit 3" in p["message"] and "no index here" in p["message"]
+        for p in logs
+    )
+    assert not wm.path_for(f"repro-{candidate.id}").exists()

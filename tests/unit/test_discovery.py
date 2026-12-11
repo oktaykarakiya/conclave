@@ -175,6 +175,44 @@ async def test_docs_at_the_root_alone_make_no_region(db: Database, tmp_path: Pat
     assert {r.region for r in await repo.list_coverage_regions(db, p.id)} == {"src"}
 
 
+async def test_the_hunter_is_told_the_regions_known_bugs(db: Database, tmp_path: Path) -> None:
+    """A second sweep of a region names the candidates it already has (not the fixed ones, nor
+    another region's), so the hunter looks for another bug instead of rewording a known one."""
+    (tmp_path / "app").mkdir()
+    p = await repo.create_project(db, name="demo", path=str(tmp_path), default_branch="main")
+    prompts: list[str] = []
+
+    class _Recording(_HunterProvider):
+        async def run_agent(self, **kw):  # type: ignore[no-untyped-def,override]
+            prompts.append(kw["prompt"])
+            return await super().run_agent(**kw)
+
+    provider = _Recording(texts=[
+        _candidate_block(
+            file="app/stats.py", symbol="percentile", claim="p=100 raises\nIndexError"
+        ),
+        _candidate_block(file="app/stats.py", symbol="mean", claim="mean([]) divides by zero"),
+    ])
+    fixed = await repo.create_bug_candidate(
+        db, project_id=p.id, fingerprint="fp-fixed", claim="an old fixed bug",
+        file="app/old.py", symbol="g", region="app",
+    )
+    for step in (BugStatus.reproduced, BugStatus.fixing, BugStatus.fixed):
+        await repo.transition_bug_status(db, fixed.id, step)
+    await repo.create_bug_candidate(
+        db, project_id=p.id, fingerprint="fp-elsewhere", claim="a bug in another region",
+        file="lib/x.py", symbol="h", region="lib",
+    )
+
+    await discover_bug(db, EventBus(db), provider, p, ConclaveConfig())
+    await discover_bug(db, EventBus(db), provider, p, ConclaveConfig())
+
+    assert "ALREADY KNOWN" not in prompts[0]
+    assert "- app/stats.py :: percentile: p=100 raises IndexError" in prompts[1]
+    assert "an old fixed bug" not in prompts[1]
+    assert "another region" not in prompts[1]
+
+
 # --- dedupe: a repeat fingerprint is a silent no-op -------------------------
 
 

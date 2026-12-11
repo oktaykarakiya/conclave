@@ -182,6 +182,8 @@ class BugFixerController:
             timeout_seconds=self._gate_timeout(config),
             cancel_event=cancel_event,
             sandbox=task_sandbox(config, self._home, project.id, task_id=None),
+            setup_command=config.execution.setup_command,
+            setup_timeout_seconds=config.execution.setup_timeout_seconds,
         )
 
         if result.outcome == ReproOutcome.reproduced:

@@ -31,7 +31,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 
 from ..config import ConclaveConfig
-from ..db import BugCandidate, Database, Project
+from ..db import BugCandidate, BugStatus, Database, Project
 from ..db import repositories as repo
 from ..events import EventBus, EventType
 from ..providers import Provider, QuotaGate, WaitTracker
@@ -83,9 +83,13 @@ async def discover_bug(
     runner = AgentRunner(
         db, bus, provider, project.id, config, quota_gate=quota_gate, waits=waits, home=home
     )
+    known = [
+        c for c in await repo.list_bug_candidates(db, project.id, limit=_KNOWN_SCAN)
+        if c.region == region.region and c.status != BugStatus.fixed
+    ][:_KNOWN_MAX]
     result = await runner.run(
         agent="hunter",
-        prompt=_hunt_prompt(region.region),
+        prompt=_hunt_prompt(region.region, known),
         worktree=repo_path,
         cancel_event=cancel_event,
     )
@@ -155,6 +159,17 @@ def _fingerprint(file: str | None, symbol: str | None, claim: str) -> str:
     return hashlib.sha256(basis.encode("utf-8")).hexdigest()
 
 
+# The region's known candidates shown to the hunter: the newest of so many rows, at most so many,
+# each claim cut to one line of so many characters.
+_KNOWN_SCAN = 200
+_KNOWN_MAX = 20
+_KNOWN_CLAIM_CHARS = 240
+
+
+def _one_line(text: str) -> str:
+    return " ".join(text.split())
+
+
 # The region of the files at the repository root (not inside a folder).
 ROOT_REGION = "."
 # The file suffixes of source code: a root holding one of them is a hunt region (ROOT_REGION).
@@ -209,15 +224,32 @@ def _is_ignored(name: str, patterns: Sequence[str]) -> bool:
     return any(fnmatchcase(name, pattern) for pattern in patterns)
 
 
-def _hunt_prompt(region: str) -> str:
-    """The region-scoping task body for the hunter; its persona carries the output contract."""
+def _hunt_prompt(region: str, known: Sequence[BugCandidate] = ()) -> str:
+    """The region-scoping task body for the hunter; its persona carries the output contract.
+
+    ``known`` are the region's candidates not yet fixed: the hunter is told them so it hunts for
+    another bug. A known bug reworded is a new fingerprint, so without them a sweep whose
+    reproduction stalls finds the same bug again each cycle.
+    """
     scope = (
         "Scan only the files at the repository root, not those inside its folders"
         if region == ROOT_REGION
         else f"Scan only files under `{region}` and ignore everything outside it"
     )
+    known_block = ""
+    if known:
+        lines = "\n".join(
+            f"- {c.file or region}{' :: ' + c.symbol if c.symbol else ''}: "
+            f"{_one_line(c.claim)[:_KNOWN_CLAIM_CHARS]}"
+            for c in known
+        )
+        known_block = (
+            f"ALREADY KNOWN in this region (do not report these again, however worded; find a "
+            f"different bug, or none):\n{lines}\n\n"
+        )
     return (
         f"REGION: {region}\n\n"
+        f"{known_block}"
         f"Hunt for exactly one real, latent bug confined to this region. {scope}. "
         f"End your reply with the single JSON "
         f"candidate block your persona specifies — or no block at all if you cannot state a "

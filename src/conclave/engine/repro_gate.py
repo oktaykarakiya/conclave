@@ -61,12 +61,15 @@ from ..db import repositories as repo
 from ..events import EventBus, EventType
 from ..providers.sandbox import SandboxSpec
 from .gate import GateResult, run_tests
+from .gitio import run_shell
 from .repro import ReproTest, repro_pathguard
 from .worktree import WorktreeError, WorktreeManager
 
 # Gate outcomes that are toolchain noise rather than evidence about the bug — neither a
 # reproduction nor a dismissal. Mirrors the orchestrator's ENG-7 infra-failure handling.
 _INFRA_OUTCOMES = frozenset({"timed_out", "missing_command"})
+# The end of a failed setup's output that its log event carries.
+_SETUP_TAIL_CHARS = 1500
 
 
 class ReproOutcome(StrEnum):
@@ -106,6 +109,8 @@ async def reproduce_bug(
     asserts_covered_behavior_change: bool = False,
     cancel_event: asyncio.Event | None = None,
     sandbox: SandboxSpec | None = None,
+    setup_command: str | None = None,
+    setup_timeout_seconds: int = 900,
 ) -> ReproResult:
     """Prove (or refute) one ``discovered`` candidate with its synthesized repro test.
 
@@ -117,7 +122,10 @@ async def reproduce_bug(
     caller's heightened-scrutiny signal: when set, a genuine failure routes to a human review
     (``declined_needs_human``) instead of auto-advancing to ``reproduced``. Once
     ``cancel_event`` is set the gate stops: a running test command is killed, no retry starts, and
-    the outcome is ``infra`` with the candidate unchanged.
+    the outcome is ``infra`` with the candidate unchanged. ``setup_command`` (the project's
+    ``execution.setup_command``) provisions the throwaway worktree first, as a task's worktree is,
+    since the test command often runs from what it installs (``.venv/bin/python``); a setup that
+    fails is infra, never evidence.
 
     The throwaway worktree is always cleaned up. The operator's own checkout is never touched.
     """
@@ -150,6 +158,21 @@ async def reproduce_bug(
         return ReproResult(outcome=ReproOutcome.infra, candidate=candidate)
 
     try:
+        if setup_command:
+            rc, out = await run_shell(
+                worktree, setup_command,
+                timeout_seconds=setup_timeout_seconds,
+                cancel_event=cancel_event,
+                sandbox=sandbox,
+            )
+            if cancel_event is not None and cancel_event.is_set():
+                return await _cancelled(bus, project, candidate)
+            if rc != 0:
+                await _log(
+                    bus, project.id, candidate, "setup",
+                    f"repro worktree setup failed (exit {rc}): {out[-_SETUP_TAIL_CHARS:]}",
+                )
+                return ReproResult(outcome=ReproOutcome.infra, candidate=candidate)
         if not _write_repro(worktree, safe_path, repro.body):
             # The guarded path still resolved outside the worktree (belt-and-suspenders) — refuse
             # rather than write through it.
