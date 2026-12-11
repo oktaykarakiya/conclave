@@ -562,3 +562,41 @@ time on 2/3. Behind Opus and Flash on subtle semantics (R1), and slower (6.6–3
 5.8–8.2). The reviewers carried R1: with a weaker panel those two defects could have merged.
 Next: the review seats on qwen, measured on planted defects (a `source_branch` task reviews a
 prepared branch), then the planner seat.
+
+# Run 5 (2026-12-11) — DeepSeek in every seat, replaying R1–R3
+The owner is moving off Claude, so every seat ran `opencode/deepseek/deepseek-flash` (DeepSeek's
+OpenAI-compatible API through the provider registry, opencode 2.4.3 in the worker sandbox, the
+model's default reasoning effort): planner, developer, tester, security, reviewer and every
+conditional reviewer. A stand-in `claude` that fails loudly guarded against any Claude dispatch
+(it was never called). Same specs, bases (062367a, 16d9dd9, 989ab46), gate and hidden tests as
+Runs 1 and 4; the three rounds ran in parallel on a scratch daemon. Harness only: the bench
+setup pins `opentelemetry-api<1.46` (the old bases predate 58f2b0a).
+
+| | R1 task diff | R2 merge task | R3 commit failure |
+|---|---|---|---|
+| hidden tests | 8/8 | 6/6 | 2/2 |
+| attempts / reviewers | 1 / 8 pass | 1 / 8 pass | 1 / 4 pass |
+| planner / developer time | 1.1 / 2.9 min | 1.5 / 2.7 min | 0.9 / 1.6 min |
+| whole task (setup to commit) | 20.2 min | 18.2 min | 10.4 min |
+| tokens in / out / cache read | 277k / 33k / 5.1M | 295k / 34k / 5.2M | 120k / 15k / 1.8M |
+| diff | +620 / −3, 5 files | +479, 4 files | +129 / −1, 2 files |
+
+Cost: $0.33 for all three rounds and every seat (DeepSeek balance $17.38 → $17.05; Conclave
+records no price for registry models). Run 4's Claude seats cost $13.96 for the same three
+rounds; Run 1's Opus developer alone $3.57.
+
+- **R1:** correct on the hidden tests and compares against the merge-base, but seeds its temporary
+  index with `shutil.copyfile`: the racy-clean defect Claude's tester caught in Run 4. Proved by a
+  probe: a file rewritten in the same second at the same size is missing from the diff with
+  `copyfile` and present with `copy2`. All eight DeepSeek reviewers passed it.
+- **R2:** a separate 103-line `engine/task_merge.py` (Opus's Run 1 shape), 9 tests; shares Run 1's
+  minor race (the target SHA read after the merge lock is released).
+- **R3:** equivalent to both Run 1 solutions (fails through `finalize_task(...,
+  block_children=True)`, keeps the worktree, `task.failed` with `commit_failed`, never bypasses
+  hooks); the reviewer checked that its test fails on the base.
+
+**Verdict:** DeepSeek runs the whole loop, first time on 3/3, about 40× cheaper than Run 4's Claude
+seats and several times faster than qwen. The weak point is review depth on subtle semantics
+(R1): no seat caught a defect one Claude tester did. Gaps in Conclave found for a DeepSeek-only
+setup: registry models have no price (no cost in usage) and no effort levels, although DeepSeek
+takes `reasoning_effort` (low, high, max) and can turn thinking off.
