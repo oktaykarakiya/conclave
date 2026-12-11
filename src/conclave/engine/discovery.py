@@ -155,8 +155,22 @@ def _fingerprint(file: str | None, symbol: str | None, claim: str) -> str:
     return hashlib.sha256(basis.encode("utf-8")).hexdigest()
 
 
+# The region of the files at the repository root (not inside a folder).
+ROOT_REGION = "."
+# The file suffixes of source code: a root holding one of them is a hunt region (ROOT_REGION).
+_SOURCE_SUFFIXES = frozenset(
+    {
+        ".py", ".pyi", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".go", ".rs", ".java",
+        ".kt", ".kts", ".scala", ".rb", ".php", ".c", ".h", ".cc", ".cpp", ".cxx", ".hpp", ".cs",
+        ".swift", ".m", ".mm", ".sh", ".bash", ".zsh", ".lua", ".pl", ".pm", ".r", ".jl", ".ex",
+        ".exs", ".erl", ".clj", ".dart", ".vue", ".svelte", ".sql", ".zig", ".nim",
+    }
+)
+
+
 def _repo_layout_dirs(repo_path: Path, ignore_patterns: Sequence[str]) -> list[str]:
-    """The repo's top-level directory names, minus ``ignore_patterns`` matches, sorted.
+    """The repo's top-level directory names, minus ``ignore_patterns`` matches, sorted, and
+    :data:`ROOT_REGION` first when the root itself holds source code (not hidden, not ignored).
 
     This is the live-file-tree replacement for the old repo-knowledge layout: a single ``scandir``
     of the working tree's root, keeping only directories whose name does not match an ignore glob
@@ -172,11 +186,22 @@ def _repo_layout_dirs(repo_path: Path, ignore_patterns: Sequence[str]) -> list[s
         entries = list(repo_path.iterdir())
     except OSError:
         return []
-    return sorted(
+    dirs = sorted(
         entry.name
         for entry in entries
         if entry.is_dir() and not _is_ignored(entry.name, ignore_patterns)
     )
+    # Source files at the root (a flat repo's code, a top-level script) are a region of their own:
+    # without it a repo whose code sits only at its root had no region, so a sweep never hunted
+    # there. Docs and config alone (README.md, pyproject.toml) do not make the root a region.
+    root_code = any(
+        entry.is_file()
+        and entry.suffix.lower() in _SOURCE_SUFFIXES
+        and not entry.name.startswith(".")
+        and not _is_ignored(entry.name, ignore_patterns)
+        for entry in entries
+    )
+    return [ROOT_REGION, *dirs] if root_code else dirs
 
 
 def _is_ignored(name: str, patterns: Sequence[str]) -> bool:
@@ -186,10 +211,15 @@ def _is_ignored(name: str, patterns: Sequence[str]) -> bool:
 
 def _hunt_prompt(region: str) -> str:
     """The region-scoping task body for the hunter; its persona carries the output contract."""
+    scope = (
+        "Scan only the files at the repository root, not those inside its folders"
+        if region == ROOT_REGION
+        else f"Scan only files under `{region}` and ignore everything outside it"
+    )
     return (
         f"REGION: {region}\n\n"
-        f"Hunt for exactly one real, latent bug confined to this region. Scan only files under "
-        f"`{region}` and ignore everything outside it. End your reply with the single JSON "
+        f"Hunt for exactly one real, latent bug confined to this region. {scope}. "
+        f"End your reply with the single JSON "
         f"candidate block your persona specifies — or no block at all if you cannot state a "
         f"falsifiable claim about wrong behavior."
     )

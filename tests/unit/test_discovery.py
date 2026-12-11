@@ -146,6 +146,35 @@ async def test_seeds_regions_from_repo_file_tree(db: Database, tmp_path: Path) -
     assert seeded == {"src", "tests"}  # only real dirs; .git/.venv/files excluded
 
 
+async def test_a_flat_repo_sweeps_its_root(db: Database, tmp_path: Path) -> None:
+    """Code at the root only (no folders): the root is a region, and the hunter is told to scan
+    the root's files, not a folder. Before, such a repo had no region and was never swept."""
+    (tmp_path / "stats.py").write_text("def mean(v):\n    return sum(v) / len(v)\n")
+    (tmp_path / "README.md").write_text("# stats\n")
+    p = await repo.create_project(db, name="flat", path=str(tmp_path), default_branch="main")
+    prompts: list[str] = []
+
+    class _Recording(_HunterProvider):
+        async def run_agent(self, **kw):  # type: ignore[no-untyped-def,override]
+            prompts.append(kw["prompt"])
+            return await super().run_agent(**kw)
+
+    found = await discover_bug(db, EventBus(db), _Recording(), p, ConclaveConfig())
+    assert found is not None and found.region == "."
+    assert {r.region for r in await repo.list_coverage_regions(db, p.id)} == {"."}
+    assert "Scan only the files at the repository root" in prompts[0]
+
+
+async def test_docs_at_the_root_alone_make_no_region(db: Database, tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "README.md").write_text("# demo\n")
+    (tmp_path / "pyproject.toml").write_text("[project]\n")
+    (tmp_path / ".hidden.py").write_text("x = 1\n")
+    p = await repo.create_project(db, name="demo", path=str(tmp_path), default_branch="main")
+    await discover_bug(db, EventBus(db), _HunterProvider(), p, ConclaveConfig())
+    assert {r.region for r in await repo.list_coverage_regions(db, p.id)} == {"src"}
+
+
 # --- dedupe: a repeat fingerprint is a silent no-op -------------------------
 
 
