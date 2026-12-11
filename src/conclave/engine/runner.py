@@ -33,10 +33,9 @@ from ..providers import (
     QuotaWait,
     WaitTracker,
     dispatch_with_quota,
-    resolve_dispatch_effort,
 )
 from ..providers.sandbox import mark_task_sandboxed
-from .dispatch_profile import DispatchProfileError, resolve_dispatch_profile
+from .dispatch_profile import DispatchProfileError, dispatch_effort, resolve_dispatch_profile
 from .project_rules import ProjectRules, rules_for_dispatch
 
 logger = logging.getLogger("conclave.engine.runner")
@@ -333,7 +332,7 @@ class AgentRunner:
             if skills_override
             else list(settings.skills)
         )
-        choice = resolve_dispatch_effort(model, effort)
+        choice = await dispatch_effort(self._db, model, effort)
         if choice.clamped:
             await self._bus.emit(
                 type=EventType.log,

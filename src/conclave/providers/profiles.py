@@ -143,6 +143,13 @@ class OpencodeTarget:
     output_limit: int | None = None
     # The dispatch's folder is a task worktree (writable in the sandbox); else read-only.
     writable: bool = True
+    # USD per million tokens (input on a cache miss, input read from the cache, output), so
+    # opencode reports each step's cost; None: unknown.
+    price_input: float | None = None
+    price_cached_input: float | None = None
+    price_output: float | None = None
+    # The reasoning effort sent to the endpoint (its reasoning_effort); None: its own default.
+    effort: str | None = None
 
 
 @dataclass(frozen=True)

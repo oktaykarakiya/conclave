@@ -265,7 +265,10 @@ lands. This guide is model-agnostic usage knowledge; read it once per session be
 - **opencode** (`opencode/<provider>/<model>`, e.g. `opencode/qwen/qwen3.8-27b`) runs on the
   opencode CLI (2 or later) against a provider of Conclave's **model provider registry**: an
   OpenAI-compatible chat completions endpoint (vLLM, llama.cpp, a hosted API) with the models it
-  serves and their context windows. `<provider>` is the registry name (lowercase letters,
+  serves, their context windows and, optionally, each model's price (USD per million tokens:
+  input on a cache miss, input from the cache, output; then usage and `total_cost_usd` show what
+  its runs cost, else they count 0) and the reasoning effort levels it accepts (sent as the
+  request's `reasoning_effort`; e.g. DeepSeek's `deepseek-flash`: low, high, max). `<provider>` is the registry name (lowercase letters,
   digits and `-`); `<model>` is the provider's model id and may hold a `/`. The operator manages
   the registry in Settings → Model providers (REST `GET`/`POST /api/model-providers`, `PUT` and
   `DELETE /api/model-providers/{name}`, `POST /api/model-providers/{name}/check` for a
@@ -316,8 +319,9 @@ lands. This guide is model-agnostic usage knowledge; read it once per session be
   lacks (a workflow node's effort is free text) is clamped to the nearest one it has (the lower
   one on a tie), with one `log` event `stage: "effort_clamped"` (§6), and never fails the
   dispatch. Claude Code also falls back on its own when a model lacks the level passed, without
-  a Conclave event. A registry model has no effort levels: auto passes none, and a set level is
-  clamped to none with the same event. To go back to auto, unset the field:
+  a Conclave event. A registry model accepts the levels listed for it in Settings → Model providers:
+  auto passes none (the endpoint's own default), and a set level it does not list is clamped to
+  the nearest one it does (to none when it lists none) with the same event. To go back to auto, unset the field:
   `conclave_patch_config(unset: ["agent_defaults.effort"])` (or `agent_overrides.<agent>.effort`).
 - Only configure models that actually work: a Claude Code model with this host's login, a
   registry model whose connection check passes. A quick low-cost task is the cheapest way to

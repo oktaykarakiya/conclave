@@ -5,11 +5,12 @@ project's ``execution.worker_isolation`` (no stored Engine Profile is looked up)
 ``execution.sandbox_claude_code`` it also gets the project's worker sandbox and Conclave's stored
 Claude Code token (Settings → Claude Code login), which it logs in with; without that setting it
 runs on the host with the operator's own login. An opencode model (``opencode/<provider>/<model>``)
-gets the provider of the registry (Settings → Model providers) with its stored key and the
-model's limits, and the project's worker sandbox. A sandboxed dispatch's folder is writable when
-it is one of the project's task worktrees, read-only otherwise (a planning turn in the attached
-checkout). The AgentRunner and the planning turn, the two dispatch paths, both resolve their
-profile here.
+gets the provider of the registry (Settings → Model providers) with its stored key, the
+model's limits, its price and the effort (:func:`dispatch_effort`, from the levels the registry
+lists for the model), and the project's worker sandbox. A sandboxed dispatch's folder is
+writable when it is one of the project's task worktrees, read-only otherwise (a planning turn in
+the attached checkout). The AgentRunner and the planning turn, the two dispatch paths, both
+resolve their profile here.
 """
 
 from __future__ import annotations
@@ -19,7 +20,14 @@ from pathlib import Path
 from ..config import ArgMode, ConclaveConfig, split_opencode_model
 from ..db import Database
 from ..db import repositories as repo
-from ..providers import Engine, OpencodeTarget, ResolvedProfile, resolve_engine
+from ..providers import (
+    Engine,
+    OpencodeTarget,
+    ResolvedProfile,
+    resolve_dispatch_effort,
+    resolve_engine,
+)
+from ..providers.effort import EffortChoice, choose_effort
 from ..providers.profiles import ClaudeSandbox
 from ..providers.sandbox import project_sandbox
 
@@ -100,12 +108,34 @@ async def resolve_dispatch_profile(
         output_limit=entry.output_limit,
         sandbox=project_sandbox(config, home, project_id),
         writable=writable,
+        price_input=entry.price_input,
+        price_cached_input=entry.price_cached_input,
+        price_output=entry.price_output,
+        effort=effort if effort in entry.efforts else None,
     )
     return ResolvedProfile(
         name="opencode",
         arg_mode=ArgMode.flag,
         model=model,
-        effort=None,
+        effort=target.effort,
         isolated=True,
         opencode=target,
     )
+
+
+async def dispatch_effort(db: Database, model: str | None, requested: str | None) -> EffortChoice:
+    """The effort one dispatch of *model* runs with. Claude Code: :func:`resolve_dispatch_effort`.
+    An opencode model of the registry: the levels it lists in Settings → Model providers; no
+    effort (auto) keeps the endpoint's own default, an explicit level it does not list is
+    clamped to the nearest it does (to none when it lists none). A model missing from the
+    registry is left to :func:`resolve_dispatch_profile`, which refuses it."""
+    engine, _ = resolve_engine(model)
+    if engine != Engine.opencode or model is None:
+        return resolve_dispatch_effort(model, requested)
+    wanted = str(requested) if requested else None
+    if wanted is None:
+        return EffortChoice(None, None)
+    provider_name, model_id = split_opencode_model(model)
+    provider = await repo.get_model_provider(db, provider_name)
+    entry = next((m for m in provider.models if m.id == model_id), None) if provider else None
+    return choose_effort(wanted, frozenset(entry.efforts) if entry else frozenset())

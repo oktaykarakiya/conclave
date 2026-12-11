@@ -21,7 +21,11 @@ import pytest
 from conclave.config import ArgMode, ConclaveConfig
 from conclave.db import Database, ProviderModel
 from conclave.db import repositories as repo
-from conclave.engine.dispatch_profile import DispatchProfileError, resolve_dispatch_profile
+from conclave.engine.dispatch_profile import (
+    DispatchProfileError,
+    dispatch_effort,
+    resolve_dispatch_profile,
+)
 from conclave.engine.project_rules import (
     SANDBOX_NOTE,
     ProjectRules,
@@ -407,3 +411,67 @@ def test_an_opencode_worker_gets_every_rule_file_and_the_sandbox_note(tmp_path: 
     assert rules_for_dispatch(ProjectRules(), _profile(tmp_path, {"record": tmp_path / "r"})) == (
         SANDBOX_NOTE
     )
+
+
+async def _priced_registry(db: Database) -> None:
+    await repo.save_model_provider(
+        db,
+        name="deepseek",
+        label="DeepSeek",
+        base_url="https://example.invalid/v1",
+        models=[
+            ProviderModel(
+                id="deepseek-flash",
+                context_window=1048576,
+                price_input=0.3,
+                price_cached_input=0.006,
+                price_output=1.2,
+                efforts=["low", "high", "max"],
+            ),
+            ProviderModel(id="plain", context_window=131072),
+        ],
+        api_key="sk-profile",
+    )
+
+
+@pytest.mark.parametrize(
+    ("model", "requested", "used", "clamped"),
+    [
+        ("opencode/deepseek/deepseek-flash", None, None, False),  # auto: the endpoint's default
+        ("opencode/deepseek/deepseek-flash", "max", "max", False),
+        ("opencode/deepseek/deepseek-flash", "xhigh", "high", True),  # nearest, lower on a tie
+        ("opencode/deepseek/deepseek-flash", "medium", "low", True),
+        ("opencode/deepseek/plain", "max", None, True),  # lists no levels
+        ("opencode/deepseek/missing", "max", None, True),
+        ("opencode/other/x", "high", None, True),
+        ("claude-code/claude-opus-5-5", None, "xhigh", False),
+    ],
+)
+async def test_an_opencode_seat_gets_the_effort_its_registry_model_accepts(
+    db: Database, model: str, requested: str | None, used: str | None, clamped: bool
+) -> None:
+    await _priced_registry(db)
+    choice = await dispatch_effort(db, model, requested)
+    assert (choice.used, choice.clamped) == (used, clamped)
+
+
+async def test_a_priced_model_gives_its_dispatch_the_price_and_effort(
+    db: Database, tmp_path: Path
+) -> None:
+    await _priced_registry(db)
+    home = tmp_path / "home"
+    profile = await resolve_dispatch_profile(
+        db, ConclaveConfig(), project_id="p1", model="opencode/deepseek/deepseek-flash",
+        effort="max", cwd=None, home=home,
+    )
+    target = profile.opencode
+    assert target is not None and profile.effort == "max" == target.effort
+    assert (target.price_input, target.price_cached_input, target.price_output) == (
+        0.3, 0.006, 1.2,
+    )
+    # A level the model does not list never reaches the endpoint.
+    odd = await resolve_dispatch_profile(
+        db, ConclaveConfig(), project_id="p1", model="opencode/deepseek/deepseek-flash",
+        effort="xhigh", cwd=None, home=home,
+    )
+    assert odd.opencode is not None and odd.opencode.effort is None and odd.effort is None

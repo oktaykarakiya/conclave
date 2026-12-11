@@ -238,3 +238,22 @@ def test_the_environment_is_built_not_inherited(
     assert env["EXTRA"] == "1" and env["OPENCODE_DISABLE_FILEWATCHER"] == "0"
     config = json.loads(env["OPENCODE_CONFIG_CONTENT"])
     assert config["model"] == "conclave-qwen/qwen3.8-27b"
+
+
+def test_a_priced_model_with_effort_gives_opencode_its_cost_and_reasoning_effort(
+    tmp_path: Path,
+) -> None:
+    config = opencode_config(
+        _target(tmp_path, price_input=0.3, price_cached_input=0.006, price_output=1.2,
+                effort="max")
+    )
+    model = config["provider"]["conclave-qwen"]["models"]["qwen3.8-27b"]
+    assert model["cost"] == {"input": 0.3, "output": 1.2, "cache_read": 0.006}
+    assert model["options"] == {"reasoningEffort": "max"}
+    # Without a cached-input price, a cache read costs what any input does.
+    plain = opencode_config(_target(tmp_path, price_input=0.3, price_output=1.2))
+    plain_model = plain["provider"]["conclave-qwen"]["models"]["qwen3.8-27b"]
+    assert plain_model["cost"]["cache_read"] == 0.3 and "options" not in plain_model
+    # No price and no effort: neither key, as before.
+    bare = opencode_config(_target(tmp_path))["provider"]["conclave-qwen"]["models"]["qwen3.8-27b"]
+    assert "cost" not in bare and "options" not in bare

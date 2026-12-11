@@ -69,7 +69,15 @@ async def test_a_provider_is_added_listed_and_its_key_never_returned(
     assert data["name"] == "qwen" and data["has_key"] is True
     assert data["base_url"] == "https://example.invalid/v1"  # the trailing slash dropped
     assert data["models"] == [
-        {"id": "qwen3.8-27b", "context_window": 262144, "output_limit": None}
+        {
+            "id": "qwen3.8-27b",
+            "context_window": 262144,
+            "output_limit": None,
+            "price_input": None,
+            "price_cached_input": None,
+            "price_output": None,
+            "efforts": [],
+        }
     ]
     listed = await client.get(_BASE)
     assert [p["name"] for p in listed.json()] == ["qwen"]
@@ -340,3 +348,55 @@ async def test_the_routes_survive_a_hot_reload_of_the_routes(
     assert listed.status_code == 200 and listed.json() == []
     gone = await client.post(f"{_BASE}/nope/check")
     assert gone.status_code == 404 and "no model provider named" in gone.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    ("model", "problem"),
+    [
+        ({"price_input": 0.3}, "both the input and the output price"),
+        ({"price_output": 1.2}, "both the input and the output price"),
+        ({"price_cached_input": 0.006}, "needs the input and output prices"),
+        ({"price_input": -1, "price_output": 1}, "greater than or equal to 0"),
+        ({"efforts": ["ultra"]}, "effort levels"),
+    ],
+)
+async def test_a_price_or_effort_that_does_not_fit_is_refused(
+    client: httpx.AsyncClient, model: dict[str, object], problem: str
+) -> None:
+    resp = await client.post(
+        _BASE,
+        json={
+            "name": "deepseek",
+            "base_url": "https://example.invalid/v1",
+            "models": [{"id": "deepseek-flash", "context_window": 1048576, **model}],
+        },
+    )
+    assert resp.status_code == 422 and problem in resp.text
+
+
+async def test_prices_and_effort_levels_are_stored_in_order(client: httpx.AsyncClient) -> None:
+    resp = await client.post(
+        _BASE,
+        json={
+            "name": "deepseek",
+            "base_url": "https://example.invalid/v1",
+            "models": [
+                {
+                    "id": "deepseek-flash",
+                    "context_window": 1048576,
+                    "price_input": 0.3,
+                    "price_cached_input": 0.006,
+                    "price_output": 1.2,
+                    "efforts": ["max", "low", "high", "low"],
+                }
+            ],
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    model = resp.json()["models"][0]
+    assert model["efforts"] == ["low", "high", "max"]
+    assert (model["price_input"], model["price_cached_input"], model["price_output"]) == (
+        0.3, 0.006, 1.2,
+    )
+    listed = (await client.get(_BASE)).json()
+    assert listed[0]["models"][0]["efforts"] == ["low", "high", "max"]

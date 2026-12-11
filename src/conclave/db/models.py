@@ -594,13 +594,19 @@ class StoreItem(BaseModel):
 
 
 class ProviderModel(BaseModel):
-    """One model a registry provider serves: its id there and its limits."""
+    """One model a registry provider serves: its id there, its limits, its price (USD per
+    million tokens: input on a cache miss, input read from the cache, output; ``None``
+    unknown) and the reasoning effort levels the endpoint accepts (empty: none)."""
 
     model_config = ConfigDict(extra="forbid")
 
     id: str
     context_window: int = 131072
     output_limit: int | None = None
+    price_input: float | None = None
+    price_cached_input: float | None = None
+    price_output: float | None = None
+    efforts: list[str] = Field(default_factory=list)
 
 
 class ModelProvider(BaseModel):

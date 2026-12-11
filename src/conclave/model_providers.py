@@ -2,9 +2,11 @@
 which settings use it, and whether its endpoint answers.
 
 A provider is an OpenAI-compatible chat completions endpoint (``base_url``, e.g.
-``https://example.com/v1``) with the models it serves, each with its context window; opencode
-workers use them as ``opencode/<name>/<model>``. Its key is kept in the ``secrets`` table and
-never returned: the API and the UI only say whether one is stored.
+``https://example.com/v1``) with the models it serves, each with its context window and
+optionally its output limit, its price (USD per million tokens, so usage shows a cost) and the
+reasoning effort levels the endpoint accepts (``reasoning_effort``, so a seat's effort reaches
+it); opencode workers use them as ``opencode/<name>/<model>``. Its key is kept in the
+``secrets`` table and never returned: the API and the UI only say whether one is stored.
 """
 
 from __future__ import annotations
@@ -21,11 +23,13 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from . import __version__
-from .config import PROVIDER_MODEL_RE, PROVIDER_NAME_RE, resolve_project_config
+from .config import PROVIDER_MODEL_RE, PROVIDER_NAME_RE, Effort, resolve_project_config
 from .db import Database, ModelProvider
 from .db import repositories as repo
 from .providers.sandbox import configured_models
 
+# The effort levels a registry model may accept, lowest first (the configurable ones).
+EFFORT_LEVELS: tuple[str, ...] = tuple(e.value for e in Effort)
 # The registry holds at most this many providers (the list endpoint is bounded by it).
 MAX_PROVIDERS = 50
 _CHECK_TIMEOUT_S = 20.0
@@ -42,6 +46,12 @@ class ProviderModelInput(BaseModel):
     id: str = Field(min_length=1, max_length=160)
     context_window: int = Field(default=131072, ge=1024, le=10_000_000)
     output_limit: int | None = Field(default=None, ge=256, le=10_000_000)
+    # USD per million tokens. Input and output come together; the cached-input price needs them.
+    price_input: float | None = Field(default=None, ge=0, le=10_000)
+    price_cached_input: float | None = Field(default=None, ge=0, le=10_000)
+    price_output: float | None = Field(default=None, ge=0, le=10_000)
+    # The reasoning effort levels the endpoint accepts (sent as its reasoning_effort).
+    efforts: list[str] = Field(default_factory=list, max_length=len(EFFORT_LEVELS))
 
     @field_validator("id")
     @classmethod
@@ -54,12 +64,30 @@ class ProviderModelInput(BaseModel):
             )
         return value
 
+    @field_validator("efforts")
+    @classmethod
+    def _check_efforts(cls, value: list[str]) -> list[str]:
+        unknown = [level for level in value if level not in EFFORT_LEVELS]
+        if unknown:
+            raise ValueError(
+                f"effort levels {unknown}: each one of {', '.join(EFFORT_LEVELS)}"
+            )
+        return [level for level in EFFORT_LEVELS if level in value]  # once each, lowest first
+
     @model_validator(mode="after")
     def _check_limits(self) -> ProviderModelInput:
         if self.output_limit is not None and self.output_limit > self.context_window:
             raise ValueError(
                 f"model {self.id}: the output limit ({self.output_limit}) exceeds the context "
                 f"window ({self.context_window})"
+            )
+        if (self.price_input is None) != (self.price_output is None):
+            raise ValueError(
+                f"model {self.id}: give both the input and the output price, or neither"
+            )
+        if self.price_cached_input is not None and self.price_input is None:
+            raise ValueError(
+                f"model {self.id}: a cached-input price needs the input and output prices"
             )
         return self
 

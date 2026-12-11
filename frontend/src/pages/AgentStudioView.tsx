@@ -1509,8 +1509,9 @@ export function AgentStudioView({
                           </datalist>
                           {isOpencodeModel(overrideModel) && (
                             <span className="mt-1 block text-[11px] text-zinc-400">
-                              Runs on opencode in the worker sandbox; opencode models have no
-                              effort levels.
+                              Runs on opencode in the worker sandbox. Its effort reaches the
+                              model only as a level the model accepts in Settings → Model
+                              providers; others move to the nearest accepted one.
                             </span>
                           )}
                         </label>

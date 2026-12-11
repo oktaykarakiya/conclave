@@ -136,6 +136,19 @@ def opencode_config(target: OpencodeTarget) -> dict[str, Any]:
     options: dict[str, Any] = {"baseURL": target.base_url}
     if target.api_key:
         options["apiKey"] = "{env:" + API_KEY_ENV + "}"
+    model: dict[str, Any] = {"name": target.model, "limit": limit}
+    if target.price_input is not None and target.price_output is not None:
+        # opencode prices each step from these (USD per million tokens).
+        cost = {"input": target.price_input, "output": target.price_output}
+        cost["cache_read"] = (
+            target.price_cached_input
+            if target.price_cached_input is not None
+            else target.price_input
+        )
+        model["cost"] = cost
+    if target.effort:
+        # Sent as the request's reasoning_effort (every request of the run).
+        model["options"] = {"reasoningEffort": target.effort}
     return {
         "$schema": "https://opencode.ai/config.json",
         "autoupdate": False,
@@ -148,7 +161,7 @@ def opencode_config(target: OpencodeTarget) -> dict[str, Any]:
                 "npm": _COMPATIBLE_NPM,
                 "name": target.label or target.provider,
                 "options": options,
-                "models": {target.model: {"name": target.model, "limit": limit}},
+                "models": {target.model: model},
             }
         },
     }

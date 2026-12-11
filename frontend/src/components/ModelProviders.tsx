@@ -5,10 +5,12 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { api } from "../api";
 import {
+  EFFORT_LEVELS,
   KEY_HOST_CHANGED,
   emptyForm,
   emptyModelRow,
   fmtContext,
+  fmtPrice,
   formOf,
   keyFollowsNewHost,
   modelRef,
@@ -72,7 +74,25 @@ export function ModelProviders() {
     setEditing({ mode: "edit", name: p.name });
   }
 
-  function setRow(i: number, field: "id" | "contextWindow" | "outputLimit", value: string) {
+  function toggleEffort(i: number, level: string) {
+    setForm((f) => ({
+      ...f,
+      models: f.models.map((m, j) => {
+        if (j !== i) return m;
+        const has = (m.efforts ?? []).includes(level);
+        return {
+          ...m,
+          efforts: has ? (m.efforts ?? []).filter((l) => l !== level) : [...(m.efforts ?? []), level],
+        };
+      }),
+    }));
+  }
+
+  function setRow(
+    i: number,
+    field: "id" | "contextWindow" | "outputLimit" | "priceInput" | "priceCachedInput" | "priceOutput",
+    value: string,
+  ) {
     setForm((f) => ({
       ...f,
       models: f.models.map((m, j) => (j === i ? { ...m, [field]: value } : m)),
@@ -242,6 +262,10 @@ export function ModelProviders() {
                     >
                       {m.id}
                       <span className="text-zinc-500"> · {fmtContext(m.context_window)}</span>
+                      {fmtPrice(m) && <span className="text-zinc-500"> · {fmtPrice(m)}</span>}
+                      {(m.efforts ?? []).length > 0 && (
+                        <span className="text-zinc-500"> · effort {(m.efforts ?? []).join("/")}</span>
+                      )}
                     </li>
                   ))}
                 </ul>
@@ -383,6 +407,53 @@ export function ModelProviders() {
                     placeholder="optional"
                   />
                 </label>
+                <div className="col-span-2 grid grid-cols-3 gap-2 sm:order-last sm:col-span-4 sm:grid-cols-[repeat(3,8rem)_minmax(0,1fr)] sm:items-end">
+                  {(
+                    [
+                      ["priceInput", "Input $/1M", "price per million input tokens on a cache miss", "0.30"],
+                      ["priceCachedInput", "Cached $/1M", "price per million input tokens read from the cache", "0.006"],
+                      ["priceOutput", "Output $/1M", "price per million output tokens", "1.20"],
+                    ] as const
+                  ).map(([field, label, aria, ph]) => (
+                    <label key={field} className="block space-y-1">
+                      <span className="block text-[11px] text-zinc-400">{label}</span>
+                      <input
+                        className={input}
+                        value={m[field] ?? ""}
+                        onChange={(e) => setRow(i, field, e.target.value)}
+                        inputMode="decimal"
+                        aria-label={`Model ${i + 1} ${aria} (US dollars, optional)`}
+                        placeholder={ph}
+                      />
+                    </label>
+                  ))}
+                  <fieldset className="col-span-3 space-y-1 sm:col-span-1">
+                    <legend className="text-[11px] text-zinc-400">
+                      Effort levels it accepts
+                    </legend>
+                    <div className="flex flex-wrap gap-1">
+                      {EFFORT_LEVELS.map((level) => {
+                        const on = (m.efforts ?? []).includes(level);
+                        return (
+                          <button
+                            key={level}
+                            type="button"
+                            aria-pressed={on}
+                            aria-label={`Model ${i + 1} accepts effort ${level}`}
+                            onClick={() => toggleEffort(i, level)}
+                            className={`rounded-md border px-2 py-1 text-[11px] focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                              on
+                                ? "border-indigo-500/70 bg-indigo-500/15 text-indigo-200"
+                                : "border-zinc-700 text-zinc-400 hover:text-zinc-200"
+                            }`}
+                          >
+                            {level}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </fieldset>
+                </div>
                 <Button
                   size="sm"
                   variant="ghost"
@@ -404,7 +475,13 @@ export function ModelProviders() {
             >
               Add model
             </Button>
-            <p className="text-[11px] text-zinc-400">Token counts; the output limit is optional.</p>
+            <p className="text-[11px] text-zinc-400">
+              Token counts; the output limit is optional. With a price, usage shows what each
+              run cost (from the provider's price list; give input and output together). An
+              agent's effort reaches the model only as a level it accepts (sent as
+              reasoning_effort); others move to the nearest one it accepts, and none selected
+              keeps the model's own default.
+            </p>
           </fieldset>
 
           <div className="space-y-1">

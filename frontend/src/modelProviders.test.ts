@@ -3,6 +3,7 @@ import {
   KEY_HOST_CHANGED,
   emptyForm,
   fmtContext,
+  fmtPrice,
   formOf,
   isOpencodeModel,
   keyFollowsNewHost,
@@ -165,7 +166,17 @@ describe("helpers", () => {
       created_at: "",
       updated_at: "",
     });
-    expect(f.models).toEqual([{ id: "m", contextWindow: "4096", outputLimit: "1024" }]);
+    expect(f.models).toEqual([
+      {
+        id: "m",
+        contextWindow: "4096",
+        outputLimit: "1024",
+        priceInput: "",
+        priceCachedInput: "",
+        priceOutput: "",
+        efforts: [],
+      },
+    ]);
     expect(f.apiKey).toBe("");
   });
 });
@@ -183,5 +194,59 @@ describe("readableError", () => {
       "A model provider named 'qwen' exists already",
     );
     expect(readableError("")).toBe("");
+  });
+});
+
+describe("prices and effort levels", () => {
+  const row = { id: "deepseek-flash", contextWindow: "1048576", outputLimit: "" };
+
+  it("sends prices and the accepted levels in order, and reads them back", () => {
+    const out = providerBody(
+      form({
+        models: [
+          { ...row, priceInput: "$0.30", priceCachedInput: "0.006", priceOutput: "1.2", efforts: ["max", "low", "high"] },
+        ],
+      }),
+      true,
+    );
+    expect("body" in out && out.body.models).toEqual([
+      {
+        id: "deepseek-flash",
+        context_window: 1048576,
+        price_input: 0.3,
+        price_cached_input: 0.006,
+        price_output: 1.2,
+        efforts: ["low", "high", "max"],
+      },
+    ]);
+    const back = formOf({
+      name: "deepseek",
+      label: "",
+      protocol: "openai-chat",
+      base_url: "https://example.com/v1",
+      models: [{ id: "deepseek-flash", context_window: 1048576, price_input: 0.3, price_output: 1.2, efforts: ["high"] }],
+      has_key: false,
+      created_at: "",
+      updated_at: "",
+    });
+    expect(back.models[0]).toMatchObject({ priceInput: "0.3", priceCachedInput: "", priceOutput: "1.2", efforts: ["high"] });
+  });
+
+  it.each([
+    [{ priceInput: "0.3" }, "both the input and the output price"],
+    [{ priceOutput: "1.2" }, "both the input and the output price"],
+    [{ priceCachedInput: "0.006" }, "needs the input and output prices"],
+    [{ priceInput: "cheap", priceOutput: "1" }, "US dollars per million tokens"],
+    [{ priceInput: "-1", priceOutput: "1" }, "US dollars per million tokens"],
+  ])("refuses %j", (over, says) => {
+    const out = providerBody(form({ models: [{ ...row, ...over }] }), true);
+    expect("error" in out && out.error).toContain(says);
+  });
+
+  it("formats a price for the list", () => {
+    expect(fmtPrice({ price_input: 0.3, price_cached_input: 0.006, price_output: 1.2 })).toBe(
+      "$0.30 in · $0.006 cached · $1.20 out per 1M tokens",
+    );
+    expect(fmtPrice({ price_input: 0.3 })).toBe("");
   });
 });

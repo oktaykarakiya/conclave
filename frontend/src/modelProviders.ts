@@ -4,7 +4,7 @@
 // use them as opencode/<provider>/<model>. The checks mirror the server's (model_providers.py), so
 // the form names a problem before it is sent; the server still decides.
 
-import type { ModelProvider } from "./types";
+import type { ModelProvider, ProviderModel } from "./types";
 
 export const OPENCODE_PREFIX = "opencode/";
 export const PROVIDER_NAME_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
@@ -18,7 +18,17 @@ export interface ProviderModelRow {
   id: string;
   contextWindow: string;
   outputLimit: string;
+  /** USD per million tokens; empty: unknown. */
+  priceInput?: string;
+  priceCachedInput?: string;
+  priceOutput?: string;
+  /** The reasoning effort levels the endpoint accepts. */
+  efforts?: string[];
 }
+
+/** The effort levels a model may accept, lowest first (the server's EFFORT_LEVELS). */
+export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"] as const;
+const MAX_PRICE = 10_000;
 
 export interface ProviderForm {
   name: string;
@@ -34,13 +44,33 @@ export interface ProviderBody {
   name?: string;
   label: string;
   base_url: string;
-  models: { id: string; context_window: number; output_limit?: number }[];
+  models: {
+    id: string;
+    context_window: number;
+    output_limit?: number;
+    price_input?: number;
+    price_cached_input?: number;
+    price_output?: number;
+    efforts?: string[];
+  }[];
   api_key?: string;
   clear_key?: boolean;
 }
 
 export function emptyModelRow(): ProviderModelRow {
-  return { id: "", contextWindow: String(DEFAULT_CONTEXT), outputLimit: "" };
+  return {
+    id: "",
+    contextWindow: String(DEFAULT_CONTEXT),
+    outputLimit: "",
+    priceInput: "",
+    priceCachedInput: "",
+    priceOutput: "",
+    efforts: [],
+  };
+}
+
+function priceText(value: number | null | undefined): string {
+  return value === null || value === undefined ? "" : String(value);
 }
 
 export function emptyForm(): ProviderForm {
@@ -57,6 +87,10 @@ export function formOf(p: ModelProvider): ProviderForm {
       id: m.id,
       contextWindow: String(m.context_window),
       outputLimit: m.output_limit ? String(m.output_limit) : "",
+      priceInput: priceText(m.price_input),
+      priceCachedInput: priceText(m.price_cached_input),
+      priceOutput: priceText(m.price_output),
+      efforts: [...(m.efforts ?? [])],
     })),
     apiKey: "",
     clearKey: false,
@@ -78,6 +112,24 @@ export function fmtContext(tokens: number): string {
   if (tokens >= 1_000_000) return `${Math.round(tokens / 100_000) / 10}M`;
   if (tokens >= 1000) return `${Math.round(tokens / 1000)}k`;
   return String(tokens);
+}
+
+/** A price in USD per million tokens ("0.30", "$1.2"), null when it is no such number, or
+ * undefined when the field is empty. */
+function priceOf(text: string | undefined): number | null | undefined {
+  const t = (text ?? "").trim().replace(/^\$/, "");
+  if (!t) return undefined;
+  if (!/^\d+(\.\d+)?$/.test(t)) return null;
+  const value = Number(t);
+  return value <= MAX_PRICE ? value : null;
+}
+
+/** "$0.30 in · $0.006 cached · $1.20 out per 1M tokens", or "" without a price. */
+export function fmtPrice(m: Pick<ProviderModel, "price_input" | "price_cached_input" | "price_output">): string {
+  if (m.price_input == null || m.price_output == null) return "";
+  const usd = (v: number) => `$${v < 0.01 ? String(v) : v.toFixed(2)}`;
+  const cached = m.price_cached_input != null ? ` · ${usd(m.price_cached_input)} cached` : "";
+  return `${usd(m.price_input)} in${cached} · ${usd(m.price_output)} out per 1M tokens`;
 }
 
 function tokenCount(text: string): number | null {
@@ -156,7 +208,14 @@ export function providerBody(
   const baseUrl = form.baseUrl.trim().replace(/\/+$/, "");
   const problem = urlProblem(baseUrl);
   if (problem) return { error: problem };
-  const rows = form.models.filter((m) => m.id.trim() || m.outputLimit.trim());
+  const rows = form.models.filter(
+    (m) =>
+      m.id.trim() ||
+      m.outputLimit.trim() ||
+      (m.priceInput ?? "").trim() ||
+      (m.priceOutput ?? "").trim() ||
+      (m.efforts ?? []).length,
+  );
   if (rows.length === 0) return { error: "Add at least one model the endpoint serves." };
   if (rows.length > 50) return { error: "A provider lists at most 50 models." };
   const models: ProviderBody["models"] = [];
@@ -183,6 +242,25 @@ export function providerBody(
       }
       entry.output_limit = output;
     }
+    const prices = {
+      input: priceOf(row.priceInput),
+      cached: priceOf(row.priceCachedInput),
+      output: priceOf(row.priceOutput),
+    };
+    if (prices.input === null || prices.cached === null || prices.output === null) {
+      return { error: `${id}: a price is US dollars per million tokens, e.g. 0.30, from 0 to 10000.` };
+    }
+    if ((prices.input === undefined) !== (prices.output === undefined)) {
+      return { error: `${id}: give both the input and the output price, or neither.` };
+    }
+    if (prices.cached !== undefined && prices.input === undefined) {
+      return { error: `${id}: a cached-input price needs the input and output prices.` };
+    }
+    if (prices.input !== undefined) entry.price_input = prices.input;
+    if (prices.cached !== undefined) entry.price_cached_input = prices.cached;
+    if (prices.output !== undefined) entry.price_output = prices.output;
+    const efforts = EFFORT_LEVELS.filter((level) => row.efforts?.includes(level));
+    if (efforts.length) entry.efforts = efforts;
     models.push(entry);
   }
   if (!creating && keyFollowsNewHost(form, stored)) return { error: KEY_HOST_CHANGED };

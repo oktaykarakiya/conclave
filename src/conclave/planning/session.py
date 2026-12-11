@@ -24,7 +24,11 @@ from ..db.planning_models import (
     PlanningSessionStatus,
     PlanningTaskNode,
 )
-from ..engine.dispatch_profile import DispatchProfileError, resolve_dispatch_profile
+from ..engine.dispatch_profile import (
+    DispatchProfileError,
+    dispatch_effort,
+    resolve_dispatch_profile,
+)
 from ..engine.project_rules import read_project_rules, rules_for_dispatch
 from ..engine.runner import QuotaEvents, effort_clamped_payload
 from ..engine.verdict import parse_verdict
@@ -37,7 +41,6 @@ from ..providers import (
     QuotaGate,
     ResolvedProfile,
     dispatch_with_quota,
-    resolve_dispatch_effort,
 )
 from .prompts import (
     APPROVAL_AGENTS,
@@ -559,7 +562,7 @@ class PlanningOrchestrator:
             project = await repo.get_project(self._db, session.project_id)
             cfg = await resolve_project_config(self._db, project)
             settings = resolve_agent(cfg, agent_name)
-            choice = resolve_dispatch_effort(settings.model, settings.effort)
+            choice = await dispatch_effort(self._db, settings.model, settings.effort)
             if choice.clamped:
                 await self._bus.emit(
                     type=EventType.log,

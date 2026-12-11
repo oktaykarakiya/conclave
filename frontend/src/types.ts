@@ -336,6 +336,12 @@ export interface ProviderModel {
   id: string;
   context_window: number;
   output_limit?: number | null;
+  /** USD per million tokens: input on a cache miss, input read from the cache, output. */
+  price_input?: number | null;
+  price_cached_input?: number | null;
+  price_output?: number | null;
+  /** The reasoning effort levels the endpoint accepts, lowest first. */
+  efforts?: string[];
 }
 
 /** A model provider of the registry (Settings → Model providers); its key never comes back. */
