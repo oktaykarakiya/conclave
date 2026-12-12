@@ -228,7 +228,12 @@ async def test_get_pilot_guide_live_footer(
 def test_drift_guard_every_mentioned_tool_exists() -> None:
     names = {t["name"] for t in MCP_TOOLS}
     docs = "\n".join((load_pilot_guide(), load_pilot_brief(), load_pilot_recipes()))
-    mentioned = set(re.findall(r"\bconclave_[a-z_]+\b", docs))
+    # A tool as a client may show it, the server's name in front, is that tool
+    # (conclave_conclave_list_projects); any other name must be a tool.
+    mentioned = {
+        name if name in names else name.removeprefix("conclave_")
+        for name in re.findall(r"\bconclave_[a-z_]+\b", docs)
+    }
     assert mentioned <= names, f"unknown tools mentioned: {sorted(mentioned - names)}"
 
 

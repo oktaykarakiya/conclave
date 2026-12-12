@@ -269,10 +269,28 @@ def _edge_text(edge: WorkflowEdge) -> str:
     return f"{edge.source} -> {edge.target} ({edge.condition.value})"
 
 
+def describe_trigger_change(before: list[str], after: list[str]) -> str:
+    """What changing a step's triggers from *before* to *after* does, naming every trigger
+    added and removed (a step holds at most ``TRIGGERS_MAX``, so nothing is cut) and counting
+    the ones kept: ``adds `*.tf`, `k8s/`; removes `Dockerfile`; 3 unchanged``. The same set
+    in another order is ``reordered``."""
+    added = [t for t in after if t not in before]
+    removed = [t for t in before if t not in after]
+    if not added and not removed:
+        return "reordered"
+    parts = [f"{verb} {', '.join(f'`{t}`' for t in names)}"
+             for verb, names in (("adds", added), ("removes", removed)) if names]
+    kept = len(after) - len(added)
+    if kept:
+        parts.append(f"{kept} unchanged")
+    return "; ".join(parts)
+
+
 def describe_workflow_changes(before: WorkflowGraph, after: WorkflowGraph) -> list[str]:
     """Readable lines for what turning *before* into *after* changes, in a stable order:
     nodes in graph order (added or changed, then removed), then edges likewise, then
-    graph-wide flags. Node positions and the graph version are not reported."""
+    graph-wide flags. A node's changed triggers are named (:func:`describe_trigger_change`).
+    Node positions and the graph version are not reported."""
     changes: list[str] = []
     old_nodes = {n.id: n for n in before.nodes}
     new_ids = {n.id for n in after.nodes}
@@ -285,7 +303,13 @@ def describe_workflow_changes(before: WorkflowGraph, after: WorkflowGraph) -> li
             changes.append(f"{'enable' if node.enabled else 'disable'} node {node.id}")
         if old_node.optional != node.optional:
             changes.append(f"make {node.id} {_node_mode(node)}")
-        fields = [f for f in _DESCRIBED_NODE_FIELDS if getattr(old_node, f) != getattr(node, f)]
+        fields = [
+            f"triggers ({describe_trigger_change(old_node.triggers, node.triggers)})"
+            if f == "triggers"
+            else f
+            for f in _DESCRIBED_NODE_FIELDS
+            if getattr(old_node, f) != getattr(node, f)
+        ]
         if fields:
             changes.append(f"change {node.id}: {', '.join(fields)}")
     changes.extend(f"remove node {n.id}" for n in before.nodes if n.id not in new_ids)
@@ -517,4 +541,22 @@ async def decide_workflow_proposal(
         "proposal": approved.model_dump(mode="json") if approved is not None else None,
         "version": version.model_dump(mode="json") if version is not None else None,
         **state,
+    }
+
+
+AWAITING_PROPOSALS_MAX = 20  # pending flow proposals a project status lists
+
+
+async def awaiting_user(db: Database, project_id: str) -> dict[str, Any]:
+    """What waits for the user's decision in *project_id*: its pending flow proposals, newest
+    first (at most :data:`AWAITING_PROPOSALS_MAX`), each its ``proposal_id``, ``flow`` and
+    reason ``summary``. The project status answers it alike over MCP and REST."""
+    waiting = await repo.list_workflow_proposals(
+        db, project_id, state=WorkflowProposalState.pending, limit=AWAITING_PROPOSALS_MAX
+    )
+    return {
+        "flow_proposals": [
+            {"proposal_id": w.id, "flow": w.flow, "summary": w.reason.get("summary")}
+            for w in waiting
+        ],
     }

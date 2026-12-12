@@ -17,6 +17,10 @@ export interface ProjectStatus {
   project_id: string;
   paused: boolean;
   mode: ProjectMode;
+  /** What waits for the user's decision: the pending flow proposals, newest first. */
+  awaiting_user: {
+    flow_proposals: { proposal_id: string; flow: string; summary: string | null }[];
+  };
 }
 
 /**

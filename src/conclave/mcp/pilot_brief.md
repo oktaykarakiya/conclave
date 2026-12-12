@@ -8,6 +8,9 @@ choose the work and decide what lands.
 then fetch the one you need, e.g. `conclave_get_pilot_guide(section="recipe: run a task")`, and
 follow its steps in order. New session: `section="recipe: start"`.
 
+A client may show each tool with the server's name in front: `conclave_conclave_list_projects`
+is `conclave_list_projects`.
+
 **Golden rules** (breaking one loses work or money)
 - Read every change before it lands. `auto_merge` is off by default: a green task waits on
   its branch (`ready_to_merge: true`). Read it with `conclave_get_task_diff`, then
@@ -28,8 +31,8 @@ follow its steps in order. New session: `section="recipe: start"`.
   `conclave_get_engine_quota`). Cancel a task to stop its wait.
 - Choose models by measuring them on your own tasks, not by reputation.
 
-**Answers are compact**: stored config, checkpoint artifacts, verdict evidence and graphs are
-left out unless you pass the `include_*` flag the tool's description names.
+**Answers are compact**: stored config, checkpoint artifacts, verdict evidence, graphs and
+agents' streamed output are left out unless you pass the `include_*` flag the tool names.
 
 **Full guide** (large): resource `conclave://guide/pilot`, or `conclave_get_pilot_guide` with a
 section number (`"6"`) or title words (`"monitoring"`); without `section`, all of it.

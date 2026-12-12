@@ -74,7 +74,9 @@ recipe as a prompt that fills in its inputs: `start`, `attach_repository`, `run_
    (§3). Verify the command passes on the target branch first, or every task fails at baseline.
 3. **Specs decide quality.** Precise, testable requests beat clever models (see §5).
 4. **Verify, don't assume.** Check each `agent.result`'s `model_reported` matches the model you
-   configured; check the merged result yourself when it matters.
+   configured (its `agent.dispatched` `model`: `conclave_get_task_events` with
+   `types: ["agent.dispatched", "agent.result"]`); check the merged result yourself when it
+   matters.
 5. **One change at a time per area.** Tasks that touch the same files should run sequentially and
    be merged before the next one starts, or they will conflict.
 6. **Measure model choices** on your own tasks (§8), not by reputation.
@@ -444,9 +446,15 @@ raise the threshold so that only longer requests are planned. Prefer several sma
   `conclave_get_task(task_id)` (the task is under the `task` key) for state and `result_summary`.
   It summarizes each checkpoint and leaves verdict evidence out; pass `include_checkpoints: true`
   or `include_evidence: true` when you need them (§11).
-- `conclave_get_task_events(task_id, after_id)` returns events in **pages** of at most 500,
-  oldest first after `after_id`: loop, passing the last event's `id` as `after_id`, until fewer
-  than 500 come back. Useful types:
+- `conclave_get_task_events(task_id, after_id, types?, include_output?)` returns events in
+  **pages** of at most 500, oldest first after `after_id`: loop, passing the last event's `id`
+  as `after_id`, until fewer than 500 come back. `types` returns only the types it lists, an
+  entry ending in `.` every type that begins with it (`"agent."`): e.g.
+  `types: ["agent.dispatched", "agent.result"]` for the model check, or
+  `["attempt.failed", "task.failed", "postmortem.draft"]` for a failure. The filter applies
+  before the page is cut, so the same loop reads every matching event and a short page means
+  the end. The agents' streamed output (`agent.output_chunk`, most of a task's events and its
+  bulk) is left out unless `include_output: true` (or `types` names it). Useful types:
   `task.started`, `plan.artifact`, `attempt.started`, `attempt.failed` (`n`, `stage`:
   `developer` | `review` | `gate`, and `reason`: why, on one line of at most 300 characters,
   e.g. `rejected by SECURITY (fail): <its reason>`,
@@ -460,8 +468,8 @@ raise the threshold so that only longer requests are planned. Prefer several sma
   (`verdict`, `reason`), `pipeline.derived` (which reviewers will run), `node.started`,
   `node.waiting_for_approval`, `hitl.waiting`, `task.committed`, `task.merged`,
   `task.failed` (payload `reason`, e.g. `no_test_command`), `task.done`,
-  `test_integrity.flagged` (`findings` with `file`, `test`, `kind`; `attempt`; `mode`). Skip
-  `agent.output_chunk` (live output) unless debugging. A `log` event with
+  `test_integrity.flagged` (`findings` with `file`, `test`, `kind`; `attempt`; `mode`).
+  `agent.output_chunk` (live output) is for debugging only. A `log` event with
   `stage: "gate_skipped_no_tests"` means the gate ran no tests (`allow_no_test_command`). A
   `log` event with `stage: "context_truncated"` marks every cut of a diff or gate/setup output
   in an agent's prompt (`block`, `field`, `original_chars`, `kept_chars`, `agent`, `node_id`),
@@ -513,7 +521,8 @@ raise the threshold so that only longer requests are planned. Prefer several sma
 - **A failed task says why its last attempt failed.** Its `result_summary` ends with that
   attempt's `attempt.failed` reason, after any planner and test-integrity notes:
   `failed (max_retries) after 3 attempt(s); last: rejected by SECURITY (fail): <its reason>`.
-  Read the `attempt.failed` events for every attempt's reason.
+  Read the `attempt.failed` events for every attempt's reason
+  (`conclave_get_task_events` with `types: ["attempt.failed"]`).
 - **Three bounds limit the retries; the tightest ends the task.** The developer's `max_retries`
   (default 3) bounds the attempts in all. `execution.review_rounds_max` (default 20) bounds the
   attempts that reach review: once that many have, no further attempt starts. An `on_fail`
@@ -754,9 +763,13 @@ started fails it (`flow_missing`). REST: `GET`/`POST /api/projects/{id}/flows`,
   `detail` (`evidence`, `changes`, `dropped`, `missing`, `assessment`, `tasks_seen`) and
   `proposal_id`; each run also emits `flow_review.completed`. Its dispatch is the task's (usage,
   `agent.result`).
-- `conclave_list_workflow_proposals(project_id, state?, flow?)` lists the proposals with the
-  `flow` each changes, the `reason` above, the `proposed_graph` and the `base_graph` it was
-  made from.
+- `conclave_list_workflow_proposals(project_id, state?, flow?, include_graphs?)` lists the
+  proposals, newest first, each with the `flow` it changes, its `state`, the `reason` above
+  (`changes` in words, `graph_changes` step by step, `ops`, `evidence`, `missing`, `dropped`)
+  and the decision, without graphs; `include_graphs: true` adds the `proposed_graph` and the
+  `base_graph` it was made from. A change of when a step runs names every trigger it adds and
+  removes ("Run devops only when the change matches: adds `*.tf`; removes `Procfile`; 16
+  unchanged"), so the user can decide without the graphs.
 - `conclave_decide_workflow_proposal(project_id, proposal_id, decision, reason?)`, on the user's
   word: `approve` applies the proposed graph to its flow (main: as a `proposal` version you can
   revert; a named flow: in place, no version); it is refused while the flow differs from
@@ -863,14 +876,18 @@ tasks' ids and creates nothing. Then:
   project's `id`, `name`, `path`, `default_branch`, `mode` and `created_at`, without its stored
   `config` (`include_config: true`; `conclave_get_config` shows the effective config).
   `conclave_get_task` leaves out checkpoint artifacts and verdict evidence (`include_checkpoints`,
-  `include_evidence`). `conclave_decide_workflow_proposal` and
-  `conclave_revert_workflow` leave out every workflow graph (`include_graphs: true`). Tools that
-  change a config or graph still return what they changed, and `conclave_get_workflow`,
-  `conclave_list_workflow_versions`, `conclave_list_workflow_proposals` and
-  `conclave_store_list` always include their graphs.
-- Event lists are paged, 500 events per call (§6); a single call is not the full history. The
-  other list tools return one bounded page with no cursor: each tool's description gives its
-  cap and order.
+  `include_evidence`). `conclave_list_workflow_proposals`, `conclave_decide_workflow_proposal`
+  and `conclave_revert_workflow` leave out every workflow graph (`include_graphs: true`).
+  `conclave_get_task_events` leaves out the agents' streamed output (`include_output: true`).
+  Tools that change a config or graph still return what they changed, and
+  `conclave_get_workflow`, `conclave_list_workflow_versions` and `conclave_store_list` always
+  include their graphs.
+- Event lists are paged, 500 events per call (§6); a single call is not the full history:
+  pass `types` to read only the events you need. The other list tools return one bounded page
+  with no cursor: each tool's description gives its cap and order.
+- Some MCP clients show each tool with the server's name in front
+  (`conclave_conclave_list_projects` for `conclave_list_projects`): they are the same tools,
+  with the same arguments.
 - Tool errors come back with `isError: true` and a text message; they are not exceptions.
 - Over the stdio bridge (`conclave-mcp`) with the daemon down, `initialize`, the tool list, the
   prompts and this guide still answer, but every tool call returns `isError` with
@@ -988,7 +1005,8 @@ group for the first time.
 - `conclave_attach_project` — attach a local git repo with its gate's test (and setup)
   command (an already-attached path is refused); it stores only the settings chosen at attach.
 - `conclave_detach_project` — remove a project, stop its worker, and clean in-progress worktrees.
-- `conclave_get_project_status` — check whether a project's worker is paused or running.
+- `conclave_get_project_status` — check whether a project's worker is paused or running, and
+  what waits for the user's decision (`awaiting_user`).
 - `conclave_pause_project` — stop the worker from starting new tasks.
 - `conclave_resume_project` — restart a paused worker.
 - `conclave_set_project_mode` — switch between task_queue and autonomous_bug_fixer mode.
@@ -1008,7 +1026,8 @@ group for the first time.
 - `conclave_create_task` — queue a coding or PR-review task (auto_approve=true runs it now).
 - `conclave_get_task` — read state, branch, result summary, checkpoint summaries and verdicts
   for one task (`include_checkpoints`, `include_evidence` for the bulk).
-- `conclave_get_task_events` — page through execution events while a task runs.
+- `conclave_get_task_events` — page through execution events while a task runs (`types` picks
+  the event types; `include_output` adds the agents' streamed output).
 - `conclave_cancel_task` — stop a task you no longer want.
 - `conclave_delete_task` — remove a finished task and its records.
 
@@ -1036,7 +1055,7 @@ group for the first time.
 - `conclave_workflow_remove_edge` — remove one directed edge.
 - `conclave_list_flow_reviews` — what each flow review run concluded after a task.
 - `conclave_list_workflow_proposals` — the flow reviews' proposals and their evidence (the
-  user's decision).
+  user's decision; `include_graphs` for the graphs).
 - `conclave_decide_workflow_proposal` — relay the user's approve or reject of a proposal.
 - `conclave_list_workflow_versions` — see every recorded workflow change, newest first.
 - `conclave_revert_workflow` — restore an earlier version's graph as a new version.

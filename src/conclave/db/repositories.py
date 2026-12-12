@@ -1210,6 +1210,10 @@ async def append_event(
     )
 
 
+EVENT_TYPE_FILTERS_MAX = 50  # entries of one event type filter
+EVENT_TYPE_FILTER_MAX_CHARS = 100  # characters of one entry (event types are far shorter)
+
+
 async def list_events(
     db: Database,
     *,
@@ -1217,21 +1221,41 @@ async def list_events(
     project_id: str | None = None,
     after_id: int = 0,
     limit: int = 500,
+    types: Sequence[str] = (),
+    exclude_types: Sequence[str] = (),
 ) -> list[EventRow]:
+    """The events after *after_id*, oldest first, at most *limit*: of *task_id*, else of
+    *project_id*, else all. *types*, when given, keeps the events whose type is one of them,
+    an entry ending in ``.`` matching every type that begins with it (``agent.``);
+    *exclude_types* leaves these exact types out. Both filter before *limit* cuts the page,
+    so paging on the last ``id`` returned reads every matching event once, and a page is
+    short only at the end."""
+    clauses: list[str] = []
+    params: list[Any] = []
     if task_id is not None:
-        rows = await db.fetchall(
-            "SELECT * FROM events WHERE task_id = ? AND id > ? ORDER BY id LIMIT ?",
-            (task_id, after_id, limit),
-        )
+        clauses.append("task_id = ?")
+        params.append(task_id)
     elif project_id is not None:
-        rows = await db.fetchall(
-            "SELECT * FROM events WHERE project_id = ? AND id > ? ORDER BY id LIMIT ?",
-            (project_id, after_id, limit),
-        )
-    else:
-        rows = await db.fetchall(
-            "SELECT * FROM events WHERE id > ? ORDER BY id LIMIT ?", (after_id, limit)
-        )
+        clauses.append("project_id = ?")
+        params.append(project_id)
+    clauses.append("id > ?")
+    params.append(after_id)
+    if types:
+        exact = [t for t in types if not t.endswith(".")]
+        prefixes = [t for t in types if t.endswith(".")]
+        matches = [f"type IN ({', '.join('?' * len(exact))})"] if exact else []
+        params.extend(exact)
+        for prefix in prefixes:
+            matches.append("substr(type, 1, ?) = ?")  # exact, unlike LIKE's '_' and case
+            params.extend((len(prefix), prefix))
+        clauses.append(f"({' OR '.join(matches)})")
+    if exclude_types:
+        clauses.append(f"type NOT IN ({', '.join('?' * len(exclude_types))})")
+        params.extend(exclude_types)
+    rows = await db.fetchall(
+        f"SELECT * FROM events WHERE {' AND '.join(clauses)} ORDER BY id LIMIT ?",
+        (*params, limit),
+    )
     return [EventRow.from_row(r) for r in rows]
 
 

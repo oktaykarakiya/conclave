@@ -45,6 +45,7 @@ from conclave.db import (
 from conclave.db import repositories as repo
 from conclave.db.migrations import MIGRATIONS, _without_evolver
 from conclave.engine import Orchestrator, run_git
+from conclave.engine.flow_changes import describe_workflow_changes
 from conclave.engine.flow_review import (
     CHANGES_MAX,
     MIN_TASKS_TO_REMOVE,
@@ -679,7 +680,7 @@ def test_a_proposal_makes_at_most_three_changes() -> None:
     assert len(out.applied) == CHANGES_MAX == 3
     assert [a["text"] for a in out.applied] == [
         "Add the reviewer devops, running only when the change matches Dockerfile",
-        "Run devops only when the change matches Dockerfile, *.yml",
+        "Run devops only when the change matches: adds `*.yml`; 1 unchanged",
         "Run devops on every task",
     ]
     assert out.dropped == [
@@ -692,6 +693,59 @@ def test_a_proposal_makes_at_most_three_changes() -> None:
     assert (devops.optional, devops.triggers) == (False, [])
     assert "risk" in {n.id for n in out.graph.nodes}
 
+
+
+def test_set_triggers_names_every_trigger_it_adds_and_removes() -> None:
+    """The user sees each trigger a proposal adds to or removes from a step, however many the
+    step has, in the change and in graph_changes alike; a change to the same triggers is no
+    change, and a disabled step's triggers are named in full, as it runs on all of them."""
+    graph = workflow_templates()["standard"]  # devops: optional, on 18 triggers
+    before = next(n for n in graph.nodes if n.id == "devops").triggers
+    assert len(before) == 18 and {"Jenkinsfile", "Procfile"} <= set(before)
+    added = ["*.tf", "**/terraform/**", "**/k8s/**", "**/helm/**", "**/charts/**", "*.nomad"]
+    new = [t for t in before if t not in ("Jenkinsfile", "Procfile")] + added
+
+    out = apply_changes(
+        graph, [{"op": "set_triggers", "node": "devops", "triggers": new}], _steps(graph, 9),
+        _REVIEWERS,
+    )
+
+    said = (
+        "adds `*.tf`, `**/terraform/**`, `**/k8s/**`, `**/helm/**`, `**/charts/**`, "
+        "`*.nomad`; removes `Jenkinsfile`, `Procfile`; 16 unchanged"
+    )
+    assert [a["text"] for a in out.applied] == [
+        f"Run devops only when the change matches: {said}"
+    ]
+    assert out.applied[0]["triggers"] == new
+    assert describe_workflow_changes(graph, out.graph) == [f"change devops: triggers ({said})"]
+    assert next(n for n in out.graph.nodes if n.id == "devops").triggers == new
+
+    same = apply_changes(
+        graph,
+        [{"op": "set_triggers", "node": "devops", "triggers": list(reversed(before))}],
+        _steps(graph, 9),
+        _REVIEWERS,
+    )
+    assert same.applied == [] and same.graph == graph
+    assert [d["why"] for d in same.dropped] == ["devops runs on these triggers already"]
+
+    off = WorkflowGraph.model_validate(
+        {
+            **graph.model_dump(mode="json"),
+            "nodes": [
+                {**n.model_dump(mode="json"), "enabled": n.id != "devops"} for n in graph.nodes
+            ],
+        }
+    )
+    again = apply_changes(
+        off, [{"op": "set_triggers", "node": "devops", "triggers": before}], _steps(off, 9),
+        _REVIEWERS,
+    )
+    assert [a["text"] for a in again.applied] == [
+        "Run devops again, only when the change matches " + ", ".join(before)
+    ]
+    assert next(n for n in again.graph.nodes if n.id == "devops").enabled is True
 
 # --- 7. reading the answer --------------------------------------------------------
 

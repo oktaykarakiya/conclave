@@ -26,6 +26,7 @@ from conclave.db import (
 )
 from conclave.db import repositories as repo
 from conclave.engine.flow_changes import (
+    describe_trigger_change,
     describe_workflow_changes,
     ensure_reviewer_node,
     is_grounded_catch,
@@ -313,7 +314,7 @@ def test_describe_workflow_changes_lists_each_change_in_a_stable_order() -> None
 
     expected = [
         "make architect mandatory",
-        "change architect: triggers",
+        "change architect: triggers (adds `new_files`)",
         "enable node legal",
         "add reviewer node security (mandatory)",
         "remove node old",
@@ -326,3 +327,38 @@ def test_describe_workflow_changes_lists_each_change_in_a_stable_order() -> None
     assert describe_workflow_changes(before, after) == expected
     assert describe_workflow_changes(before, after) == expected  # deterministic
     assert describe_workflow_changes(after, after) == []
+
+
+def test_a_trigger_change_names_every_trigger_added_and_removed() -> None:
+    """A step's new triggers are named in full, however many the step has: the user decides
+    on each one added or removed, not on the first few."""
+    old = [f"services/s{i}/**" for i in range(20)] + ["Dockerfile"]
+    new = [*old[:20], "*.tf", "**/k8s/**"]
+    said = "adds `*.tf`, `**/k8s/**`; removes `Dockerfile`; 20 unchanged"
+    assert describe_trigger_change(old, new) == said
+    assert describe_trigger_change([], ["*.sql"]) == "adds `*.sql`"
+    assert describe_trigger_change(["*.sql", "*.py"], ["*.py"]) == "removes `*.sql`; 1 unchanged"
+    assert describe_trigger_change(["a/**", "b/**"], ["b/**", "a/**"]) == "reordered"
+    # More added than a prompt line shows (8): none is cut.
+    many = [f"pkg{i}/**" for i in range(30)]
+    assert describe_trigger_change([], many) == "adds " + ", ".join(f"`{t}`" for t in many)
+
+    def graph(triggers: list[str], label: str) -> WorkflowGraph:
+        return WorkflowGraph(
+            nodes=[
+                _node("developer", NodeKind.developer),
+                _node("devops", optional=True, triggers=triggers, label=label),
+            ],
+            edges=[
+                WorkflowEdge(
+                    id="d-o",
+                    source="developer",
+                    target="devops",
+                    condition=EdgeCondition.on_diff_trigger,
+                )
+            ],
+        )
+
+    assert describe_workflow_changes(graph(old, "Ops"), graph(new, "DevOps")) == [
+        f"change devops: label, triggers ({said})"
+    ]

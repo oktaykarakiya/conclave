@@ -51,6 +51,7 @@ from ..db import repositories as repo
 from ..events import EventBus, EventType
 from ..flows import flow_name_of
 from .flow_changes import (
+    describe_trigger_change,
     describe_workflow_changes,
     ensure_reviewer_node,
     is_grounded_catch,
@@ -391,9 +392,9 @@ class AppliedChanges:
 
 
 def _when(triggers: list[str]) -> str:
-    shown = triggers[:_TRIGGERS_SHOWN]
-    more = len(triggers) - len(shown)
-    return ", ".join(shown) + (f" (+{more} more)" if more > 0 else "")
+    """Every trigger of a step a proposal makes optional: the user decides on all of them (a
+    step holds at most ``TRIGGERS_MAX``)."""
+    return ", ".join(triggers)
 
 
 def _find(nodes: list[WorkflowNode], ref: str) -> WorkflowNode | None:
@@ -493,6 +494,8 @@ def apply_changes(
             drop(change, f"{node.id} is a {node.kind.value} step, which a proposal never changes")
             continue
         agent = node.agent or node.id
+        # What the step was, as ensure_reviewer_node changes the node itself.
+        triggers_before, enabled_before = list(node.triggers), node.enabled
         if op == "make_required":
             if not _is_optional(work, node) and node.enabled:
                 drop(change, f"{node.id} runs on every task already")
@@ -514,6 +517,9 @@ def apply_changes(
             elif not _is_optional(work, node):
                 drop(change, f"{node.id} runs on every task: make it optional instead")
                 continue
+            elif enabled_before and set(triggers) == set(triggers_before):
+                drop(change, f"{node.id} runs on these triggers already")
+                continue
             ensure_reviewer_node(nodes, edges, agent, optional=True, triggers=triggers,
                                  dev_id=dev_id, gate_id=gate_id)
         elif op == "remove_step":
@@ -529,7 +535,12 @@ def apply_changes(
         text = {
             "make_required": f"Run {node.id} on every task",
             "make_optional": f"Run {node.id} only when the change matches {_when(triggers)}",
-            "set_triggers": f"Run {node.id} only when the change matches {_when(triggers)}",
+            "set_triggers": (
+                f"Run {node.id} only when the change matches: "
+                + describe_trigger_change(triggers_before, triggers)
+                if enabled_before
+                else f"Run {node.id} again, only when the change matches {_when(triggers)}"
+            ),
             "remove_step": f"Remove the step {node.id}",
         }[op]
         out.applied.append(

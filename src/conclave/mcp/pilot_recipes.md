@@ -60,22 +60,22 @@ Inputs: project `<project>`. The user's request:
 
 1. `conclave_list_projects()`: the project whose `id` or `name` is `<project>`. Its `id` is
    `<project_id>`. None: ask the user.
-2. Write `<spec>`: the problem in one or two sentences; exact names (files, functions, fields,
-   errors); numbered rules and edge cases; what must not change; the tests to add. Request
-   unclear or cut off: ask the user first.
+2. Write `<spec>`: the problem in 1-2 sentences; exact names (files, functions, fields,
+   errors); numbered rules and edge cases; what must not change; the tests to add. Unclear
+   or cut off: ask first.
 3. `conclave_create_task(project_id=<project_id>, title=<title>, request=<spec>)`. Its `id`
    is `<task_id>`.
-4. Every 60 seconds: `conclave_get_task(task_id=<task_id>)`. `task.state` `approved`
+4. Each minute: `conclave_get_task(task_id=<task_id>)`. `task.state` `approved`
    or `in_progress`: wait. `waiting_for_approval`: tell the user. `failed` or `blocked`: use
    `recipe: investigate a failure`. `done`: go on.
 5. Read `task.result_summary` and the `verdicts`.
-6. `conclave_get_task_events(task_id=<task_id>, after_id=0)` (500 per call: repeat with
-   `after_id` = the last `id`): each `agent.result` `model_reported` must name the `model` of
-   its `agent.dispatched`. Else stop and tell the user.
+6. `conclave_get_task_events(task_id=<task_id>, types=["agent.dispatched", "agent.result"])`
+   (max 500: repeat with `after_id` = the last `id`): each `agent.result` `model_reported`
+   must name the `model` of its `agent.dispatched`. Else stop; tell the user.
 7. `conclave_get_task_diff(task_id=<task_id>)`: does it do what `<spec>` says, with tests?
    No deleted or skipped tests, nothing unrelated?
 8. Good and `ready_to_merge: true`: `conclave_merge_task(task_id=<task_id>)`, check
-   `merged: true`. Not good: do not merge. Tell the user why; propose a follow-up task.
+   `merged: true`. Not good: do not merge; tell the user why, propose a follow-up task.
 
 Never: start a task on the same files before this one is merged.
 Details: `conclave_get_pilot_guide(section="6")`.
@@ -90,18 +90,18 @@ Inputs: project `<project>`.
    `ready_to_merge: true`. Take them one at a time, oldest first (the list is newest first);
    its `id` is `<task_id>`.
 3. `conclave_get_task(task_id=<task_id>)`: read `task.request`, `task.result_summary` and
-   the `verdicts`. A `test integrity` note: tests were deleted, removed or skipped.
+   the `verdicts`. A `test integrity` note: tests were removed or skipped.
 4. `conclave_get_task_diff(task_id=<task_id>, stat_only=true)`, then
    `conclave_get_task_diff(task_id=<task_id>, max_bytes=50000)` (`truncated: true`: there is
    more). Review it as a pull request: does it do what the request says, with tests?
-5. `conclave_get_task_events(task_id=<task_id>, after_id=0)` (500 per call: repeat with
-   `after_id` = the last `id`): each `agent.result` `model_reported` names the `model` of its
-   `agent.dispatched`.
+5. `conclave_get_task_events(task_id=<task_id>, types=["agent.dispatched", "agent.result"])`
+   (max 500: repeat with `after_id` = the last `id`): each `agent.result` `model_reported`
+   names the `model` of its `agent.dispatched`.
 6. All good: `conclave_merge_task(task_id=<task_id>)`, check `merged: true`, then the next
-   task. Not good: skip it; tell the user why and propose a follow-up task.
+   task. Not good: skip it; tell the user why, propose a follow-up task.
 7. Removed or skipped tests: merge only if the request asked for it.
-8. Merge conflict: stop and tell the user. Error with `retry`: the checkout has local
-   changes in the way; ask the user to clear them, then retry.
+8. Merge conflict: stop, tell the user. Error with `retry`: local changes block the
+   checkout; ask the user to clear them, then retry.
 
 Never: merge without reading the diff; merge two tasks at once.
 Details: `conclave_get_pilot_guide(section="8")`.
@@ -166,22 +166,22 @@ Details: `conclave_get_pilot_guide(section="8")`.
 Inputs: task `<task_id>`.
 
 1. `conclave_get_task(task_id=<task_id>)`. `task.result_summary` ends with why the last
-   attempt failed. `blocked`: investigate the failed task before it instead
+   attempt failed. `blocked`: investigate the failed task before it
    (`task.after_task_id` or `task.parent_task_id`).
-2. `conclave_get_task_events(task_id=<task_id>, after_id=0)` (500 per call: repeat with
-   `after_id` = the last `id`). Read `attempt.failed` (`stage`, `reason`), `task.failed`
-   (`reason`), `agent.result` with `ok: false` (`error`) and `postmortem.draft` (`analysis`:
-   cause and a rewritten spec).
+2. `conclave_get_task_events(task_id=<task_id>, types=["attempt.failed", "task.failed",
+   "agent.", "postmortem.draft"])` (max 500: repeat with `after_id` = the last `id`). Read
+   their `stage`, `reason`, `error` (an `agent.result` with `ok: false`) and `analysis` (the
+   `postmortem.draft`: cause and a rewritten spec).
 3. The `verdicts` of step 1: each reviewer's `verdict` and `reason`.
 4. Find the cause:
    - `no_test_command` or `worktree setup failed`: fix the project's commands, not the code.
-   - Every attempt failed at `stage` `gate`: run the tests on the target branch. Red there
+   - Every attempt failed at `stage` `gate`: run the tests on the target branch; red there
      too: fix the branch or the command.
    - `engine_not_started`: the operator must fix the engine.
    - Reviewers rejected: the spec missed what they asked for.
    - `model_reported` is not the configured model: stop.
 5. Tell the user what failed, with the evidence, in a few lines. Propose one next step: a new
-   task with a rewritten spec (`conclave_create_task`), a steer while it still runs
+   task with a rewritten spec (`conclave_create_task`), a steer while it runs
    (`conclave_steer_task`), or a fix, then `conclave_approve_task(task_id=<task_id>)`.
 6. Act only after the user agrees.
 

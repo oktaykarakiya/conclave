@@ -272,7 +272,11 @@ def test_every_tool_call_in_the_recipes_and_brief_uses_real_tools_and_arguments(
     }
     calls = 0
     for source, text in texts.items():
-        unknown = set(re.findall(r"\bconclave_[a-z_]+\b", text)) - set(_TOOLS)
+        # A tool as a client may show it, the server's name in front, is that tool.
+        unknown = {
+            name if name in _TOOLS else name.removeprefix("conclave_")
+            for name in re.findall(r"\bconclave_[a-z_]+\b", text)
+        } - set(_TOOLS)
         assert not unknown, f"{source} names unknown tools: {sorted(unknown)}"
         for tool, raw_args in _CALL_RE.findall(text):
             schema = _TOOLS[tool]
@@ -346,6 +350,8 @@ def test_the_brief_points_small_models_at_the_recipes() -> None:
     brief = load_pilot_brief()
     assert len(brief) <= 2500
     assert 'conclave_get_pilot_guide(section="recipes")' in brief
+    # A client that puts the server's name before each tool still finds the tools named here.
+    assert "`conclave_conclave_list_projects`" in brief
     guide_tool = _TOOLS["conclave_get_pilot_guide"]
     description = next(
         t["description"] for t in MCP_TOOLS if t["name"] == "conclave_get_pilot_guide"

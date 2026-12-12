@@ -17,7 +17,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
 
 from .. import __version__
 from ..agents import DEFAULT_PERSONAS
@@ -67,6 +67,7 @@ from ..db.database import SQLITE_INT_MAX
 from ..db.planning_models import PlanningMessage, PlanningSession, PlanningTaskNode
 from ..engine.compactor import compact_planning_session_context, compact_task_context
 from ..engine.flow_changes import (
+    awaiting_user,
     decide_workflow_proposal,
     revert_workflow,
 )
@@ -549,11 +550,14 @@ async def resume_project(project_id: str, daemon: Daemon = Depends(get_daemon)) 
 async def get_project_status(
     project_id: str, daemon: Daemon = Depends(get_daemon)
 ) -> dict[str, Any]:
+    """Whether the project's worker is paused, its mode, and what waits for the user's
+    decision (``awaiting_user``, as ``conclave_get_project_status`` returns it)."""
     project = await _require_project(daemon, project_id)
     return {
         "project_id": project_id,
         "paused": daemon.is_paused(project_id),
         "mode": project.mode.value,
+        "awaiting_user": await awaiting_user(daemon.db, project_id),
     }
 
 
@@ -1314,14 +1318,32 @@ async def list_recent_project_events(
     return await repo.list_recent_events(daemon.db, project_id, limit)
 
 
+_EventTypeFilter = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True, min_length=1, max_length=repo.EVENT_TYPE_FILTER_MAX_CHARS
+    ),
+]
+
+
 @router.get("/tasks/{task_id}/events")
 async def list_task_events(
     task_id: str,
     after_id: int = Query(0, ge=0, le=SQLITE_INT_MAX),
+    types: Annotated[
+        list[_EventTypeFilter] | None, Query(max_length=repo.EVENT_TYPE_FILTERS_MAX)
+    ] = None,
     daemon: Daemon = Depends(get_daemon),
 ) -> list[EventRow]:
+    """The task's events after *after_id*, oldest first, at most 500. ``types`` (repeat it)
+    keeps only those event types, an entry ending in ``.`` every type that begins with it;
+    filtered before the page is cut. Every type by default, the agents' streamed output
+    (``agent.output_chunk``) included: the Live Trace shows it, where
+    ``conclave_get_task_events`` leaves it out unless asked."""
     await _require_task(daemon, task_id)
-    return await repo.list_events(daemon.db, task_id=task_id, after_id=after_id)
+    return await repo.list_events(
+        daemon.db, task_id=task_id, after_id=after_id, types=types or ()
+    )
 
 
 @router.post("/tasks/{task_id}/cascade-approve")

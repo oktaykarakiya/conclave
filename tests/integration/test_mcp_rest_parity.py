@@ -2,8 +2,10 @@
 
 Every tool is called over ``POST /mcp`` (JSON-RPC ``tools/call``) and its parsed text content is
 compared with the REST answer for the same state; bad ids and arguments come back as ``isError``
-tool results, never an internal error. The compact defaults of the project, task and workflow
-decision tools are checked against the full payloads their ``include_*`` flags return.
+tool results, never an internal error. The compact defaults of the project, task, task event
+and workflow proposal tools are checked against the full payloads their ``include_*`` flags
+return, which are REST's; so are the task events, MCP leaving the agents' streamed output out
+unless ``include_output`` while REST keeps it by default for the Live Trace.
 Deterministic: the FakeProvider, no LLM.
 """
 
@@ -532,6 +534,9 @@ async def test_tools_list_describes_the_new_tools_and_the_compact_flags(
         "conclave_get_task": ["include_checkpoints", "include_evidence"],
         "conclave_decide_workflow_proposal": ["include_graphs"],
         "conclave_revert_workflow": ["include_graphs"],
+        "conclave_list_workflow_proposals": ["include_graphs"],
+        # MCP only: REST's task events keep the streamed output, which the Live Trace shows.
+        "conclave_get_task_events": ["include_output"],
     }
     for name, names in flags.items():
         props = tools[name]["inputSchema"]["properties"]
@@ -624,6 +629,12 @@ async def test_project_tools_leave_the_stored_config_out_by_default(
         client, "conclave_get_project_status", {"project_id": pid, "include_config": True}
     )
     assert full_status == {**status, "project": await _rest(client, f"/api/projects/{pid}")}
+    assert await _rest(client, f"/api/projects/{pid}/status") == {
+        "project_id": pid,
+        "paused": status["paused"],
+        "mode": status["mode"],
+        "awaiting_user": status["awaiting_user"],
+    }
 
     moded = await _tool(
         client, "conclave_set_project_mode", {"project_id": pid, "mode": "autonomous_bug_fixer"}
@@ -638,6 +649,130 @@ async def test_project_tools_leave_the_stored_config_out_by_default(
     )
     assert full_mode == await _rest(client, f"/api/projects/{pid}")
     assert full_mode["mode"] == "task_queue" and _graphs(full_mode) == 1
+
+
+async def test_project_status_lists_what_awaits_the_user_over_rest_as_over_mcp(
+    client: httpx.AsyncClient, db: Database, tmp_path: Path
+) -> None:
+    """REST's project status carries the same awaiting_user block as the MCP tool: each
+    pending flow proposal (main or named) with its id, flow and summary; a decided one is gone
+    from both."""
+    project = await repo.create_project(db, name="p", path=str(tmp_path), default_branch="main")
+    pid = project.id
+    base = (await _rest(client, f"/api/projects/{pid}/workflow"))["workflow"]
+    proposed = {**base, "parallel_reviewers": not base["parallel_reviewers"]}
+    pending: dict[str, str] = {}
+    for flow in ("main", "nightly"):
+        stored, created = await repo.add_workflow_proposal(
+            db,
+            project_id=pid,
+            flow=flow,
+            reason={"summary": f"{flow}: review in parallel", "changes": ["c"]},
+            proposed_graph=proposed,
+            base_graph=base,
+        )
+        assert created
+        pending[flow] = stored.id
+
+    rest = await _rest(client, f"/api/projects/{pid}/status")
+    mcp = await _tool(client, "conclave_get_project_status", {"project_id": pid})
+    assert set(rest) == {"project_id", "paused", "mode", "awaiting_user"}
+    assert rest["awaiting_user"] == mcp["awaiting_user"]
+    waiting = rest["awaiting_user"]["flow_proposals"]
+    assert sorted(waiting, key=lambda w: str(w["flow"])) == [
+        {"proposal_id": pending["main"], "flow": "main", "summary": "main: review in parallel"},
+        {
+            "proposal_id": pending["nightly"],
+            "flow": "nightly",
+            "summary": "nightly: review in parallel",
+        },
+    ]
+
+    assert await repo.reject_workflow_proposal(db, pending["nightly"], decision_reason="no")
+    rest = await _rest(client, f"/api/projects/{pid}/status")
+    mcp = await _tool(client, "conclave_get_project_status", {"project_id": pid})
+    assert rest["awaiting_user"] == mcp["awaiting_user"] == {
+        "flow_proposals": [
+            {"proposal_id": pending["main"], "flow": "main", "summary": "main: review in parallel"}
+        ]
+    }
+
+
+async def test_task_events_filter_by_type_and_mcp_leaves_the_streamed_output_out(
+    daemon: Daemon, client: httpx.AsyncClient, db: Database, tmp_path: Path
+) -> None:
+    """types keeps exact types and '.'-ended prefixes, the same over MCP and REST; MCP alone
+    leaves agent.output_chunk out unless include_output (or types names it), where REST keeps
+    it for the Live Trace."""
+    project = await repo.create_project(db, name="p", path=str(tmp_path), default_branch="main")
+    task = await repo.create_task(db, project_id=project.id, request="r")
+    tid = task.id
+    seeded = [
+        "agent.dispatched",
+        "agent.output_chunk",
+        "agent.output_chunk",
+        "agent.result",
+        "agentx.result",  # not of the "agent." prefix
+        "attempt.failed",
+        "flow_review.completed",
+        "flowXreview.completed",  # '_' is no wildcard: not of "flow_review."
+        "Task.failed",  # types are case-sensitive
+        "task.failed",
+    ]
+    for n, kind in enumerate(seeded):
+        await daemon.bus.emit(type=kind, project_id=project.id, task_id=tid, payload={"n": n})
+
+    def kinds(events: list[dict[str, Any]]) -> list[str]:
+        return [str(e["type"]) for e in events]
+
+    async def rest(*types: str) -> list[dict[str, Any]]:
+        resp = await client.get(f"/api/tasks/{tid}/events", params={"types": list(types)})
+        assert resp.status_code == 200, resp.text
+        rows: list[dict[str, Any]] = resp.json()
+        return rows
+
+    async def mcp(**args: Any) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = await _tool(
+            client, "conclave_get_task_events", {"task_id": tid, **args}
+        )
+        return rows
+
+    every = await _rest(client, f"/api/tasks/{tid}/events")
+    assert kinds(every) == seeded  # REST's default is unchanged: the chunks included
+    chunks = "agent.output_chunk"
+    no_chunks = [e for e in every if e["type"] != chunks]
+    assert await mcp() == no_chunks
+    assert await mcp(include_output=True) == every
+    assert await mcp(types=[]) == no_chunks
+
+    picked = ["agent.dispatched", "agent.result"]
+    assert kinds(await rest(*picked)) == picked
+    assert await mcp(types=picked) == await rest(*picked)
+    assert await mcp(types="agent.dispatched, agent.result") == await rest(*picked)
+    assert await mcp(types=json.dumps(picked)) == await rest(*picked)
+
+    agent = await rest("agent.")
+    assert kinds(agent) == ["agent.dispatched", chunks, chunks, "agent.result"]
+    assert await mcp(types=["agent."]) == [e for e in agent if e["type"] != chunks]
+    assert await mcp(types=["agent."], include_output=True) == agent
+    assert kinds(await mcp(types=[chunks])) == [chunks, chunks]  # named: asked for
+
+    failures = ["attempt.failed", "task.failed", "flow_review."]
+    assert kinds(await rest(*failures)) == [
+        "attempt.failed", "flow_review.completed", "task.failed"
+    ]
+    assert await mcp(types=failures) == await rest(*failures)
+    assert await mcp(types=["agent"]) == await rest("agent") == []  # no '.': an exact type
+    after = int(every[3]["id"])
+    assert kinds(await mcp(types=["agent.", "task."], after_id=after)) == ["task.failed"]
+
+    for bad in (5, [5], ["x" * 101], [f"t{i}" for i in range(51)], "[1, 2"):
+        text = await _tool_error(client, "conclave_get_task_events", {"task_id": tid, "types": bad})
+        assert "types" in text or "event type" in text, text
+    for params in ({"types": "x" * 101}, {"types": [f"t{i}" for i in range(51)]}, {"types": ""}):
+        resp = await client.get(f"/api/tasks/{tid}/events", params=params)
+        assert resp.status_code == 422, resp.text
+        assert "x" * 101 not in resp.text  # the value sent never comes back
 
 
 def _strip(row: dict[str, Any], *keys: str) -> dict[str, Any]:
@@ -690,16 +825,30 @@ async def test_workflow_decisions_leave_graphs_out_by_default(
         row["created"] = created
         return row
 
-    # The proposals list: the same rows over MCP and REST, of every flow or of one.
+    # The proposals list: REST's rows over MCP, of every flow or of one, without their graphs
+    # unless include_graphs asks for them.
     first = await project("first")
     proposal = await propose(first)
     assert proposal["created"] is True and proposal["state"] == "pending"
     for args, params in (({}, {}), ({"flow": "main"}, {"flow": "main"})):
+        rows = await _rest(client, f"/api/projects/{first}/workflow/proposals", **params)
         listed = await _tool(
             client, "conclave_list_workflow_proposals", {"project_id": first, **args}
         )
-        assert listed == await _rest(client, f"/api/projects/{first}/workflow/proposals", **params)
+        assert listed == [_strip(row, "proposed_graph", "base_graph") for row in rows]
         assert [p["id"] for p in listed] == [proposal["id"]]
+        assert set(listed[0]) == {
+            "id", "project_id", "flow", "created_at", "state", "reason", "decided_at",
+            "decision_reason", "version_id",
+        }
+        assert listed[0]["reason"] == rows[0]["reason"]
+        assert _graphs(listed) == 0 and _graphs(rows) == 2
+        full = await _tool(
+            client,
+            "conclave_list_workflow_proposals",
+            {"project_id": first, "include_graphs": True, **args},
+        )
+        assert full == rows
     assert await _tool(
         client, "conclave_list_workflow_proposals", {"project_id": first, "flow": "nightly"}
     ) == []

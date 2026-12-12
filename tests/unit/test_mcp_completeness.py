@@ -655,6 +655,60 @@ async def test_get_task_and_task_events_describe_what_they_return(
     assert [e["payload"]["i"] for e in rest] == [page]
 
 
+async def test_task_event_pages_advance_past_the_events_a_filter_leaves_out(
+    db: Database, tmp_path: Path
+) -> None:
+    """A filter applies before the page is cut: a run of left-out events (streamed output by
+    default, or any type types does not name) never comes back as an empty page while matching
+    events follow it, and the after_id loop reads every matching event exactly once."""
+    daemon = Daemon(db, tmp_path / "home", _StubProvider(), workers_enabled=False)
+    project = await repo.create_project(db, name="p", path=str(tmp_path), default_branch="main")
+    task = await repo.create_task(db, project_id=project.id, title="t", request="r")
+    page = inspect.signature(repo.list_events).parameters["limit"].default
+    chunk = EventType.agent_output.value
+    kinds = (
+        [chunk] * (page + 100)  # a whole page and more of output first
+        + ["agent.dispatched", "agent.result"]
+        + [chunk, "log"] * (page + 20)  # then more matching events than one page holds
+        + [chunk] * 50
+        + ["task.failed"]
+    )
+    async with db.transaction() as conn:
+        await conn.executemany(
+            "INSERT INTO events(project_id, task_id, type, payload_json, ts) "
+            "VALUES (?, ?, ?, ?, '2026-01-01T00:00:00+00:00')",
+            [(project.id, task.id, kind, json.dumps({"i": i})) for i, kind in enumerate(kinds)],
+        )
+
+    async def read_all(args: dict[str, Any]) -> tuple[list[int], int]:
+        """Every event the after_id loop reads with *args*, and how many calls it took."""
+        seen: list[int] = []
+        after, calls = 0, 0
+        while True:
+            events = await call_mcp_tool(
+                daemon,
+                "conclave_get_task_events",
+                {"task_id": task.id, "after_id": after, **args},
+            )
+            calls += 1
+            seen.extend(int(e["payload"]["i"]) for e in events)
+            if len(events) < page:
+                return seen, calls
+            after = int(events[-1]["id"])
+
+    every_but_output, calls = await read_all({})
+    assert every_but_output == [i for i, kind in enumerate(kinds) if kind != chunk]
+    assert calls == 2  # page + 23 matching events: one full page, then the rest
+    results, calls = await read_all({"types": ["agent.result", "task.failed"]})
+    assert results == [kinds.index("agent.result"), len(kinds) - 1]
+    assert calls == 1
+    agents, _ = await read_all({"types": ["agent."]})
+    assert [kinds[i] for i in agents] == ["agent.dispatched", "agent.result"]
+    with_output, calls = await read_all({"include_output": True})
+    assert with_output == list(range(len(kinds)))
+    assert calls == len(kinds) // page + 1
+
+
 def test_every_limit_argument_states_its_range_and_default() -> None:
     for tool in MCP_TOOLS:
         limit = tool["inputSchema"]["properties"].get("limit")

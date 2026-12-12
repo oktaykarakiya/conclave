@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 from dataclasses import asdict
 from datetime import date
@@ -58,6 +59,7 @@ from ..db.planning_models import MAX_PLANNING_ROUNDS
 from ..engine.compactor import compact_planning_session_context, compact_task_context
 from ..engine.flow_changes import (
     REASON_MAX_CHARS,
+    awaiting_user,
     decide_workflow_proposal,
     revert_workflow,
 )
@@ -187,6 +189,38 @@ def _opt_bool(args: dict[str, Any], key: str, default: bool) -> bool:
         if low in ("false", "0", "no", ""):
             return False
     return bool(val)
+
+
+def _opt_event_types(args: dict[str, Any]) -> list[str]:
+    """The ``types`` filter of an event tool: its entries stripped, blanks and repeats dropped
+    (empty: every type). A string is taken as one JSON array or comma-separated types, as a
+    client may send a list."""
+    raw = args.get("types")
+    if raw is None:
+        return []
+    if isinstance(raw, str):
+        text = raw.strip()
+        if text.startswith("["):
+            try:
+                raw = json.loads(text)
+            except json.JSONDecodeError:
+                raw = None
+        else:
+            raw = text.split(",")
+    if not isinstance(raw, list) or not all(isinstance(item, str) for item in raw):
+        raise McpToolError('types must be a list of event types, e.g. ["agent.result"]')
+    types: list[str] = []
+    for item in raw:
+        entry = item.strip()
+        if len(entry) > repo.EVENT_TYPE_FILTER_MAX_CHARS:
+            raise McpToolError(
+                f"an event type has at most {repo.EVENT_TYPE_FILTER_MAX_CHARS} characters"
+            )
+        if entry and entry not in types:
+            types.append(entry)
+    if len(types) > repo.EVENT_TYPE_FILTERS_MAX:
+        raise McpToolError(f"types holds at most {repo.EVENT_TYPE_FILTERS_MAX} event types")
+    return types
 
 
 def _opt_reason(args: dict[str, Any]) -> str | None:
@@ -761,12 +795,33 @@ MCP_TOOLS: list[dict[str, Any]] = [
     ),
     _tool(
         "conclave_get_task_events",
-        "Fetch execution events and live agent output chunks for a task. Returns at most 500 "
-        "events per call, oldest first after after_id, so loop: call again with after_id = the "
-        "last event's id until fewer than 500 come back.",
+        "Fetch a task's execution events. Returns at most 500 events per call, oldest first "
+        "after after_id, so loop: call again with after_id = the last event's id until fewer "
+        "than 500 come back. types picks the event types to return, e.g. [\"agent.dispatched\", "
+        "\"agent.result\"] (an entry ending in '.' matches every type that begins with it, "
+        "e.g. \"agent.\"); they are filtered before the page is cut, so the same loop reads "
+        "every matching event. The agents' streamed output (agent.output_chunk, most of a "
+        "task's events) is left out: include_output=true adds it, as does naming "
+        "agent.output_chunk in types.",
         {
             "task_id": _prop("string", "Task ID."),
             "after_id": _prop("integer", "Only return events with id > after_id.", default=0),
+            "types": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": (
+                    "Optional event types to return (at most "
+                    f"{repo.EVENT_TYPE_FILTERS_MAX}), e.g. [\"attempt.failed\", "
+                    "\"task.failed\"]; an entry ending in '.' matches every type that begins "
+                    "with it (\"agent.\"). Omit for every type."
+                ),
+            },
+            "include_output": _prop(
+                "boolean",
+                "Also return agent.output_chunk events, the agents' streamed output (left out "
+                "by default).",
+                default=False,
+            ),
         },
         required=["task_id"],
     ),
@@ -1595,9 +1650,11 @@ MCP_TOOLS: list[dict[str, Any]] = [
     ),
     _tool(
         "conclave_list_workflow_proposals",
-        "List the changes a flow review proposed for a project's flows, newest first: the flow, "
-        "the reason (summary, evidence, changes, ops, missing, dropped, task_id, tasks_seen), "
-        "the proposed graph, the base graph it was computed from, the state and the decision. "
+        "List the changes a flow review proposed for a project's flows, newest first: each "
+        "proposal's id, flow, created_at, state, reason (summary, evidence, changes, "
+        "graph_changes, ops, missing, dropped, task_id, tasks_seen) and decision (decided_at, "
+        "decision_reason, version_id), without its graphs; include_graphs=true adds the "
+        "proposed_graph and the base_graph it was computed from. "
         "A pending proposal is the USER's decision: tell the user (its summary, evidence and "
         "changes), wait for their answer and relay it with conclave_decide_workflow_proposal; "
         "never approve or reject one on your own. Tasks keep running on the flow as it is "
@@ -1611,6 +1668,12 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 enum=["pending", "approved", "rejected"],
             ),
             "limit": _prop("integer", "Max proposals to return (1-500, default 50).", default=50),
+            "include_graphs": _prop(
+                "boolean",
+                "Also return each proposal's proposed_graph and base_graph (left out by "
+                "default).",
+                default=False,
+            ),
         },
         required=["project_id"],
     ),
@@ -1774,6 +1837,10 @@ def _project_json(project: Project, include_config: bool) -> dict[str, Any]:
     return project.model_dump(
         mode="json", include={"id", "name", "path", "default_branch", "mode", "created_at"}
     )
+
+
+# A workflow proposal's graphs, which the pilot's answers leave out unless include_graphs.
+_PROPOSAL_GRAPHS: set[str] = {"proposed_graph", "base_graph"}
 
 
 def _without_graphs(result: dict[str, Any]) -> dict[str, Any]:
@@ -2239,21 +2306,13 @@ async def call_mcp_tool(daemon: Daemon, name: str, args: dict[str, Any]) -> Any:
     if name == "conclave_get_project_status":
         project = await _require_project(daemon, _opt_str(args, "project_id"))
         usage = await repo.usage_summary(daemon.db, project.id)
-        waiting = await repo.list_workflow_proposals(
-            daemon.db, project.id, state=WorkflowProposalState.pending, limit=20
-        )
         return {
             "project": _project_json(project, _opt_bool(args, "include_config", False)),
             "paused": daemon.is_paused(project.id),
             "mode": project.mode.value,
             "usage": usage,
             # Flow changes a flow review proposed: the user decides each (notify and wait).
-            "awaiting_user": {
-                "flow_proposals": [
-                    {"proposal_id": w.id, "flow": w.flow, "summary": w.reason.get("summary")}
-                    for w in waiting
-                ],
-            },
+            "awaiting_user": await awaiting_user(daemon.db, project.id),
         }
 
     if name == "conclave_pause_project":
@@ -2809,7 +2868,16 @@ async def call_mcp_tool(daemon: Daemon, name: str, args: dict[str, Any]) -> Any:
     if name == "conclave_get_task_events":
         task = await _require_task(daemon, _opt_str(args, "task_id"))
         after_id = _opt_int(args, "after_id", 0)
-        events = await repo.list_events(daemon.db, task_id=task.id, after_id=after_id)
+        types = _opt_event_types(args)
+        output = EventType.agent_output.value
+        include_output = _opt_bool(args, "include_output", False) or output in types
+        events = await repo.list_events(
+            daemon.db,
+            task_id=task.id,
+            after_id=after_id,
+            types=types,
+            exclude_types=() if include_output else (output,),
+        )
         return [e.model_dump(mode="json") for e in events]
 
     if name == "conclave_get_task_verdicts":
@@ -3554,7 +3622,8 @@ async def call_mcp_tool(daemon: Daemon, name: str, args: dict[str, Any]) -> Any:
             flow=_opt_str(args, "flow") or None,
             limit=limit,
         )
-        return [p.model_dump(mode="json") for p in proposals]
+        graphs = None if _opt_bool(args, "include_graphs", False) else _PROPOSAL_GRAPHS
+        return [p.model_dump(mode="json", exclude=graphs) for p in proposals]
 
     if name == "conclave_decide_workflow_proposal":
         project = await _require_project(daemon, _opt_str(args, "project_id"))
