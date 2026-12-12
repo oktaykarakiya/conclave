@@ -129,6 +129,18 @@ def _isolation_settings(extra_env: Mapping[str, str]) -> str:
 
 
 @dataclass(frozen=True)
+class DispatchGrants:
+    """What one dispatch was granted beyond its worktree and model (:mod:`conclave.grants`):
+    credentials as environment variables, MCP servers as opencode config entries, folders shown
+    in its sandbox ``(path, writable)`` and its sandbox network (None: the project's)."""
+
+    env: Mapping[str, str] = field(default_factory=dict, repr=False)  # sensitive: values
+    mcp: Mapping[str, Mapping[str, object]] = field(default_factory=dict)
+    folders: tuple[tuple[str, bool], ...] = ()
+    network: str | None = None
+
+
+@dataclass(frozen=True)
 class OpencodeTarget:
     """Where an opencode dispatch runs: its model provider of the registry (an OpenAI-compatible
     chat completions endpoint), the model's id there, and the worker sandbox."""
@@ -150,6 +162,8 @@ class OpencodeTarget:
     price_output: float | None = None
     # The reasoning effort sent to the endpoint (its reasoning_effort); None: its own default.
     effort: str | None = None
+    # The agent's grants: credentials in its environment, MCP servers in its config.
+    grants: DispatchGrants = field(default_factory=DispatchGrants)
 
 
 @dataclass(frozen=True)
@@ -185,6 +199,8 @@ class ResolvedProfile:
     opencode: OpencodeTarget | None = None
     # Set for a Claude Code model in the worker sandbox (execution.sandbox_claude_code).
     sandbox: ClaudeSandbox | None = None
+    # The agent's grants (credentials reach a Claude Code worker's environment too).
+    grants: DispatchGrants = field(default_factory=DispatchGrants)
 
 
 @dataclass(frozen=True)
@@ -237,6 +253,8 @@ def build_invocation(profile: ResolvedProfile) -> Invocation:
             env["CLAUDE_CODE_EFFORT_LEVEL"] = profile.effort
     # arg_mode is inherit: add nothing beyond the base args.
 
+    # The agent's granted credentials (their names never clash with the switches above).
+    env.update(profile.grants.env)
     # Advanced escape hatch always applies last (and can override the above).
     env.update(profile.extra_env)
     return Invocation(args=args, env=env)

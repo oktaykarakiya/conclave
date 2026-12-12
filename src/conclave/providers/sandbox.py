@@ -226,6 +226,8 @@ class SandboxSpec:
     root: Path
     tool_paths: tuple[str, ...] = ()
     network: SandboxNetwork = "isolated"
+    # Folders an agent was granted (grants.folders): (path, writable), checked when granted.
+    granted_folders: tuple[tuple[str, bool], ...] = ()
 
     @property
     def home(self) -> Path:
@@ -396,6 +398,10 @@ def build_command(
     for extra in read_only:
         real = Path(extra).resolve()
         args += ["--ro-bind", str(real), str(real)]
+    for granted, granted_writable in spec.granted_folders:
+        real = Path(granted).resolve()
+        if real.is_dir():
+            args += ["--bind" if granted_writable else "--ro-bind", str(real), str(granted)]
     bind = "--bind" if writable else "--ro-bind"
     args += [bind, str(folder), str(folder)]
     git = _git_mounts(folder, spec.state)

@@ -32,6 +32,7 @@ import type {
   WorkflowProposalState,
   WorkflowVersion,
 } from "./types";
+import type { Credential, McpServer } from "./grants";
 import type { ProviderBody } from "./modelProviders";
 import type { TaskDiff } from "./taskDiff";
 
@@ -438,6 +439,20 @@ export const api = {
     req<{ deleted: string }>("DELETE", `/api/model-providers/${encodeURIComponent(name)}`),
   checkModelProvider: (name: string) =>
     req<ProviderCheck>("POST", `/api/model-providers/${encodeURIComponent(name)}/check`),
+  listCredentials: () => req<Credential[]>("GET", "/api/credentials"),
+  createCredential: (body: Record<string, unknown>) =>
+    req<Credential>("POST", "/api/credentials", body),
+  updateCredential: (name: string, body: Record<string, unknown>) =>
+    req<Credential>("PUT", `/api/credentials/${encodeURIComponent(name)}`, body),
+  deleteCredential: (name: string) =>
+    req<{ deleted: string }>("DELETE", `/api/credentials/${encodeURIComponent(name)}`),
+  listMcpServers: () => req<McpServer[]>("GET", "/api/mcp-servers"),
+  createMcpServer: (body: Record<string, unknown>) =>
+    req<McpServer>("POST", "/api/mcp-servers", body),
+  updateMcpServer: (name: string, body: Record<string, unknown>) =>
+    req<McpServer>("PUT", `/api/mcp-servers/${encodeURIComponent(name)}`, body),
+  deleteMcpServer: (name: string) =>
+    req<{ deleted: string }>("DELETE", `/api/mcp-servers/${encodeURIComponent(name)}`),
   claudeCodeToken: () => req<ClaudeCodeTokenStatus>("GET", "/api/engines/claude-code/token"),
   saveClaudeCodeToken: (token: string) =>
     req<ClaudeCodeTokenStatus>("PUT", "/api/engines/claude-code/token", { token }),

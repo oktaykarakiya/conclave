@@ -331,6 +331,34 @@ lands. This guide is model-agnostic usage knowledge; read it once per session be
   `opencode_prefix` (`opencode/`), and `model_engines`, each offered model's engine. An
   opencode dispatch reports no cost unless the provider prices its tokens.
 
+### Agent grants
+
+Every agent starts with nothing beyond its worktree and its model. Its settings
+(`agent_defaults.grants`, `agent_overrides.<agent>.grants`; Agent Studio → an agent → Grants, or
+`conclave_configure_agent(grants=...)`, which replaces them) grant it:
+- `credentials`: names from Settings → Credentials (`conclave_list_grant_registries`). A worker
+  gets each as its environment variable (`GITHUB_TOKEN`, …), on both engines, and its commands
+  can read it. The operator enters the value in Settings; no answer, event or log ever holds it
+  (`has_value` only), and an environment variable the sandbox, an engine or Conclave uses
+  (`PATH`, `HOME`, `LD_*`, `CONCLAVE_*`, `CLAUDE_*`, …) is refused.
+- `mcp_servers`: names from Settings → MCP servers, a local command run inside the agent's
+  sandbox or a remote URL. They reach **opencode workers only** (a Claude Code worker loads no
+  MCP server, see isolation above). A server names the secrets it needs as `{env:VAR}` of
+  credentials it lists, and a granted agent gets those credentials with it; a server holds no
+  secret of its own.
+- `folders`: `[{path, writable}]`, absolute folders of this computer shown in the agent's
+  sandbox at the same path, read-only unless `writable`. The home folder and its parents, the
+  folders of keys (`.ssh`, cloud logins, …) and Conclave's home are refused when saved.
+- `network`: `isolated` or `host`, overriding `execution.sandbox_network` for this agent.
+
+Folder and network grants apply in the worker sandbox (opencode, and Claude Code with
+`execution.sandbox_claude_code`); a Claude Code worker on the host already sees the host. A
+grant that cannot be honoured when the agent is dispatched (a credential or server deleted from
+the registry, a credential without a value, a missing folder) fails its step with
+`engine_not_started`, naming it; a credential or server some settings grant cannot be deleted
+(409, naming where). Grant per step, not per team: give the developer the package registry login
+it needs, not the reviewers.
+
 ### Project rule files
 - Every agent prompt has a PROJECT RULES section built from the workspace-level `AGENTS.md` (in
   the directory that holds the attached checkout) and the checkout's root rule file: the first of
@@ -904,7 +932,8 @@ group for the first time.
 - `conclave_list_agents` — see global and project-scoped personas.
 - `conclave_upsert_agent` — create or update a persona with Markdown instructions.
 - `conclave_delete_agent` — remove a custom persona or reset a built-in one.
-- `conclave_configure_agent` — set model, effort, tooling, and retry settings per agent.
+- `conclave_configure_agent` — set model, effort, tooling, retry settings and grants per agent.
+- `conclave_list_grant_registries` — list the credentials and MCP servers agents can be granted.
 - `conclave_compact_session` — summarize a task's context, or digest old planning turns.
 
 ### Planning

@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import logging
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -607,6 +607,75 @@ class ProviderModel(BaseModel):
     price_cached_input: float | None = None
     price_output: float | None = None
     efforts: list[str] = Field(default_factory=list)
+
+
+class Credential(BaseModel):
+    """A credential of the registry (Settings → Credentials): a named secret an agent granted it
+    (``grants.credentials``) gets as the environment variable ``env_var``. Its value is a row of
+    ``secrets`` and never part of this one: ``has_value`` says whether it has one."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    env_var: str
+    description: str = ""
+    has_value: bool = False
+    created_at: str
+    updated_at: str
+
+    @classmethod
+    def from_row(cls, row: Any) -> Credential:
+        return cls(
+            name=row["name"],
+            env_var=row["env_var"],
+            description=row["description"] or "",
+            has_value=row["secret_id"] is not None,
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+
+
+class McpServer(BaseModel):
+    """An MCP server of the registry (Settings → MCP servers) that agents may be granted
+    (``grants.mcp_servers``): ``local`` (a command the worker's sandbox runs) or ``remote`` (a
+    URL). Its environment and header values name its credentials as ``{env:VAR}``; they hold no
+    secret themselves."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    description: str = ""
+    kind: Literal["local", "remote"]
+    command: list[str] = Field(default_factory=list)
+    url: str = ""
+    environment: dict[str, str] = Field(default_factory=dict)
+    headers: dict[str, str] = Field(default_factory=dict)
+    credentials: list[str] = Field(default_factory=list)
+    created_at: str
+    updated_at: str
+
+    @classmethod
+    def from_row(cls, row: Any) -> McpServer:
+        def strings(raw: Any) -> list[str]:
+            return [x for x in raw if isinstance(x, str)] if isinstance(raw, list) else []
+
+        def mapping(raw: Any) -> dict[str, str]:
+            if not isinstance(raw, dict):
+                return {}
+            return {str(k): v for k, v in raw.items() if isinstance(v, str)}
+
+        return cls(
+            name=row["name"],
+            description=row["description"] or "",
+            kind="remote" if row["kind"] == "remote" else "local",
+            command=strings(_loads(row["command_json"], [])),
+            url=row["url"] or "",
+            environment=mapping(_loads(row["environment_json"], {})),
+            headers=mapping(_loads(row["headers_json"], {})),
+            credentials=strings(_loads(row["credentials_json"], [])),
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
 
 
 class ModelProvider(BaseModel):

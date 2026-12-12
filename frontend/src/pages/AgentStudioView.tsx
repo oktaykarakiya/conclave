@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "../api";
+import { AgentGrantsEditor } from "../components/AgentGrantsEditor";
 import { WorkflowCanvas, autoLayoutWorkflow } from "../components/WorkflowCanvas";
 import { diffConfig } from "../configDiff";
 import type {
@@ -17,6 +18,14 @@ import type {
   WorkflowVersion,
   WorkflowVersionSource,
 } from "../types";
+import {
+  type AgentGrantsValue,
+  NO_GRANTS,
+  configErrorText,
+  grantsEntry,
+  grantsOf,
+  grantsProblem,
+} from "../grants";
 import { isOpencodeModel } from "../modelProviders";
 import { Badge, Button, NODE_KIND_COLORS, Spinner, fmtRelative, input } from "../ui";
 import type { StreamSubscribe } from "../useStream";
@@ -202,6 +211,7 @@ export function AgentStudioView({
   const [overrideEffort, setOverrideEffort] = useState<string>("");
   const [overrideTimeout, setOverrideTimeout] = useState<string>("");
   const [overrideRetries, setOverrideRetries] = useState<string>("");
+  const [overrideGrants, setOverrideGrants] = useState<AgentGrantsValue>(NO_GRANTS);
   const [overrideSaveState, setOverrideSaveState] = useState<
     "idle" | "saving" | "saved" | "error"
   >("idle");
@@ -330,9 +340,13 @@ export function AgentStudioView({
   // Synchronize node persona & per-agent override inputs when the selected node's agent changes
   const activeAgentName = selectedNode?.agent ?? null;
 
+  // A save's own reload of the config must not clear its "Saved" mark: only a new agent does.
   useEffect(() => {
     setPersonaSaveState("idle");
     setOverrideSaveState("idle");
+  }, [activeAgentName]);
+
+  useEffect(() => {
     if (!activeAgentName) {
       setNodePersonaRole("conditional");
       setNodePersonaMd("");
@@ -340,6 +354,7 @@ export function AgentStudioView({
       setOverrideEffort("");
       setOverrideTimeout("");
       setOverrideRetries("");
+      setOverrideGrants(NO_GRANTS);
       return;
     }
 
@@ -371,6 +386,7 @@ export function AgentStudioView({
         ? String(agentOv.max_retries)
         : "",
     );
+    setOverrideGrants(grantsOf(agentOv));
   }, [activeAgentName, agents, config.agent_overrides]);
 
   function updateGraph(updater: (prev: WorkflowGraph) => WorkflowGraph) {
@@ -734,6 +750,12 @@ export function AgentStudioView({
 
   async function handleSaveAgentOverrides() {
     if (!activeAgentName || !projectId) return;
+    const grantsRefusal = grantsProblem(overrideGrants);
+    if (grantsRefusal) {
+      setOverrideSaveState("error");
+      setStatusMessage(grantsRefusal);
+      return;
+    }
     setOverrideSaveState("saving");
     setStatusMessage(null);
     try {
@@ -771,6 +793,13 @@ export function AgentStudioView({
         nextEntry.max_retries = Math.round(parsedRetries);
       } else {
         delete nextEntry.max_retries;
+      }
+
+      const grants = grantsEntry(overrideGrants);
+      if (grants) {
+        nextEntry.grants = grants;
+      } else {
+        delete nextEntry.grants;
       }
 
       const nextOverrides = { ...prevOverrides };
@@ -1482,7 +1511,7 @@ export function AgentStudioView({
                       <div className="space-y-2.5 rounded-lg border border-zinc-800 bg-zinc-950/60 p-2.5">
                         <div className="flex items-center justify-between">
                           <span className="text-xs font-semibold text-zinc-300">
-                            Model & Effort Overrides (@{selectedNode.agent})
+                            Model, Effort & Grants (@{selectedNode.agent})
                           </span>
                           {overrideSaveState === "saved" && (
                             <span className="text-[10px] font-medium text-emerald-400">
@@ -1568,6 +1597,14 @@ export function AgentStudioView({
                             />
                           </label>
                         </div>
+                        <AgentGrantsEditor
+                          agent={selectedNode.agent}
+                          value={overrideGrants}
+                          onChange={(next) => {
+                            setOverrideGrants(next);
+                            setOverrideSaveState("idle");
+                          }}
+                        />
                         <Button
                           size="sm"
                           onClick={() => void handleSaveAgentOverrides()}
@@ -1577,6 +1614,11 @@ export function AgentStudioView({
                             ? "Saving Overrides…"
                             : "Save Agent Overrides"}
                         </Button>
+                        {overrideSaveState === "error" && statusMessage && (
+                          <p role="alert" className="text-[11px] text-rose-300">
+                            {configErrorText(statusMessage)}
+                          </p>
+                        )}
                       </div>
                     )}
 

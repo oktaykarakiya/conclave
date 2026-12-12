@@ -587,6 +587,7 @@ class PlanningOrchestrator:
                     effort=choice.used,
                     cwd=project_cwd,
                     home=self._home,
+                    grants=settings.grants,
                 )
             except DispatchProfileError as exc:
                 refused = exc

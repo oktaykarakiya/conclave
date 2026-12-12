@@ -12,6 +12,7 @@ import logging
 import re
 import sqlite3
 import time
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
@@ -27,10 +28,12 @@ from .models import (
     BugStatus,
     CheckpointStatus,
     CoverageRegion,
+    Credential,
     EventRow,
     IdempotencyRecord,
     IllegalBugTransition,
     InteractionLog,
+    McpServer,
     ModelProvider,
     Project,
     ProjectMode,
@@ -2189,6 +2192,147 @@ async def model_provider_key(db: Database, name: str) -> str | None:
     )
     return str(row["value"]) if row else None
 
+
+
+# --- the credential and MCP server registries (agent grants) ----------------
+
+# The secrets row of a credential's value.
+_CREDENTIAL_SECRET_PREFIX = "credential:"
+
+
+async def list_credentials(db: Database) -> list[Credential]:
+    rows = await db.fetchall("SELECT * FROM credentials ORDER BY name ASC")
+    return [Credential.from_row(row) for row in rows]
+
+
+async def get_credential(db: Database, name: str) -> Credential | None:
+    row = await db.fetchone("SELECT * FROM credentials WHERE name = ?", (name,))
+    return Credential.from_row(row) if row else None
+
+
+async def save_credential(
+    db: Database,
+    *,
+    name: str,
+    env_var: str,
+    description: str,
+    value: str | None = None,
+) -> Credential:
+    """Create or replace the credential *name* in one transaction; *value* replaces its stored
+    value when given, else the stored one is kept."""
+    ts = now_iso()
+    secret_name = _CREDENTIAL_SECRET_PREFIX + name
+    async with db.transaction() as conn:
+        cur = await conn.execute("SELECT secret_id FROM credentials WHERE name = ?", (name,))
+        existing = await cur.fetchone()
+        secret_id: str | None = existing["secret_id"] if existing else None
+        if value is not None:
+            await conn.execute("DELETE FROM secrets WHERE name = ?", (secret_name,))
+            secret_id = new_id()
+            await conn.execute(
+                "INSERT INTO secrets(id, name, value, created_at) VALUES (?, ?, ?, ?)",
+                (secret_id, secret_name, value, ts),
+            )
+        if existing:
+            await conn.execute(
+                "UPDATE credentials SET env_var = ?, description = ?, secret_id = ?, "
+                "updated_at = ? WHERE name = ?",
+                (env_var, description, secret_id, ts, name),
+            )
+        else:
+            await conn.execute(
+                "INSERT INTO credentials(name, env_var, description, secret_id, created_at, "
+                "updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (name, env_var, description, secret_id, ts, ts),
+            )
+    saved = await get_credential(db, name)
+    assert saved is not None
+    return saved
+
+
+async def delete_credential(db: Database, name: str) -> bool:
+    """Delete the credential *name* and its value; whether it existed."""
+    async with db.transaction() as conn:
+        cur = await conn.execute("DELETE FROM credentials WHERE name = ?", (name,))
+        await conn.execute(
+            "DELETE FROM secrets WHERE name = ?", (_CREDENTIAL_SECRET_PREFIX + name,)
+        )
+        return bool(cur.rowcount > 0)
+
+
+async def credential_values(db: Database, names: Sequence[str]) -> dict[str, tuple[str, str]]:
+    """``{name: (env_var, value)}`` of the credentials *names* that exist and have a value: for
+    a dispatch only, never an answer."""
+    if not names:
+        return {}
+    marks = ", ".join("?" for _ in names)
+    rows = await db.fetchall(
+        "SELECT c.name, c.env_var, s.value FROM credentials c JOIN secrets s "
+        f"ON s.id = c.secret_id WHERE c.name IN ({marks})",
+        tuple(names),
+    )
+    return {str(r["name"]): (str(r["env_var"]), str(r["value"])) for r in rows}
+
+
+async def list_mcp_servers(db: Database) -> list[McpServer]:
+    rows = await db.fetchall("SELECT * FROM mcp_servers ORDER BY name ASC")
+    return [McpServer.from_row(row) for row in rows]
+
+
+async def get_mcp_server(db: Database, name: str) -> McpServer | None:
+    row = await db.fetchone("SELECT * FROM mcp_servers WHERE name = ?", (name,))
+    return McpServer.from_row(row) if row else None
+
+
+async def save_mcp_server(
+    db: Database,
+    *,
+    name: str,
+    description: str,
+    kind: str,
+    command: Sequence[str],
+    url: str,
+    environment: Mapping[str, str],
+    headers: Mapping[str, str],
+    credentials: Sequence[str],
+) -> McpServer:
+    """Create or replace the MCP server *name*."""
+    ts = now_iso()
+    values = (
+        description,
+        kind,
+        json.dumps(list(command)),
+        url,
+        json.dumps(dict(environment)),
+        json.dumps(dict(headers)),
+        json.dumps(list(credentials)),
+    )
+    async with db.transaction() as conn:
+        cur = await conn.execute("SELECT 1 FROM mcp_servers WHERE name = ?", (name,))
+        if await cur.fetchone():
+            await conn.execute(
+                "UPDATE mcp_servers SET description = ?, kind = ?, command_json = ?, url = ?, "
+                "environment_json = ?, headers_json = ?, credentials_json = ?, updated_at = ? "
+                "WHERE name = ?",
+                (*values, ts, name),
+            )
+        else:
+            await conn.execute(
+                "INSERT INTO mcp_servers(name, description, kind, command_json, url, "
+                "environment_json, headers_json, credentials_json, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (name, *values, ts, ts),
+            )
+    saved = await get_mcp_server(db, name)
+    assert saved is not None
+    return saved
+
+
+async def delete_mcp_server(db: Database, name: str) -> bool:
+    """Delete the MCP server *name*; whether it existed."""
+    cur_rows = await db.fetchone("SELECT 1 FROM mcp_servers WHERE name = ?", (name,))
+    await db.execute("DELETE FROM mcp_servers WHERE name = ?", (name,))
+    return cur_rows is not None
 
 # --- the Claude Code token of sandboxed workers ------------------------------
 

@@ -350,6 +350,7 @@ class AgentRunner:
                 effort=choice.used,
                 cwd=worktree,
                 home=self._home,
+                grants=settings.grants,
             )
         except DispatchProfileError as exc:
             return await self._refused(agent, task_id, node_id or agent, str(exc))

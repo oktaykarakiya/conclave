@@ -151,7 +151,7 @@ def opencode_config(target: OpencodeTarget) -> dict[str, Any]:
     if target.effort:
         # Sent as the request's reasoning_effort (every request of the run).
         model["options"] = {"reasoningEffort": target.effort}
-    return {
+    config: dict[str, Any] = {
         "$schema": "https://opencode.ai/config.json",
         "autoupdate": False,
         "share": "disabled",
@@ -168,6 +168,10 @@ def opencode_config(target: OpencodeTarget) -> dict[str, Any]:
             }
         },
     }
+    if target.grants.mcp:
+        # The agent's granted MCP servers; their {env:VAR} values come from its credentials.
+        config["mcp"] = {name: dict(block) for name, block in target.grants.mcp.items()}
+    return config
 
 
 def build_args(binary: str, target: OpencodeTarget, session_id: str | None) -> list[str]:
@@ -197,6 +201,7 @@ def dispatch_env(target: OpencodeTarget, extra_env: dict[str, str]) -> dict[str,
     env[_CONFIG_ENV] = json.dumps(opencode_config(target), separators=(",", ":"))
     if target.api_key:
         env[API_KEY_ENV] = target.api_key
+    env.update(target.grants.env)
     env.update(extra_env)
     return sandbox_env(target.sandbox, env, base=os.environ)
 

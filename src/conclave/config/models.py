@@ -127,6 +127,13 @@ class AgentSettings(BaseModel):
         default="system-default",
         description="Name of the Engine Profile to dispatch under.",
     )
+    grants: AgentGrants = Field(
+        default_factory=lambda: AgentGrants(),
+        description=(
+            "What the agent may use beyond its worktree and its model: credentials, MCP "
+            "servers, folders, network. Nothing by default."
+        ),
+    )
 
     @field_validator("model")
     @classmethod
@@ -191,6 +198,87 @@ SandboxToolPath = Annotated[
     StringConstraints(strip_whitespace=True, min_length=1, max_length=500),
     AfterValidator(_check_tool_path),
 ]
+
+
+# A name in the credential or MCP server registry (Settings → Credentials, MCP servers).
+GrantName = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$"),
+]
+MAX_GRANTS = 20
+
+
+def _check_granted_folder(value: str) -> str:
+    if not value.startswith(("/", "~")):
+        raise ValueError(f"granted folder {value!r} must be absolute (start with / or ~)")
+    path = Path(os.path.normpath(os.path.expanduser(value)))
+    shown = refused_tool_path(path, home=Path.home(), conclave_home=conclave_home())
+    if shown is not None:
+        raise ValueError(
+            f"granted folder {value!r} is refused: it would show the agent {shown}. Name the "
+            "folder the agent needs itself"
+        )
+    return value
+
+
+class FolderGrant(BaseModel):
+    """A folder of this computer an agent's sandbox shows (``grants.folders``)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    path: Annotated[
+        str,
+        StringConstraints(strip_whitespace=True, min_length=1, max_length=500),
+        AfterValidator(_check_granted_folder),
+    ]
+    writable: bool = Field(default=False, description="Writable; else read-only.")
+
+
+class AgentGrants(BaseModel):
+    """What one agent may use beyond its worktree and its model (each agent starts with nothing):
+    credentials and MCP servers of their registries, folders of this computer, and its network.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    credentials: list[GrantName] = Field(
+        default_factory=list,
+        max_length=MAX_GRANTS,
+        description=(
+            "Credentials (Settings → Credentials) given to the agent's worker as their "
+            "environment variables. The worker's commands can read them."
+        ),
+    )
+    mcp_servers: list[GrantName] = Field(
+        default_factory=list,
+        max_length=MAX_GRANTS,
+        description=(
+            "MCP servers (Settings → MCP servers) the agent may use, with the credentials they "
+            "name. opencode workers only; a Claude Code worker gets none."
+        ),
+    )
+    folders: list[FolderGrant] = Field(
+        default_factory=list,
+        max_length=MAX_GRANTS,
+        description=(
+            "Folders of this computer the agent's sandbox shows, read-only unless writable. A "
+            "worker outside the sandbox (Claude Code with execution.sandbox_claude_code off) "
+            "reaches every folder anyway."
+        ),
+    )
+    network: Literal["isolated", "host"] | None = Field(
+        default=None,
+        description=(
+            "The agent's sandbox network, over execution.sandbox_network: isolated (the "
+            "internet, nothing of this computer) or host (this computer's network too). None "
+            "keeps the project's."
+        ),
+    )
+
+    @field_validator("credentials", "mcp_servers")
+    @classmethod
+    def _unique(cls, value: list[str]) -> list[str]:
+        return list(dict.fromkeys(value))
 
 
 # The built-in value of ``execution.sandbox_claude_code``: Claude Code workers in the worker

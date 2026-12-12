@@ -15,11 +15,14 @@ resolve their profile here.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 from ..config import ArgMode, ConclaveConfig, split_opencode_model
+from ..config.models import AgentGrants
 from ..db import Database
 from ..db import repositories as repo
+from ..grants import GrantError, resolve_grants
 from ..providers import (
     Engine,
     OpencodeTarget,
@@ -28,8 +31,8 @@ from ..providers import (
     resolve_engine,
 )
 from ..providers.effort import EffortChoice, choose_effort
-from ..providers.profiles import ClaudeSandbox
-from ..providers.sandbox import project_sandbox
+from ..providers.profiles import ClaudeSandbox, DispatchGrants
+from ..providers.sandbox import SandboxSpec, project_sandbox
 
 # Why a sandboxed Claude Code dispatch cannot start without the stored token, and the fix.
 NO_CLAUDE_CODE_TOKEN = (
@@ -62,21 +65,25 @@ async def resolve_dispatch_profile(
     effort: str | None,
     cwd: Path | None,
     home: Path,
+    grants: AgentGrants | None = None,
 ) -> ResolvedProfile:
     """The profile one dispatch of *model* runs with (see the module docstring). Raises
     :class:`DispatchProfileError` when its opencode provider or model is not in the registry, or
     when a sandboxed Claude Code dispatch has no stored token to log in with."""
     engine, _ = resolve_engine(model)
     writable = cwd is not None and is_task_worktree(cwd, home, project_id)
+    try:
+        granted = await resolve_grants(db, grants) if grants is not None else DispatchGrants()
+    except GrantError as exc:
+        raise DispatchProfileError(str(exc)) from exc
+    spec = _granted_sandbox(project_sandbox(config, home, project_id), granted)
     if engine != Engine.opencode or model is None:
         sandbox: ClaudeSandbox | None = None
         if config.execution.sandbox_claude_code:
             token = await repo.claude_code_token(db)
             if not token:
                 raise DispatchProfileError(NO_CLAUDE_CODE_TOKEN)
-            sandbox = ClaudeSandbox(
-                spec=project_sandbox(config, home, project_id), writable=writable, token=token
-            )
+            sandbox = ClaudeSandbox(spec=spec, writable=writable, token=token)
         return ResolvedProfile(
             name="claude-code",
             arg_mode=ArgMode.flag,
@@ -84,6 +91,7 @@ async def resolve_dispatch_profile(
             effort=effort,
             isolated=config.execution.worker_isolation,
             sandbox=sandbox,
+            grants=granted,
         )
     provider_name, model_id = split_opencode_model(model)
     provider = await repo.get_model_provider(db, provider_name)
@@ -106,12 +114,13 @@ async def resolve_dispatch_profile(
         api_key=await repo.model_provider_key(db, provider_name),
         context_window=entry.context_window,
         output_limit=entry.output_limit,
-        sandbox=project_sandbox(config, home, project_id),
+        sandbox=spec,
         writable=writable,
         price_input=entry.price_input,
         price_cached_input=entry.price_cached_input,
         price_output=entry.price_output,
         effort=effort if effort in entry.efforts else None,
+        grants=granted,
     )
     return ResolvedProfile(
         name="opencode",
@@ -120,6 +129,19 @@ async def resolve_dispatch_profile(
         effort=target.effort,
         isolated=True,
         opencode=target,
+        grants=granted,
+    )
+
+
+def _granted_sandbox(spec: SandboxSpec, granted: DispatchGrants) -> SandboxSpec:
+    """*spec* with the agent's granted folders and, when it sets one, its network."""
+    network = granted.network if granted.network in ("isolated", "host") else spec.network
+    if not granted.folders and network == spec.network:
+        return spec
+    return replace(
+        spec,
+        granted_folders=granted.folders,
+        network="host" if network == "host" else "isolated",
     )
 
 

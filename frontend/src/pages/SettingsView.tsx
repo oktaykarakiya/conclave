@@ -5,6 +5,7 @@ import { diffConfig, isEmptyDiff, isPlainObject, settingsErrorText } from "../co
 import type { Integrity, Quarantine } from "../types";
 import { ClaudeCodeToken } from "../components/ClaudeCodeToken";
 import { ModelProviders } from "../components/ModelProviders";
+import { Credentials, McpServers } from "../components/GrantRegistries";
 import { Badge, Button, Card, Spinner, input } from "../ui";
 
 function asRecord(v: unknown): Record<string, unknown> {
@@ -1091,6 +1092,10 @@ export function SettingsView({
       <ClaudeCodeToken />
 
       <ModelProviders />
+
+      <Credentials />
+
+      <McpServers />
 
       {/* Section 5: Advanced Raw JSON & Danger Zone */}
       <Card className="space-y-3">

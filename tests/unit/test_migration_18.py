@@ -73,7 +73,8 @@ async def test_existing_projects_keep_claude_code_on_the_host(
         await db.execute("UPDATE projects SET config_json = '[1, 2]' WHERE id = ?", (corrupt.id,))
 
         await db._apply_migrations()
-        assert await db.fetchval("SELECT MAX(version) FROM schema_version") == 18
+        latest = MIGRATIONS[-1].version
+        assert await db.fetchval("SELECT MAX(version) FROM schema_version") == latest
         assert await db.fetchval("SELECT COUNT(*) FROM pending_data_migrations") == 0
 
         assert await _stored(db, bare.id) == {"execution": {"sandbox_claude_code": False}}
@@ -104,5 +105,5 @@ async def test_existing_projects_keep_claude_code_on_the_host(
 
 
 async def test_a_fresh_database_has_nothing_to_change(db: Database) -> None:
-    assert await db.fetchval("SELECT MAX(version) FROM schema_version") == 18
+    assert await db.fetchval("SELECT MAX(version) FROM schema_version") == MIGRATIONS[-1].version
     assert await db.fetchval("SELECT COUNT(*) FROM projects") == 0

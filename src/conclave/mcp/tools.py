@@ -1214,7 +1214,7 @@ MCP_TOOLS: list[dict[str, Any]] = [
     _tool(
         "conclave_configure_agent",
         "Configure an agent's execution settings (model, effort, skills, compact_before_start, "
-        "timeout_minutes, max_retries) in agent_defaults or "
+        "timeout_minutes, max_retries, grants) in agent_defaults or "
         "agent_overrides[agent] for a project, or globally if project_id is omitted/'global' "
         "(the configured fields are then cleared from every project, which inherits them).",
         {
@@ -1251,7 +1251,39 @@ MCP_TOOLS: list[dict[str, Any]] = [
             ),
             "timeout_minutes": _prop("integer", "Timeout in minutes (1-600)."),
             "max_retries": _prop("integer", "Max retries (1-50)."),
+            "grants": {
+                "type": "object",
+                "description": "What the agent's workers get beyond their worktree, replacing "
+                "its grants: credentials and mcp_servers (names from "
+                "conclave_list_grant_registries), folders ([{path, writable}], absolute; the "
+                "home folder, its key folders and Conclave's data are refused) and network "
+                "('isolated' | 'host'; omitted: the project's). {} grants nothing.",
+                "properties": {
+                    "credentials": {"type": "array", "items": {"type": "string"}},
+                    "mcp_servers": {"type": "array", "items": {"type": "string"}},
+                    "folders": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "path": {"type": "string"},
+                                "writable": {"type": "boolean"},
+                            },
+                            "required": ["path"],
+                        },
+                    },
+                    "network": {"type": "string", "enum": ["isolated", "host"]},
+                },
+            },
         },
+    ),
+    _tool(
+        "conclave_list_grant_registries",
+        "List what agents can be granted: the credentials (name, env_var, description, "
+        "has_value; values never leave Conclave) and the MCP servers (name, kind, command or "
+        "url, the credentials each uses). The operator adds them in Settings; grant them with "
+        "conclave_configure_agent(grants=...).",
+        {},
     ),
     _tool(
         "conclave_compact_session",
@@ -2166,6 +2198,16 @@ async def call_mcp_tool(daemon: Daemon, name: str, args: dict[str, Any]) -> Any:
 
     if name == "conclave_get_config_schema":
         return config_schema()
+
+    if name == "conclave_list_grant_registries":
+        return {
+            "credentials": [
+                c.model_dump(mode="json") for c in await repo.list_credentials(daemon.db)
+            ],
+            "mcp_servers": [
+                s.model_dump(mode="json") for s in await repo.list_mcp_servers(daemon.db)
+            ],
+        }
 
     if name == "conclave_list_models":
         raw_pid = _opt_str(args, "project_id")
@@ -3085,6 +3127,7 @@ async def call_mcp_tool(daemon: Daemon, name: str, args: dict[str, Any]) -> Any:
             "compact_before_start",
             "timeout_minutes",
             "max_retries",
+            "grants",
         ):
             if field_name in args and args[field_name] is not None:
                 settings_patch[field_name] = args[field_name]

@@ -788,6 +788,32 @@ INSERT OR IGNORE INTO pending_data_migrations(version) VALUES (18);
 """
 
 
+# Migration 19 — the registries agents are granted from (Settings → Credentials, MCP servers): a
+# credential's value is a `secrets` row (`credential:<name>`), never part of its own.
+_SQL_019 = """
+CREATE TABLE credentials (
+  name         TEXT PRIMARY KEY,
+  env_var      TEXT NOT NULL,
+  description  TEXT NOT NULL DEFAULT '',
+  secret_id    TEXT REFERENCES secrets(id) ON DELETE SET NULL,
+  created_at   TEXT NOT NULL,
+  updated_at   TEXT NOT NULL
+);
+CREATE TABLE mcp_servers (
+  name              TEXT PRIMARY KEY,
+  description       TEXT NOT NULL DEFAULT '',
+  kind              TEXT NOT NULL,
+  command_json      TEXT NOT NULL DEFAULT '[]',
+  url               TEXT NOT NULL DEFAULT '',
+  environment_json  TEXT NOT NULL DEFAULT '{}',
+  headers_json      TEXT NOT NULL DEFAULT '{}',
+  credentials_json  TEXT NOT NULL DEFAULT '[]',
+  created_at        TEXT NOT NULL,
+  updated_at        TEXT NOT NULL
+);
+"""
+
+
 async def _claude_code_on_the_host(conn: Any) -> None:
     """v18: store ``execution.sandbox_claude_code: false`` in the config of every project that
     has none, so an upgrade moves no project's Claude Code workers, or its setup and test
@@ -856,4 +882,5 @@ MIGRATIONS: list[Migration] = [
         sql=_SQL_018,
         run=_claude_code_on_the_host,
     ),
+    Migration(version=19, name="credential_and_mcp_server_registries", sql=_SQL_019),
 ]
