@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "../api";
 import { type ConfirmOptions, errorText, useFeedback } from "../components/feedback";
+import { setUnsaved } from "../unsaved";
 import { AgentGrantsEditor } from "../components/AgentGrantsEditor";
 import { FlowBar } from "../components/FlowBar";
 import { KnowledgePanel, StepKnowledge } from "../components/KnowledgePanel";
@@ -628,6 +629,12 @@ export function AgentStudioView({
     updateGraph((prev) => autoLayoutWorkflow(prev));
   }
 
+  useEffect(() => {
+    const key = `studio-canvas-${projectId ?? "global"}`;
+    setUnsaved(key, dirty ? "the flow on the canvas" : null);
+    return () => setUnsaved(key, null);
+  }, [dirty, projectId]);
+
   /** Put *next* on the canvas as an unsaved draft, asking first when the canvas has unsaved
    * changes (they are lost). */
   async function replaceCanvas(next: WorkflowGraph, what: string): Promise<boolean> {
@@ -962,7 +969,7 @@ export function AgentStudioView({
     return (
       <div className="flex h-full items-center justify-center gap-2.5 text-sm text-zinc-400">
         <Spinner size={18} />
-        Loading Agent Studio & workflow graph…
+        Loading the flow…
       </div>
     );
   }
@@ -971,10 +978,10 @@ export function AgentStudioView({
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 rounded-xl border border-rose-900/60 bg-rose-950/30 p-6 text-center">
         <div className="text-sm font-semibold text-rose-300">
-          Failed to load workflow studio
+          Could not load Agent Studio
         </div>
         <div className="max-w-md font-mono text-xs text-rose-200/80">
-          {loadError ?? "No workflow graph available"}
+          {loadError ?? "No flow to show"}
         </div>
         <Button variant="default" onClick={() => void loadAll()}>
           Retry
@@ -1020,11 +1027,11 @@ export function AgentStudioView({
             onChange={(e) =>
               updateGraph((prev) => ({ ...prev, name: e.target.value }))
             }
-            aria-label="Workflow name"
+            aria-label="Flow name"
             className="w-40 rounded-md border border-transparent bg-transparent px-1.5 py-0.5 text-sm font-semibold text-zinc-100 transition-colors hover:border-zinc-800 focus:border-indigo-500 focus:bg-zinc-950 focus:outline-none"
           />
           <Badge
-            text={isCustom ? "Custom Graph" : "Default Policy"}
+            text={isCustom ? "Customised" : "Built-in"}
             color={
               isCustom
                 ? "bg-indigo-950/80 text-indigo-300 border border-indigo-800/70"
@@ -1066,7 +1073,7 @@ export function AgentStudioView({
         {/* Right: Parallel Reviewers toggle + Actions */}
         <div className="flex flex-wrap items-center gap-1.5">
           <label
-            title="Run independent reviewer nodes concurrently"
+            title="This flow's reviewers run at the same time (Settings → Parallel reviewers turns it on for every flow)"
             className="flex cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-800 bg-zinc-950/70 px-2.5 py-1 text-xs text-zinc-300 transition-colors hover:border-zinc-700"
           >
             <input
@@ -1080,7 +1087,7 @@ export function AgentStudioView({
               }
               className="h-3.5 w-3.5 accent-indigo-500"
             />
-            <span>Parallel Reviewers</span>
+            <span>Parallel reviewers (this flow)</span>
           </label>
 
           <Button size="sm" onClick={() => handleAddNode()}>
@@ -1116,7 +1123,7 @@ export function AgentStudioView({
             variant="default"
             disabled={saveStatus === "saving"}
             onClick={() => void handlePublishWorkflowToStore()}
-            title="Publish this workflow diagram to the Global Store so any repository can use it"
+            title="Publish this flow to the Global Store so any repository can use it"
           >
             Publish to Store
           </Button>
@@ -1132,7 +1139,7 @@ export function AgentStudioView({
                 ? "Saving…"
                 : saveStatus === "saved" && !dirty
                   ? "Saved ✓"
-                  : "Save to Repo"}
+                  : "Save flow"}
             </Button>
           )}
 
@@ -1233,7 +1240,7 @@ export function AgentStudioView({
                 <button
                   type="button"
                   onClick={() => setInspectorTab("history")}
-                  title="Evolver proposals and the workflow's version history"
+                  title="Proposals and the flow's version history"
                   className={`flex-1 whitespace-nowrap border-b-2 px-1.5 py-2 text-xs font-semibold transition-colors ${
                     inspectorTab === "history"
                       ? "border-indigo-500 text-white"
@@ -1375,8 +1382,11 @@ export function AgentStudioView({
                       {/* Agent Persona Selector + Inline Create */}
                       <div>
                         <div className="mb-1 flex items-center justify-between">
-                          <span className="text-xs font-medium text-zinc-400">
-                            Agent Persona
+                          <span
+                            id="node-agent-label"
+                            className="text-xs font-medium text-zinc-400"
+                          >
+                            Agent
                           </span>
                           <button
                             type="button"
@@ -1387,10 +1397,11 @@ export function AgentStudioView({
                           >
                             {showInlineNewPersona
                               ? "Cancel"
-                              : "+ New Persona"}
+                              : "+ New agent"}
                           </button>
                         </div>
                         <select
+                          aria-labelledby="node-agent-label"
                           className={input}
                           value={selectedNode.agent ?? ""}
                           onChange={(e) =>
@@ -1410,7 +1421,7 @@ export function AgentStudioView({
                         {showInlineNewPersona && (
                           <div className="mt-2 space-y-2 rounded-lg border border-indigo-800/50 bg-indigo-950/20 p-2.5">
                             <div className="text-[11px] font-semibold text-indigo-300">
-                              Create & Assign New Persona
+                              Create and assign a new agent
                             </div>
                             <div className="grid grid-cols-2 gap-2">
                               <input
@@ -1928,7 +1939,7 @@ export function AgentStudioView({
                 <div className="space-y-3">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-semibold text-zinc-300">
-                      Available Agent Personas
+                      Agents
                     </span>
                     <Button
                       size="sm"
@@ -1943,7 +1954,7 @@ export function AgentStudioView({
                     >
                       {showNewPersonaForm
                         ? "Cancel"
-                        : "+ New Agent Persona"}
+                        : "+ New agent"}
                     </Button>
                   </div>
 
@@ -1952,7 +1963,7 @@ export function AgentStudioView({
                       <div className="text-xs font-semibold text-indigo-300">
                         {editingPersonaName
                           ? `Edit @${editingPersonaName}`
-                          : "New Agent Persona"}
+                          : "New agent"}
                       </div>
                       {!editingPersonaName && (
                         <label className="block">
@@ -2174,7 +2185,7 @@ export function AgentStudioView({
                                     api.decideWorkflowProposal(pid, proposal.id, "approve"),
                                   )
                                 }
-                                title="Apply this change to the project's workflow"
+                                title="Apply this change to the project's flow"
                               >
                                 {historyBusyId === proposal.id ? "Working…" : "Approve"}
                               </Button>
@@ -2201,7 +2212,7 @@ export function AgentStudioView({
                     <span className="text-xs font-semibold text-zinc-300">Version history</span>
                     {versions.length === 0 ? (
                       <p className="text-[11px] text-zinc-500">
-                        No recorded changes yet. Every change to this workflow is recorded here
+                        No recorded changes yet. Every change to this flow is recorded here
                         and can be reverted.
                       </p>
                     ) : (

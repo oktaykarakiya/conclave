@@ -1839,7 +1839,7 @@ export function WorkspaceView({
                         variant="ghost"
                         size="sm"
                         onClick={() => setShowMiniDag((v) => !v)}
-                        title="Toggle live workflow Mini-DAG"
+                        title="Show or hide the live flow"
                       >
                         {showMiniDag ? "Hide DAG" : "Mini-DAG"}
                       </Button>
@@ -1973,7 +1973,7 @@ export function WorkspaceView({
                   <div className="-mx-1 flex min-w-0 items-center gap-1 overflow-x-auto px-1 py-0.5">
                     {(
                       [
-                        { key: "workflow", label: "Workflow & Agents" },
+                        { key: "workflow", label: "Flow & Agents" },
                         { key: "changes", label: "Changes" },
                         { key: "trace", label: "Live Trace (All Text)" },
                         { key: "verdicts", label: `Verdicts (${verdicts.length})` },
@@ -3310,7 +3310,7 @@ function TaskWorkflowSplitView({
                         </div>
                         <div className="mt-1 text-[11px] text-zinc-600">
                           You can pre-steer this agent below, arm a HITL pause, or
-                          click another node on the workflow graph above.
+                          click another step of the flow above.
                         </div>
                       </>
                     )}

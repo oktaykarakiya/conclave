@@ -19,6 +19,7 @@ import type {
 import type { SettingsField } from "./taskOutcome";
 import { errorText, useFeedback } from "./components/feedback";
 import { modeQuestion } from "./components/projectMode";
+import { unsavedLabels } from "./unsaved";
 import { useModal } from "./useModal";
 import type { StreamSubscribe } from "./useStream";
 import { useStream, useStreamListener } from "./useStream";
@@ -286,6 +287,19 @@ export default function App() {
     document.title = selectedProject ? `${selectedProject.name} · Conclave` : "Conclave";
   }, [selectedProject]);
 
+  /** Whether the operator lets unsaved edits go (asked only when there are some). */
+  async function mayLeave(): Promise<boolean> {
+    const labels = unsavedLabels();
+    if (labels.length === 0) return true;
+    return confirm({
+      title: "Leave without saving?",
+      body: <p>Your unsaved changes to {labels.join(" and ")} are lost.</p>,
+      confirmLabel: "Leave without saving",
+      cancelLabel: "Stay",
+      tone: "danger",
+    });
+  }
+
   async function togglePause() {
     if (!selectedProject) return;
     try {
@@ -325,7 +339,8 @@ export default function App() {
             project={selectedProject}
             stream={stream}
             liveNodeStatuses={liveNodeStatuses}
-            onOpenView={(view, focus) => {
+            onOpenView={async (view, focus) => {
+              if (!(await mayLeave())) return;
               setSettingsFocus(view === "settings" ? (focus ?? null) : null);
               setMainView(view);
             }}
@@ -447,7 +462,8 @@ export default function App() {
                   type="button"
                   title={p.path}
                   aria-current={active ? "page" : undefined}
-                  onClick={() => {
+                  onClick={async () => {
+                    if (p.id !== selectedId && !(await mayLeave())) return;
                     setSelectedId(p.id);
                     setDrawerOpen(false);
                   }}
@@ -480,7 +496,8 @@ export default function App() {
             <Button
               variant={globalStudioOpen ? "primary" : "ghost"}
               className="w-full"
-              onClick={() => {
+              onClick={async () => {
+                if (!(await mayLeave())) return;
                 setGlobalStudioOpen((o) => !o);
                 setDrawerOpen(false);
               }}
@@ -532,7 +549,10 @@ export default function App() {
                     <button
                       key={v.id}
                       type="button"
-                      onClick={() => setMainView(v.id)}
+                      onClick={async () => {
+                        if (v.id === mainView || !(await mayLeave())) return;
+                        setMainView(v.id);
+                      }}
                       className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
                         active
                           ? "bg-indigo-600 text-white shadow-xs"
@@ -625,10 +645,10 @@ export default function App() {
             <header className="flex shrink-0 items-center justify-between gap-3 border-b border-zinc-800/80 bg-zinc-950/90 px-4 py-2.5">
               <div>
                 <div className="text-sm font-semibold text-zinc-100">
-                  Global Agent & Workflow Store
+                  Global Agent & Flow Store
                 </div>
                 <div className="text-[11px] text-zinc-500">
-                  Design reusable workflows, agent personas, and config presets ready for any repository or MCP client.
+                  Design reusable flows, agents and settings presets for any repository or MCP client.
                 </div>
               </div>
               <div className="flex items-center gap-2">
@@ -669,7 +689,7 @@ export default function App() {
             </div>
             <div className="mt-4 flex items-center gap-2">
               <Button variant="default" onClick={() => setGlobalStudioOpen(true)}>
-                Open Global Agent & Workflow Store
+                Open Global Agent & Flow Store
               </Button>
               <Button variant="primary" onClick={() => setShowAttach(true)}>
                 + Attach Repository

@@ -139,7 +139,7 @@ export function FlowBar({
         )}
         <span className="min-w-0 truncate text-[11px] text-zinc-400">
           {current === MAIN_FLOW
-            ? "The project's own workflow, with its history and proposals."
+            ? "The project's own flow, with its history and proposals."
             : entry?.description || "A named flow sharing the project's agents."}
         </span>
       </div>

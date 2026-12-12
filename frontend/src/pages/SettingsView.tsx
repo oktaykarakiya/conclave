@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { ApiError, api } from "../api";
 import { useFeedback } from "../components/feedback";
+import { NumberField } from "../components/NumberField";
+import { setUnsaved } from "../unsaved";
 import { diffConfig, isEmptyDiff, isPlainObject, settingsErrorText } from "../configDiff";
 import type { Integrity, Quarantine } from "../types";
 import { ClaudeCodeToken } from "../components/ClaudeCodeToken";
@@ -65,7 +67,12 @@ export function SettingsView({
   const [integrity, setIntegrity] = useState<Integrity | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [notice, setNotice] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+  // A save's refusal stays beside the Save button until the next change.
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [rawError, setRawError] = useState<string | null>(null);
+  function setNotice(notice: { kind: "ok" | "err"; text: string } | null) {
+    if (notice) toast(notice.kind === "ok" ? "success" : "error", notice.text);
+  }
 
   // Quarantine form state
   const [qPattern, setQPattern] = useState("");
@@ -141,6 +148,26 @@ export function SettingsView({
     onFocusHandled?.();
   }, [loading, focusField, onFocusHandled]);
 
+  const changedKeys = useMemo(() => {
+    const diff = diffConfig(loaded, config);
+    const keys: string[] = [];
+    const walk = (value: unknown, path: string) => {
+      if (isPlainObject(value) && Object.keys(value).length > 0) {
+        for (const [k, v] of Object.entries(value)) walk(v, path ? `${path}.${k}` : k);
+      } else if (path) {
+        keys.push(path.replace(/^[a-z_]+\./, ""));
+      }
+    };
+    walk(diff.patch, "");
+    for (const key of diff.unset) keys.push(key.replace(/^[a-z_]+\./, ""));
+    return keys;
+  }, [loaded, config]);
+  useEffect(() => {
+    setUnsaved(`settings-${projectId}`, changedKeys.length > 0 ? "the settings" : null);
+    return () => setUnsaved(`settings-${projectId}`, null);
+  }, [changedKeys.length, projectId]);
+  useEffect(() => setSaveError(null), [config]);
+
   const execution = asRecord(config.execution);
   const experimental = asRecord(config.experimental);
   const context = asRecord(config.context);
@@ -185,20 +212,27 @@ export function SettingsView({
 
   async function saveStructured() {
     setSaving(true);
-    setNotice(null);
+    setSaveError(null);
     try {
       await saveChanges(config, "cfg", "Settings saved.");
     } catch (e) {
-      const text = settingsErrorText(e instanceof Error ? e.message : String(e));
-      setNotice({ kind: "err", text });
+      setSaveError(settingsErrorText(e instanceof Error ? e.message : String(e)));
     } finally {
       setSaving(false);
     }
   }
 
+  function discardChanges() {
+    setConfig(loaded);
+    setRawJson(JSON.stringify(loaded, null, 2));
+    setModelChoices(modelChoicesText(loaded));
+    setToolPaths(toolPathsText(loaded));
+    setSaveError(null);
+  }
+
   async function saveRaw() {
     setSaving(true);
-    setNotice(null);
+    setRawError(null);
     try {
       const parsed: unknown = JSON.parse(rawJson);
       if (!isPlainObject(parsed)) {
@@ -206,8 +240,7 @@ export function SettingsView({
       }
       await saveChanges(parsed, "rawcfg", "Raw configuration applied.");
     } catch (e) {
-      const text = settingsErrorText(e instanceof Error ? e.message : String(e));
-      setNotice({ kind: "err", text });
+      setRawError(settingsErrorText(e instanceof Error ? e.message : String(e)));
     } finally {
       setSaving(false);
     }
@@ -359,25 +392,6 @@ export function SettingsView({
 
   return (
     <div className="mx-auto h-full max-w-4xl space-y-6 overflow-y-auto pr-1 pb-10">
-      {notice && (
-        <div
-          className={`flex items-center justify-between rounded-lg border px-3.5 py-2 text-xs ${
-            notice.kind === "ok"
-              ? "border-emerald-800/70 bg-emerald-950/50 text-emerald-300"
-              : "border-rose-800/70 bg-rose-950/50 text-rose-300"
-          }`}
-        >
-          <span>{notice.text}</span>
-          <button
-            type="button"
-            onClick={() => setNotice(null)}
-            className="ml-4 text-zinc-400 hover:text-zinc-200"
-          >
-            ✕
-          </button>
-        </div>
-      )}
-
       {/* Section 1: Execution & Green-Gate */}
       <Card className="space-y-4">
         <div className="flex items-center justify-between border-b border-zinc-800/80 pb-3">
@@ -387,9 +401,6 @@ export function SettingsView({
               Worktree provisioning, authoritative test gate commands, and retry bounds.
             </p>
           </div>
-          <Button variant="primary" onClick={saveStructured} disabled={saving}>
-            {saving ? "Saving…" : "Save Settings"}
-          </Button>
         </div>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -468,7 +479,7 @@ export function SettingsView({
           </label>
 
           <label className="block space-y-1">
-            <span className="text-xs font-medium text-zinc-400">Workflow evolution</span>
+            <span className="text-xs font-medium text-zinc-400">Flow evolution</span>
             <select
               className={input}
               value={String(experimental.workflow_evolution ?? "suggest")}
@@ -609,18 +620,10 @@ export function SettingsView({
             <span className="text-xs font-medium text-zinc-400">
               Planner threshold (request chars)
             </span>
-            <input
-              type="number"
+            <NumberField
               min={0}
-              className={input}
               value={Number(experimental.auto_planner_char_threshold ?? 0)}
-              onChange={(e) =>
-                updateSection(
-                  "experimental",
-                  "auto_planner_char_threshold",
-                  Math.max(0, Number(e.target.value) || 0),
-                )
-              }
+              onChange={(n) => updateSection("experimental", "auto_planner_char_threshold", n)}
             />
             <span className="block text-[11px] text-zinc-500">
               0 (default) plans every task; a task's own planner choice wins.
@@ -631,19 +634,11 @@ export function SettingsView({
             <span className="text-xs font-medium text-zinc-400">
               Parallel Swarm Sessions (1 = single-flight, up to 16)
             </span>
-            <input
-              type="number"
+            <NumberField
               min={1}
               max={16}
-              className={input}
               value={Number(execution.max_parallel_tasks ?? 1)}
-              onChange={(e) =>
-                updateSection(
-                  "execution",
-                  "max_parallel_tasks",
-                  Math.max(1, Math.min(16, Number(e.target.value) || 1)),
-                )
-              }
+              onChange={(n) => updateSection("execution", "max_parallel_tasks", n)}
             />
           </label>
 
@@ -651,18 +646,10 @@ export function SettingsView({
             <span className="text-xs font-medium text-zinc-400">
               Wall-Clock Budget (minutes, 0 = unlimited)
             </span>
-            <input
-              type="number"
+            <NumberField
               min={0}
-              className={input}
               value={Number(execution.wall_clock_budget_minutes ?? 720)}
-              onChange={(e) =>
-                updateSection(
-                  "execution",
-                  "wall_clock_budget_minutes",
-                  Math.max(0, Number(e.target.value) || 0),
-                )
-              }
+              onChange={(n) => updateSection("execution", "wall_clock_budget_minutes", n)}
             />
           </label>
 
@@ -670,19 +657,11 @@ export function SettingsView({
             <span className="text-xs font-medium text-zinc-400">
               Usage-Limit Retry (minutes, 1 to 1440)
             </span>
-            <input
-              type="number"
+            <NumberField
               min={1}
               max={1440}
-              className={input}
               value={Number(execution.quota_retry_minutes ?? 15)}
-              onChange={(e) =>
-                updateSection(
-                  "execution",
-                  "quota_retry_minutes",
-                  Math.max(1, Math.min(1440, Number(e.target.value) || 1)),
-                )
-              }
+              onChange={(n) => updateSection("execution", "quota_retry_minutes", n)}
             />
             <span className="block text-[11px] text-zinc-500">
               A dispatch refused for a usage limit or balance waits for the reset, then resumes;
@@ -707,56 +686,65 @@ export function SettingsView({
           </label>
         </div>
 
-        <div className="grid grid-cols-2 gap-2.5 border-t border-zinc-800/70 pt-3 sm:grid-cols-4">
+        <div className="grid grid-cols-1 gap-2.5 border-t border-zinc-800/70 pt-3 sm:grid-cols-2 lg:grid-cols-3">
           {[
             {
               section: "execution",
               key: "require_full_green",
               label: "Require green gate",
+              hint: "A task lands only when the whole test suite passes.",
               val: Boolean(execution.require_full_green ?? true),
             },
             {
               section: "execution",
               key: "parallel_reviewers",
               label: "Parallel reviewers",
+              hint: "Every flow's reviewers run at the same time (a flow can also turn it on for itself in Agent Studio).",
               val: Boolean(execution.parallel_reviewers ?? false),
             },
             {
               section: "experimental",
               key: "grounding_checks",
               label: "Evidence grounding",
+              hint: "A reviewer's evidence must point at lines that exist in the change.",
               val: Boolean(experimental.grounding_checks ?? true),
             },
             {
               section: "experimental",
               key: "planner_enabled",
               label: "Auto planner",
+              hint: "Tasks over the threshold get a plan before the developer starts.",
               val: Boolean(experimental.planner_enabled ?? true),
             },
             {
               section: "experimental",
               key: "cross_attempt_memory",
               label: "Attempt memory",
+              hint: "A retry is told what the last attempt tried and why it failed.",
               val: Boolean(experimental.cross_attempt_memory ?? true),
             },
             {
               section: "experimental",
               key: "post_mortem_enabled",
               label: "Failure post-mortem",
+              hint: "A failed task gets an analysis and proposed lessons.",
               val: Boolean(experimental.post_mortem_enabled ?? true),
             },
           ].map((item) => (
             <label
               key={`${item.section}.${item.key}`}
-              className="flex cursor-pointer items-center gap-2 rounded-lg border border-zinc-800/80 bg-zinc-950/60 px-3 py-2 text-xs text-zinc-300 hover:border-zinc-700"
+              className="flex cursor-pointer items-start gap-2 rounded-lg border border-zinc-800/80 bg-zinc-950/60 px-3 py-2 text-xs text-zinc-300 hover:border-zinc-700"
             >
               <input
                 type="checkbox"
                 checked={item.val}
                 onChange={(e) => updateSection(item.section, item.key, e.target.checked)}
-                className="rounded border-zinc-700 bg-zinc-900 text-indigo-600 focus:ring-indigo-500"
+                className="mt-0.5 rounded border-zinc-700 bg-zinc-900 text-indigo-600 focus:ring-indigo-500"
               />
-              <span>{item.label}</span>
+              <span className="space-y-0.5">
+                <span className="block text-zinc-200">{item.label}</span>
+                <span className="block text-[11px] text-zinc-400">{item.hint}</span>
+              </span>
             </label>
           ))}
         </div>
@@ -846,16 +834,11 @@ export function SettingsView({
 
             <label className="block space-y-1">
               <span className="text-xs font-medium text-zinc-400">Compaction budget (chars)</span>
-              <input
-                type="number"
+              <NumberField
                 min={1000}
                 max={2000000}
-                step={1000}
-                className={input}
                 value={Number(context.compaction_max_chars ?? 60000)}
-                onChange={(e) =>
-                  updateSection("context", "compaction_max_chars", Number(e.target.value) || 60000)
-                }
+                onChange={(n) => updateSection("context", "compaction_max_chars", n)}
               />
               <span className="block text-[11px] text-zinc-500">
                 Per diff or output block, for agents with compaction on.
@@ -864,16 +847,11 @@ export function SettingsView({
 
             <label className="block space-y-1">
               <span className="text-xs font-medium text-zinc-400">Bulk ceiling (chars)</span>
-              <input
-                type="number"
+              <NumberField
                 min={1000}
                 max={2000000}
-                step={1000}
-                className={input}
                 value={Number(context.bulk_max_chars ?? 200000)}
-                onChange={(e) =>
-                  updateSection("context", "bulk_max_chars", Number(e.target.value) || 200000)
-                }
+                onChange={(n) => updateSection("context", "bulk_max_chars", n)}
               />
               <span className="block text-[11px] text-zinc-500">
                 Per diff or output block when compaction is off (safety limit).
@@ -979,7 +957,7 @@ export function SettingsView({
                 MCP Server · Connect Claude Code
               </h2>
               <p className="text-xs text-zinc-500">
-                Control projects, tasks, live steer, workflow diagrams, and personas directly from your CLI LLM.
+                Control projects, tasks, live steer, flows and agents directly from your CLI LLM.
               </p>
             </div>
             <Badge
@@ -1135,9 +1113,20 @@ export function SettingsView({
             <textarea
               rows={14}
               value={rawJson}
-              onChange={(e) => setRawJson(e.target.value)}
+              aria-label="Effective configuration (JSON)"
+              aria-invalid={rawError ? true : undefined}
+              spellCheck={false}
+              onChange={(e) => {
+                setRawJson(e.target.value);
+                setRawError(null);
+              }}
               className="w-full rounded-lg border border-zinc-800 bg-zinc-950 p-3 font-mono text-xs text-zinc-200 outline-none focus:border-indigo-500"
             />
+            {rawError && (
+              <p role="alert" className="text-xs text-rose-300">
+                {rawError}
+              </p>
+            )}
             <div className="flex justify-end gap-2">
               <Button
                 variant="ghost"
@@ -1145,8 +1134,10 @@ export function SettingsView({
                 onClick={() => {
                   try {
                     setRawJson(JSON.stringify(JSON.parse(rawJson), null, 2));
-                  } catch {
-                    /* ignore */
+                  } catch (e) {
+                    setRawError(
+                      `Not valid JSON: ${e instanceof Error ? e.message : String(e)}`,
+                    );
                   }
                 }}
               >
@@ -1160,8 +1151,8 @@ export function SettingsView({
         )}
       </Card>
 
-      <Card className="flex items-center justify-between border-rose-900/40 bg-rose-950/10">
-        <div>
+      <Card className="flex flex-wrap items-center justify-between gap-3 border-rose-900/40 bg-rose-950/10">
+        <div className="min-w-0 flex-1">
           <h2 className="text-sm font-semibold text-rose-200">Detach Repository</h2>
           <p className="text-xs text-zinc-500">
             Stops the project's worker, removes its running worktrees, and deletes the project from
@@ -1189,6 +1180,37 @@ export function SettingsView({
           </div>
         )}
       </Card>
+      {(changedKeys.length > 0 || saveError) && (
+        <div
+          role="region"
+          aria-label="Unsaved settings"
+          className="sticky bottom-0 z-20 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-800/70 bg-zinc-900/95 px-4 py-2.5 shadow-2xl backdrop-blur-sm"
+        >
+          <div className="min-w-0 flex-1 text-xs">
+            {saveError ? (
+              <p role="alert" className="text-rose-300">
+                Not saved: {saveError}
+              </p>
+            ) : (
+              <p className="text-zinc-200">
+                {changedKeys.length === 1 ? "1 unsaved change" : `${changedKeys.length} unsaved changes`}
+                <span className="ml-1.5 text-zinc-400" title={changedKeys.join(", ")}>
+                  ({changedKeys.slice(0, 3).join(", ")}
+                  {changedKeys.length > 3 ? ", …" : ""})
+                </span>
+              </p>
+            )}
+          </div>
+          <div className="flex gap-2">
+            <Button variant="ghost" size="sm" onClick={discardChanges} disabled={saving}>
+              Discard
+            </Button>
+            <Button variant="primary" size="sm" onClick={saveStructured} disabled={saving}>
+              {saving ? "Saving…" : "Save changes"}
+            </Button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
