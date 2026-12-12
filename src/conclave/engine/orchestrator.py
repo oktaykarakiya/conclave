@@ -184,6 +184,17 @@ class _RetryBound:
     detail: str  # the bound and its value, e.g. "execution.review_rounds_max=1"
 
 
+
+def _target_refs(target_branch: str) -> tuple[str, ...]:
+    """The refs a reviewed branch is compared against, in order: the local target, then
+    ``origin/<target>`` for a checkout without one. Local first, as everywhere else (the worktree,
+    the task diff, the merge check): Conclave merges into the local target, so after a merge it is
+    ahead of ``origin/`` and a base taken from there would show earlier merged work as this
+    branch's change."""
+    if target_branch.startswith("origin/"):
+        return (target_branch,)
+    return (target_branch, f"origin/{target_branch}")
+
 class Orchestrator:
     def __init__(
         self,
@@ -842,11 +853,7 @@ class Orchestrator:
             base_head_sha = sha.strip()
             checkpoint = base_head_sha
             if task.source_branch:
-                candidate_refs = (
-                    (target_branch,)
-                    if target_branch.startswith("origin/")
-                    else (f"origin/{target_branch}", target_branch)
-                )
+                candidate_refs = _target_refs(target_branch)
                 for ref in candidate_refs:
                     mb_rc, mb_out = await run_git(worktree, "merge-base", ref, "HEAD")
                     if mb_rc == 0 and mb_out.strip() and mb_out.strip() != base_head_sha:
@@ -1120,11 +1127,7 @@ class Orchestrator:
                         _, raw_diff = await run_git(worktree, "diff", checkpoint, "HEAD")
                         diff_cmd = f"git diff {checkpoint} HEAD"
                     if not raw_diff.strip() and task.source_branch:
-                        candidate_refs = (
-                            (target_branch,)
-                            if target_branch.startswith("origin/")
-                            else (f"origin/{target_branch}", target_branch)
-                        )
+                        candidate_refs = _target_refs(target_branch)
                         for ref in candidate_refs:
                             rc_d, d_out = await run_git(worktree, "diff", f"{ref}..HEAD")
                             if rc_d == 0 and d_out.strip():
