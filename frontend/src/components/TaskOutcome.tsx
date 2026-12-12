@@ -16,13 +16,17 @@ import type { EventRow, Task, TaskCheckpoint, WorkflowGraph } from "../types";
 import { Button, Spinner } from "../ui";
 import type { DiffState } from "./TaskChanges";
 import { nothingToMerge } from "./TaskChanges";
+import { CheckIcon, CloseIcon, PauseIcon } from "./icons";
 
-const STAGE_MARK: Record<StageRun["status"], { mark: string; color: string; says: string }> = {
-  completed: { mark: "✓", color: "text-emerald-300", says: "completed" },
-  failed: { mark: "✕", color: "text-rose-300", says: "failed" },
+const STAGE_MARK: Record<
+  StageRun["status"],
+  { mark: React.ReactNode; color: string; says: string }
+> = {
+  completed: { mark: <CheckIcon size={11} />, color: "text-emerald-300", says: "completed" },
+  failed: { mark: <CloseIcon size={11} />, color: "text-rose-300", says: "failed" },
   skipped: { mark: "–", color: "text-zinc-500", says: "skipped" },
   running: { mark: "…", color: "text-amber-300", says: "stopped while running" },
-  waiting_for_approval: { mark: "⏸", color: "text-sky-300", says: "stopped while waiting" },
+  waiting_for_approval: { mark: <PauseIcon size={11} />, color: "text-sky-300", says: "stopped while waiting" },
 };
 
 function StagesRow({ stages }: { stages: StageRun[] }) {
@@ -34,9 +38,7 @@ function StagesRow({ stages }: { stages: StageRun[] }) {
     const skipped = stages.length - ran;
     return (
       <p className="mt-1.5 text-[11px] text-zinc-300">
-        <span aria-hidden="true" className="font-semibold text-emerald-300">
-          ✓{" "}
-        </span>
+        <CheckIcon size={11} className="mr-1 align-[-1px] text-emerald-300" />
         {ran} stage{ran === 1 ? "" : "s"} ran, all passed
         {skipped > 0 ? ` (${skipped} skipped)` : ""}.
       </p>
@@ -48,7 +50,7 @@ function StagesRow({ stages }: { stages: StageRun[] }) {
         const m = STAGE_MARK[s.status];
         return (
           <li key={s.id} className="flex items-center gap-1 text-zinc-300">
-            <span aria-hidden="true" className={`font-semibold ${m.color}`}>
+            <span aria-hidden="true" className={`inline-flex font-semibold ${m.color}`}>
               {m.mark}
             </span>
             <span>{s.label}</span>

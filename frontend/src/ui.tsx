@@ -161,6 +161,7 @@ export function Button({
   className = "",
   "data-autofocus": autofocus,
   "aria-label": ariaLabel,
+  pressed,
 }: {
   children: React.ReactNode;
   onClick?: (e: React.MouseEvent<HTMLButtonElement>) => void;
@@ -173,6 +174,8 @@ export function Button({
   /** Where a dialog (`useModal`) puts focus when it opens. */
   "data-autofocus"?: boolean;
   "aria-label"?: string;
+  /** A toggle: whether it is on (aria-pressed). */
+  pressed?: boolean;
 }) {
   const styles: Record<string, string> = {
     default: "bg-zinc-800/90 hover:bg-zinc-700 text-zinc-100 border border-zinc-700/80",
@@ -191,6 +194,7 @@ export function Button({
       disabled={disabled}
       title={title}
       aria-label={ariaLabel}
+      aria-pressed={pressed}
       data-autofocus={autofocus ? "" : undefined}
       className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg font-medium transition ${FOCUS_RING} disabled:opacity-40 ${sizes[size]} ${styles[variant]} ${className}`}
     >

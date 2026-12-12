@@ -8,6 +8,7 @@ import { readableOutput } from "../agentOutput";
 import { Markdown } from "../components/Markdown";
 import { MergeDialog } from "../components/MergeDialog";
 import { type ConfirmOptions, errorText, useFeedback } from "../components/feedback";
+import { CheckIcon, ChevronIcon, CloseIcon, PersonIcon } from "../components/icons";
 import { modeQuestion } from "../components/projectMode";
 import type { DiffState } from "../components/TaskChanges";
 import { type FlowList, hasNamedFlows } from "../flows";
@@ -1371,7 +1372,7 @@ export function WorkspaceView({
                   onChange={(e) => setSourceBranch(e.target.value)}
                   placeholder="PR branch (optional)"
                   aria-label="PR source branch (optional)"
-                  className="w-40 rounded border border-zinc-800 bg-zinc-950 px-2 py-0.5 font-mono text-[11px] text-zinc-200 outline-none placeholder:text-zinc-600 focus:border-indigo-500"
+                  className="w-40 rounded border border-zinc-800 bg-zinc-950 px-2 py-0.5 font-mono text-[11px] text-zinc-200 outline-none placeholder:text-zinc-500 focus:border-indigo-500"
                 />
               </label>
             )}
@@ -1449,7 +1450,7 @@ export function WorkspaceView({
               aria-label="Dismiss error"
               className="shrink-0 rounded px-1 text-rose-300 hover:text-rose-100"
             >
-              ✕
+              <CloseIcon size={12} />
             </button>
           </div>
         )}
@@ -1536,7 +1537,7 @@ export function WorkspaceView({
                       {f.label}
                       <span
                         className={`tabular-nums ${
-                          active ? "text-indigo-400" : "text-zinc-600"
+                          active ? "text-indigo-400" : "text-zinc-500"
                         }`}
                       >
                         {taskCounts[f.key]}
@@ -1848,9 +1849,10 @@ export function WorkspaceView({
                       size="sm"
                       variant="ghost"
                       onClick={() => setSelected(null)}
-                      title="Close task inspector and view project stream"
+                      title="Close the task and show the project's stream"
+                      aria-label="Close the task"
                     >
-                      ✕
+                      <CloseIcon size={14} />
                     </Button>
                   </div>
                 </div>
@@ -1884,9 +1886,10 @@ export function WorkspaceView({
                     <button
                       type="button"
                       onClick={() => setTaskCompactBanner(null)}
+                      aria-label="Dismiss"
                       className="shrink-0 text-emerald-400 hover:text-emerald-200"
                     >
-                      ✕
+                      <CloseIcon size={12} />
                     </button>
                   </div>
                 )}
@@ -1897,9 +1900,10 @@ export function WorkspaceView({
                     <button
                       type="button"
                       onClick={() => setNodeBanner(null)}
+                      aria-label="Dismiss"
                       className="shrink-0 text-sky-400 hover:text-sky-200"
                     >
-                      ✕
+                      <CloseIcon size={12} />
                     </button>
                   </div>
                 )}
@@ -1912,6 +1916,7 @@ export function WorkspaceView({
                     className="mt-2.5 flex items-center gap-2"
                   >
                     <input
+                      aria-label="Steer the next developer attempt"
                       type="text"
                       value={steerInput}
                       onChange={(e) => setSteerInput(e.target.value)}
@@ -1924,7 +1929,16 @@ export function WorkspaceView({
                       variant="primary"
                       disabled={steering || !steerInput.trim()}
                     >
-                      {steering ? <Spinner size={12} /> : steerSent ? "Steered ✓" : "Steer"}
+                      {steering ? (
+                        <Spinner size={12} />
+                      ) : steerSent ? (
+                        <>
+                          <CheckIcon size={12} />
+                          Steered
+                        </>
+                      ) : (
+                        "Steer"
+                      )}
                     </Button>
                   </form>
                 )}
@@ -2075,7 +2089,7 @@ export function WorkspaceView({
                         });
                         setNodeInput("");
                         setNodeBanner(
-                          `Sent guidance to ${targetNodeId ?? edgeId ?? "agent"} ✓`,
+                          `Sent guidance to ${targetNodeId ?? edgeId ?? "agent"}.`,
                         );
                         await loadSelectedTaskDetails(selectedTask.id);
                       } catch (err) {
@@ -2208,31 +2222,31 @@ export function WorkspaceView({
                         </div>
                         <div className="mt-2 grid grid-cols-2 gap-2 sm:grid-cols-3">
                           <div className="rounded border border-zinc-800/80 bg-zinc-900/60 p-2">
-                            <div className="text-[10px] text-zinc-500">Input Tokens</div>
+                            <div className="text-[11px] text-zinc-500">Input Tokens</div>
                             <div className="mt-0.5 font-mono text-sm font-semibold text-zinc-200">
                               {fmtTokens(usage.input_tokens)}
                             </div>
                           </div>
                           <div className="rounded border border-zinc-800/80 bg-zinc-900/60 p-2">
-                            <div className="text-[10px] text-zinc-500">Output Tokens</div>
+                            <div className="text-[11px] text-zinc-500">Output Tokens</div>
                             <div className="mt-0.5 font-mono text-sm font-semibold text-zinc-200">
                               {fmtTokens(usage.output_tokens)}
                             </div>
                           </div>
                           <div className="rounded border border-zinc-800/80 bg-zinc-900/60 p-2">
-                            <div className="text-[10px] text-zinc-500">Turns / Agents</div>
+                            <div className="text-[11px] text-zinc-500">Turns / Agents</div>
                             <div className="mt-0.5 font-mono text-sm font-semibold text-zinc-200">
                               {usage.total_turns} turns · {usage.agent_count} agents
                             </div>
                           </div>
                           <div className="rounded border border-zinc-800/80 bg-zinc-900/60 p-2">
-                            <div className="text-[10px] text-zinc-500">Cache Read</div>
+                            <div className="text-[11px] text-zinc-500">Cache Read</div>
                             <div className="mt-0.5 font-mono text-sm text-zinc-300">
                               {fmtTokens(usage.cache_read_tokens)}
                             </div>
                           </div>
                           <div className="rounded border border-zinc-800/80 bg-zinc-900/60 p-2">
-                            <div className="text-[10px] text-zinc-500">Cache Write</div>
+                            <div className="text-[11px] text-zinc-500">Cache Write</div>
                             <div className="mt-0.5 font-mono text-sm text-zinc-300">
                               {fmtTokens(usage.cache_creation_tokens)}
                             </div>
@@ -2241,7 +2255,7 @@ export function WorkspaceView({
 
                         {usage.entries && usage.entries.length > 0 && (
                           <div className="mt-3 space-y-1 border-t border-zinc-800/80 pt-2">
-                            <div className="text-[10px] uppercase tracking-wide text-zinc-500">
+                            <div className="text-[11px] uppercase tracking-wide text-zinc-500">
                               Agent Invocations
                             </div>
                             {usage.entries.map((entry, idx) => (
@@ -2354,9 +2368,9 @@ export function WorkspaceView({
                       size="sm"
                       variant="ghost"
                       onClick={() => setSelected(null)}
-                      title="Close planning session"
+                      aria-label="Close the planning session"
                     >
-                      ✕
+                      <CloseIcon size={14} />
                     </Button>
                   </div>
                 </div>
@@ -2367,9 +2381,10 @@ export function WorkspaceView({
                     <button
                       type="button"
                       onClick={() => setPlanCompactBanner(null)}
+                      aria-label="Dismiss"
                       className="shrink-0 text-emerald-400 hover:text-emerald-200"
                     >
-                      ✕
+                      <CloseIcon size={12} />
                     </button>
                   </div>
                 )}
@@ -2438,6 +2453,7 @@ export function WorkspaceView({
                     <div className="shrink-0 border-t border-zinc-800/80 p-2.5">
                       <div className="flex items-center gap-2">
                         <input
+                          aria-label="Your note to the planning debate"
                           type="text"
                           value={humanNote}
                           onChange={(e) => setHumanNote(e.target.value)}
@@ -2683,7 +2699,7 @@ function CheckpointPipelineBar({
         if (status === "completed") {
           pillStyle =
             "border-emerald-800/70 bg-emerald-950/60 text-emerald-300";
-          icon = <span className="font-bold text-emerald-400">✓</span>;
+          icon = <CheckIcon size={11} className="text-emerald-400" />;
         } else if (status === "waiting_for_approval") {
           pillStyle =
             "border-sky-500/80 bg-sky-950/80 text-sky-200 animate-pulse";
@@ -2694,14 +2710,14 @@ function CheckpointPipelineBar({
           icon = <span className="h-2 w-2 rounded-full bg-amber-400 animate-ping" />;
         } else if (status === "failed") {
           pillStyle = "border-rose-800/80 bg-rose-950/70 text-rose-300";
-          icon = <span className="font-bold text-rose-400">✕</span>;
+          icon = <CloseIcon size={11} className="text-rose-400" />;
         } else if (status === "skipped") {
           pillStyle = "border-zinc-800 bg-zinc-900/40 text-zinc-500 line-through";
         }
 
         return (
           <div key={nodeId} className="flex shrink-0 items-center gap-1.5">
-            {idx > 0 && <span className="text-[10px] text-zinc-600">→</span>}
+            {idx > 0 && <span className="text-[11px] text-zinc-500">→</span>}
             <button
               type="button"
               onClick={() => onSelectNode?.(nodeId)}
@@ -2719,12 +2735,12 @@ function CheckpointPipelineBar({
               {icon}
               <span>{nodeId}</span>
               {rawVerdict && status === "completed" && rawVerdict !== "pass" && (
-                <span className="rounded bg-rose-950/90 px-1 py-0.2 font-mono text-[9px] text-rose-300 ring-1 ring-rose-800/70">
+                <span className="rounded bg-rose-950/90 px-1 py-0.2 font-mono text-[11px] text-rose-300 ring-1 ring-rose-800/70">
                   {rawVerdict}
                 </span>
               )}
               {sha && (
-                <span className="rounded bg-zinc-900/90 px-1 py-0.2 font-mono text-[10px] text-zinc-300">
+                <span className="rounded bg-zinc-900/90 px-1 py-0.2 font-mono text-[11px] text-zinc-300">
                   {sha}
                 </span>
               )}
@@ -2981,7 +2997,7 @@ function TaskWorkflowSplitView({
                 />
                 {isEdgeWaiting && (
                   <Badge
-                    text="⏸ Waiting for Human Approval"
+                    text="Waiting for your approval"
                     color="bg-sky-950/90 text-sky-200 border border-sky-500/80"
                   />
                 )}
@@ -2992,13 +3008,15 @@ function TaskWorkflowSplitView({
                 <Button
                   size="sm"
                   variant={isEdgeHitlArmed ? "primary" : "default"}
+                  pressed={isEdgeHitlArmed}
                   disabled={busy}
                   onClick={() =>
                     void onToggleHitl(activeEdge.id, !isEdgeHitlArmed)
                   }
-                  title="Pause execution on this connector until you approve or inject guidance"
+                  title="The run waits here until you approve or send guidance"
                 >
-                  {isEdgeHitlArmed ? "👤 HITL Armed ✓" : "👤 Arm HITL Pause"}
+                  <PersonIcon size={12} />
+                  You approve before {activeEdge.target}
                 </Button>
                 <Button
                   size="sm"
@@ -3012,7 +3030,8 @@ function TaskWorkflowSplitView({
                     })
                   }
                 >
-                  ✓ Approve & Continue to {activeEdge.target}
+                  <CheckIcon size={12} />
+                  Approve and continue to {activeEdge.target}
                 </Button>
                 <Button
                   size="sm"
@@ -3028,7 +3047,8 @@ function TaskWorkflowSplitView({
                     })
                   }
                 >
-                  ✕ Reject / Retry
+                  <CloseIcon size={12} />
+                  Reject and retry
                 </Button>
               </div>
               )}
@@ -3059,7 +3079,7 @@ function TaskWorkflowSplitView({
                     key={ev.id}
                     className="flex items-start gap-2 rounded px-1.5 py-0.5 hover:bg-zinc-900/70"
                   >
-                    <span className="shrink-0 text-zinc-600 tabular-nums">
+                    <span className="shrink-0 text-zinc-500 tabular-nums">
                       {fmtTime(ev.ts)}
                     </span>
                     <span className="w-32 shrink-0 truncate font-semibold text-indigo-300/90">
@@ -3100,6 +3120,7 @@ function TaskWorkflowSplitView({
               className="flex shrink-0 items-center gap-2 border-t border-zinc-800/80 bg-zinc-900/60 p-2.5"
             >
               <input
+                aria-label={`Instructions for ${activeEdge.target}`}
                 type="text"
                 value={nodeInput}
                 onChange={(e) => onNodeInputChange(e.target.value)}
@@ -3126,7 +3147,7 @@ function TaskWorkflowSplitView({
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 bg-zinc-900/70 px-3 py-2">
               <div className="flex flex-wrap items-center gap-2">
                 <span
-                  className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${
+                  className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-semibold uppercase tracking-wider ${
                     (NODE_KIND_COLORS[activeNode.kind] ?? NODE_KIND_COLORS.custom)
                       .badge
                   }`}
@@ -3174,9 +3195,11 @@ function TaskWorkflowSplitView({
                   onClick={() =>
                     void onToggleHitl(activeNode.id, !isNodeHitlArmed)
                   }
-                  title="Pause worker for human approval after this node finishes"
+                  title="The run waits after this step until you approve"
+                  pressed={isNodeHitlArmed}
                 >
-                  {isNodeHitlArmed ? "👤 HITL Pause On" : "👤 Pause After"}
+                  <PersonIcon size={12} />
+                  You approve after this step
                 </Button>
                 <Button
                   size="sm"
@@ -3191,9 +3214,10 @@ function TaskWorkflowSplitView({
                       output: nodeInput.trim() || undefined,
                     })
                   }
-                  title="Approve waiting node or manually mark this stage as completed/pass"
+                  title="Approve the waiting step, or mark this step passed"
                 >
-                  {isNodeWaiting ? "✓ Approve & Continue" : "✓ Complete / Pass"}
+                  <CheckIcon size={12} />
+                  {isNodeWaiting ? "Approve and continue" : "Mark passed"}
                 </Button>
                 <Button
                   size="sm"
@@ -3205,7 +3229,7 @@ function TaskWorkflowSplitView({
                       message: nodeInput.trim() || undefined,
                     })
                   }
-                  title="Skip this node"
+                  title="Skip this step"
                 >
                   Skip
                 </Button>
@@ -3223,9 +3247,10 @@ function TaskWorkflowSplitView({
                         `Operator marked ${activeNode.id} failed`,
                     })
                   }
-                  title="Mark this node as failed and trigger retry feedback"
+                  title="Mark this step failed; the retry gets your note as feedback"
                 >
-                  ✕ Fail
+                  <CloseIcon size={12} />
+                  Mark failed
                 </Button>
               </div>
               )}
@@ -3308,7 +3333,7 @@ function TaskWorkflowSplitView({
                           </strong>{" "}
                           yet (task state: {task.state}).
                         </div>
-                        <div className="mt-1 text-[11px] text-zinc-600">
+                        <div className="mt-1 text-[11px] text-zinc-500">
                           You can pre-steer this agent below, arm a HITL pause, or
                           click another step of the flow above.
                         </div>
@@ -3321,7 +3346,7 @@ function TaskWorkflowSplitView({
                       key={ev.id}
                       className="flex items-start gap-2 rounded px-1.5 py-0.5 hover:bg-zinc-900/70"
                     >
-                      <span className="shrink-0 text-zinc-600 tabular-nums">
+                      <span className="shrink-0 text-zinc-500 tabular-nums">
                         {fmtTime(ev.ts)}
                       </span>
                       <span className="w-32 shrink-0 truncate font-semibold text-indigo-300/90">
@@ -3359,6 +3384,7 @@ function TaskWorkflowSplitView({
               className="flex shrink-0 items-center gap-2 border-t border-zinc-800/80 bg-zinc-900/60 p-2.5"
             >
               <input
+                aria-label={`Instructions for ${activeNode.label || activeNode.id}`}
                 type="text"
                 value={nodeInput}
                 onChange={(e) => onNodeInputChange(e.target.value)}
@@ -3501,7 +3527,7 @@ function TaskFeedTreeItem({
               className={`rounded text-xs text-zinc-500 hover:text-zinc-300 ${FOCUS_RING}`}
               title={expanded ? "Collapse subtasks" : "Expand subtasks"}
             >
-              {expanded ? "▾" : "▸"}
+              <ChevronIcon open={expanded} size={12} />
             </button>
           )}
           <button
@@ -3994,7 +4020,7 @@ function EmptyFeedState({ title, subtitle }: { title: string; subtitle: string }
   return (
     <div className="rounded-xl border border-dashed border-zinc-800 bg-zinc-950/30 p-8 text-center">
       <div className="text-xs font-medium text-zinc-400">{title}</div>
-      <div className="mt-1 text-[11px] text-zinc-600">{subtitle}</div>
+      <div className="mt-1 text-[11px] text-zinc-500">{subtitle}</div>
     </div>
   );
 }

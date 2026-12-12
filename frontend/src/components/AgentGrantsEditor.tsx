@@ -89,10 +89,10 @@ export function AgentGrantsEditor({
                 />
                 {name}
                 {envOf(name) && (
-                  <code className="font-mono text-[10px] text-zinc-500">${envOf(name)}</code>
+                  <code className="font-mono text-[11px] text-zinc-500">${envOf(name)}</code>
                 )}
                 {missing(name, credentials) && (
-                  <span className="text-[10px] text-amber-300">not in the registry</span>
+                  <span className="text-[11px] text-amber-300">not in the registry</span>
                 )}
               </label>
             ))}
@@ -117,7 +117,7 @@ export function AgentGrantsEditor({
                 />
                 {name}
                 {missing(name, servers) && (
-                  <span className="text-[10px] text-amber-300">not in the registry</span>
+                  <span className="text-[11px] text-amber-300">not in the registry</span>
                 )}
               </label>
             ))}

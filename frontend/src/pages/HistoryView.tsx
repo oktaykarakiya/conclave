@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "../api";
 import { Drawer } from "../components/feedback";
+import { CloseIcon } from "../components/icons";
 import type {
   InteractionLog,
   InteractionMessage,
@@ -219,7 +220,7 @@ function TranscriptMessageCard({
 
       {message.tools && message.tools.length > 0 && (
         <div className="mb-2.5 flex flex-wrap items-center gap-1.5">
-          <span className="text-[10px] font-semibold tracking-wider text-zinc-500 uppercase">
+          <span className="text-[11px] font-semibold tracking-wider text-zinc-500 uppercase">
             Tools:
           </span>
           {message.tools.map((t, idx) => (
@@ -247,14 +248,14 @@ function TranscriptMessageCard({
                   <span className="font-mono text-[11px] font-semibold tracking-wide text-indigo-300">
                     {sec.header}
                   </span>
-                  <span className="font-mono text-[10px] text-zinc-500">
+                  <span className="font-mono text-[11px] text-zinc-500">
                     {sec.body.length.toLocaleString()} chars
                   </span>
                 </div>
-                <span className="text-[10px] text-zinc-500 group-open:hidden">
+                <span className="text-[11px] text-zinc-500 group-open:hidden">
                   Click to expand
                 </span>
-                <span className="hidden text-[10px] text-zinc-500 group-open:inline">
+                <span className="hidden text-[11px] text-zinc-500 group-open:inline">
                   Collapse
                 </span>
               </summary>
@@ -268,7 +269,7 @@ function TranscriptMessageCard({
         <div>
           {isLongPlain && (
             <div className="mb-1.5 flex items-center justify-between">
-              <span className="font-mono text-[10px] text-zinc-500">
+              <span className="font-mono text-[11px] text-zinc-500">
                 {text.length.toLocaleString()} chars
               </span>
               <button
@@ -561,7 +562,7 @@ export function HistoryView({
       {/* 6 Crisp KPI Cards */}
       <div className="grid shrink-0 grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
         <Card className="p-3">
-          <div className="text-[10px] font-semibold tracking-wider text-zinc-500 uppercase">
+          <div className="text-[11px] font-semibold tracking-wider text-zinc-500 uppercase">
             Sessions
           </div>
           <div className="mt-1 font-mono text-lg font-semibold text-zinc-100">
@@ -573,7 +574,7 @@ export function HistoryView({
         </Card>
 
         <Card className="p-3">
-          <div className="text-[10px] font-semibold tracking-wider text-zinc-500 uppercase">
+          <div className="text-[11px] font-semibold tracking-wider text-zinc-500 uppercase">
             Total Cost
           </div>
           <div className="mt-1 font-mono text-lg font-semibold text-emerald-400">
@@ -585,7 +586,7 @@ export function HistoryView({
         </Card>
 
         <Card className="p-3">
-          <div className="text-[10px] font-semibold tracking-wider text-zinc-500 uppercase">
+          <div className="text-[11px] font-semibold tracking-wider text-zinc-500 uppercase">
             Input / Output Tokens
           </div>
           <div
@@ -601,7 +602,7 @@ export function HistoryView({
         </Card>
 
         <Card className="p-3">
-          <div className="text-[10px] font-semibold tracking-wider text-zinc-500 uppercase">
+          <div className="text-[11px] font-semibold tracking-wider text-zinc-500 uppercase">
             Reasoning / Cache Read
           </div>
           <div
@@ -617,7 +618,7 @@ export function HistoryView({
         </Card>
 
         <Card className="p-3">
-          <div className="text-[10px] font-semibold tracking-wider text-zinc-500 uppercase">
+          <div className="text-[11px] font-semibold tracking-wider text-zinc-500 uppercase">
             Tool Calls
           </div>
           <div className="mt-1 font-mono text-lg font-semibold text-amber-300">
@@ -629,7 +630,7 @@ export function HistoryView({
         </Card>
 
         <Card className="p-3">
-          <div className="text-[10px] font-semibold tracking-wider text-zinc-500 uppercase">
+          <div className="text-[11px] font-semibold tracking-wider text-zinc-500 uppercase">
             Avg Duration
           </div>
           <div className="mt-1 font-mono text-lg font-semibold text-zinc-100">
@@ -691,6 +692,7 @@ export function HistoryView({
           </div>
 
           <textarea
+            aria-label="SQL query (read-only)"
             value={sql}
             onChange={(e) => setSql(e.target.value)}
             onKeyDown={(e) => {
@@ -718,7 +720,7 @@ export function HistoryView({
                 </div>
               ) : (
                 <table className="w-full border-collapse text-left font-mono text-xs">
-                  <thead className="sticky top-0 bg-zinc-900 text-[10px] font-semibold tracking-wider text-zinc-400 uppercase">
+                  <thead className="sticky top-0 bg-zinc-900 text-[11px] font-semibold tracking-wider text-zinc-400 uppercase">
                     <tr>
                       {sqlResult.columns.map((col) => (
                         <th
@@ -778,6 +780,7 @@ export function HistoryView({
       <div className="grid shrink-0 grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5">
         <div className="lg:col-span-2">
           <input
+            aria-label="Search sessions"
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
@@ -846,7 +849,7 @@ export function HistoryView({
           </div>
         ) : (
           <table className="w-full border-collapse text-left text-xs">
-            <thead className="sticky top-0 z-10 border-b border-zinc-800 bg-zinc-950/95 text-[10px] font-semibold tracking-wider text-zinc-400 uppercase backdrop-blur-xs">
+            <thead className="sticky top-0 z-10 border-b border-zinc-800 bg-zinc-950/95 text-[11px] font-semibold tracking-wider text-zinc-400 uppercase backdrop-blur-xs">
               <tr>
                 <th className="px-3 py-2.5 whitespace-nowrap">Timestamp</th>
                 <th className="px-3 py-2.5">Title & Session</th>
@@ -894,7 +897,7 @@ export function HistoryView({
                         <span className="truncate font-medium text-zinc-100">
                           {row.title || "Untitled Session"}
                         </span>
-                        <span className="shrink-0 rounded bg-zinc-800/90 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400 ring-1 ring-zinc-700/70">
+                        <span className="shrink-0 rounded bg-zinc-800/90 px-1.5 py-0.5 font-mono text-[11px] text-zinc-400 ring-1 ring-zinc-700/70">
                           {row.session_id.slice(0, 12)}
                         </span>
                       </div>
@@ -997,8 +1000,13 @@ export function HistoryView({
                     </Button>
                   </>
                 )}
-                <Button variant="ghost" size="sm" onClick={closeTranscriptDrawer}>
-                  ✕
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={closeTranscriptDrawer}
+                  aria-label="Close the transcript"
+                >
+                  <CloseIcon size={14} />
                 </Button>
               </div>
             </div>
@@ -1019,7 +1027,7 @@ export function HistoryView({
                   {/* Session Metadata Grid */}
                   <div className="grid grid-cols-2 gap-2.5 rounded-xl border border-zinc-800/80 bg-zinc-900/50 p-3.5 text-xs sm:grid-cols-4">
                     <div>
-                      <div className="text-[10px] font-semibold text-zinc-500 uppercase">
+                      <div className="text-[11px] font-semibold text-zinc-500 uppercase">
                         Agent & Source
                       </div>
                       <div className="mt-0.5 font-mono text-zinc-200">
@@ -1027,7 +1035,7 @@ export function HistoryView({
                       </div>
                     </div>
                     <div>
-                      <div className="text-[10px] font-semibold text-zinc-500 uppercase">
+                      <div className="text-[11px] font-semibold text-zinc-500 uppercase">
                         Model
                       </div>
                       <div className="mt-0.5 truncate font-mono text-zinc-200">
@@ -1035,7 +1043,7 @@ export function HistoryView({
                       </div>
                     </div>
                     <div>
-                      <div className="text-[10px] font-semibold text-zinc-500 uppercase">
+                      <div className="text-[11px] font-semibold text-zinc-500 uppercase">
                         Created At
                       </div>
                       <div className="mt-0.5 font-mono text-zinc-200">
@@ -1043,7 +1051,7 @@ export function HistoryView({
                       </div>
                     </div>
                     <div>
-                      <div className="text-[10px] font-semibold text-zinc-500 uppercase">
+                      <div className="text-[11px] font-semibold text-zinc-500 uppercase">
                         Duration & Cost
                       </div>
                       <div className="mt-0.5 font-mono text-emerald-400">
@@ -1052,7 +1060,7 @@ export function HistoryView({
                       </div>
                     </div>
                     <div>
-                      <div className="text-[10px] font-semibold text-zinc-500 uppercase">
+                      <div className="text-[11px] font-semibold text-zinc-500 uppercase">
                         Session ID
                       </div>
                       <div className="mt-0.5 truncate font-mono text-zinc-300">
@@ -1060,7 +1068,7 @@ export function HistoryView({
                       </div>
                     </div>
                     <div>
-                      <div className="text-[10px] font-semibold text-zinc-500 uppercase">
+                      <div className="text-[11px] font-semibold text-zinc-500 uppercase">
                         Directory
                       </div>
                       <div className="mt-0.5 truncate font-mono text-zinc-300">
@@ -1068,7 +1076,7 @@ export function HistoryView({
                       </div>
                     </div>
                     <div>
-                      <div className="text-[10px] font-semibold text-zinc-500 uppercase">
+                      <div className="text-[11px] font-semibold text-zinc-500 uppercase">
                         Task ID
                       </div>
                       <div className="mt-0.5 truncate font-mono text-zinc-300">
@@ -1076,7 +1084,7 @@ export function HistoryView({
                       </div>
                     </div>
                     <div>
-                      <div className="text-[10px] font-semibold text-zinc-500 uppercase">
+                      <div className="text-[11px] font-semibold text-zinc-500 uppercase">
                         Node ID
                       </div>
                       <div className="mt-0.5 truncate font-mono text-zinc-300">
@@ -1088,7 +1096,7 @@ export function HistoryView({
                   {/* Tool Breakdown Chips */}
                   {Object.keys(selectedSession.tool_breakdown ?? {}).length > 0 && (
                     <div className="rounded-xl border border-zinc-800/80 bg-zinc-900/40 p-3">
-                      <div className="mb-2 text-[10px] font-semibold tracking-wider text-zinc-400 uppercase">
+                      <div className="mb-2 text-[11px] font-semibold tracking-wider text-zinc-400 uppercase">
                         Tool Breakdown ({selectedSession.tool_calls_count} total calls)
                       </div>
                       <div className="flex flex-wrap gap-1.5">
@@ -1099,7 +1107,7 @@ export function HistoryView({
                               className="inline-flex items-center gap-1.5 rounded-md border border-amber-800/60 bg-amber-950/50 px-2.5 py-1 font-mono text-xs text-amber-300"
                             >
                               <span>{toolName}</span>
-                              <span className="rounded bg-amber-900/60 px-1.5 py-0.2 text-[10px] font-bold text-amber-200">
+                              <span className="rounded bg-amber-900/60 px-1.5 py-0.2 text-[11px] font-bold text-amber-200">
                                 {count}
                               </span>
                             </span>

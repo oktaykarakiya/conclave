@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { type ConfirmOptions, errorText, useFeedback } from "../components/feedback";
 import { setUnsaved } from "../unsaved";
+import { CloseIcon } from "../components/icons";
 import { AgentGrantsEditor } from "../components/AgentGrantsEditor";
 import { FlowBar } from "../components/FlowBar";
 import { KnowledgePanel, StepKnowledge } from "../components/KnowledgePanel";
@@ -1138,7 +1139,7 @@ export function AgentStudioView({
               {saveStatus === "saving"
                 ? "Saving…"
                 : saveStatus === "saved" && !dirty
-                  ? "Saved ✓"
+                  ? "Saved"
                   : "Save flow"}
             </Button>
           )}
@@ -1180,13 +1181,32 @@ export function AgentStudioView({
           onMoveNode={handleMoveNode}
           onCompleteConnect={handleCompleteConnect}
           onAutoLayout={handleAutoLayout}
+          fitAll
         />
 
         {drawerOpen && (
           <aside
             aria-label="Inspector"
-            className="fixed inset-x-2 top-28 bottom-2 z-30 flex flex-col overflow-hidden rounded-xl border border-zinc-800/90 bg-zinc-900 shadow-2xl md:static md:inset-auto md:z-auto md:h-full md:w-80 md:shrink-0 md:bg-zinc-900/90 md:shadow-none lg:w-96"
+            onKeyDown={(e) => {
+              // On a phone the inspector is a sheet over the page: Escape closes it.
+              if (e.key === "Escape" && window.matchMedia("(max-width: 767px)").matches) {
+                setDrawerOpen(false);
+              }
+            }}
+            className="fixed inset-0 z-40 flex flex-col overflow-hidden bg-zinc-900 md:static md:inset-auto md:z-auto md:h-full md:w-80 md:shrink-0 md:rounded-xl md:border md:border-zinc-800/90 md:bg-zinc-900/90 lg:w-96"
           >
+            {/* On a phone: the sheet's title and its Close, always in view */}
+            <div className="flex shrink-0 items-center justify-between border-b border-zinc-800 px-3 py-2.5 md:hidden">
+              <h2 className="text-sm font-semibold text-zinc-100">Inspector</h2>
+              <button
+                type="button"
+                onClick={() => setDrawerOpen(false)}
+                aria-label="Close the inspector"
+                className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-300 hover:bg-zinc-800"
+              >
+                <CloseIcon size={16} />
+              </button>
+            </div>
             {/* Inspector Sub-Tabs Header */}
             <div className="flex shrink-0 items-center gap-0.5 overflow-x-auto border-b border-zinc-800 px-2 pt-1.5">
               <button
@@ -1250,14 +1270,6 @@ export function AgentStudioView({
                   History{proposals.length > 0 ? ` (${proposals.length})` : ""}
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => setDrawerOpen(false)}
-                aria-label="Close the inspector"
-                className="ml-1 shrink-0 rounded px-2 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800 md:hidden"
-              >
-                Close
-              </button>
             </div>
 
             {/* Drawer Body */}
@@ -1425,8 +1437,9 @@ export function AgentStudioView({
                             </div>
                             <div className="grid grid-cols-2 gap-2">
                               <input
+                                aria-label="New agent's name"
                                 type="text"
-                                placeholder="persona-name"
+                                placeholder="agent-name"
                                 className={input}
                                 value={inlinePersonaName}
                                 onChange={(e) =>
@@ -1434,6 +1447,7 @@ export function AgentStudioView({
                                 }
                               />
                               <select
+                                aria-label="New agent's role"
                                 className={input}
                                 value={inlinePersonaRole}
                                 onChange={(e) =>
@@ -1448,6 +1462,7 @@ export function AgentStudioView({
                               </select>
                             </div>
                             <textarea
+                              aria-label="New agent's instructions (Markdown)"
                               rows={3}
                               placeholder="System instructions (Markdown)…"
                               className={`${input} font-mono text-xs`}
@@ -1528,7 +1543,7 @@ export function AgentStudioView({
                           <span className="text-xs font-semibold text-zinc-300">
                             Diff Triggers
                           </span>
-                          <span className="text-[10px] text-zinc-500">
+                          <span className="text-[11px] text-zinc-500">
                             {selectedNode.triggers.length} active
                           </span>
                         </div>
@@ -1554,7 +1569,7 @@ export function AgentStudioView({
                                         : selectedNode.optional,
                                   });
                                 }}
-                                className={`rounded-md border px-2 py-0.5 font-mono text-[10px] transition-colors ${
+                                className={`rounded-md border px-2 py-0.5 font-mono text-[11px] transition-colors ${
                                   active
                                     ? "border-amber-600/80 bg-amber-950/80 text-amber-200"
                                     : "border-zinc-800 bg-zinc-900 text-zinc-400 hover:border-zinc-700"
@@ -1583,7 +1598,7 @@ export function AgentStudioView({
                                       ),
                                     })
                                   }
-                                  className="rounded-md border border-indigo-700/70 bg-indigo-950/70 px-2 py-0.5 font-mono text-[10px] text-indigo-200"
+                                  className="rounded-md border border-indigo-700/70 bg-indigo-950/70 px-2 py-0.5 font-mono text-[11px] text-indigo-200"
                                 >
                                   {trig} ×
                                 </button>
@@ -1592,6 +1607,7 @@ export function AgentStudioView({
                         )}
                         <div className="flex gap-1.5 pt-1">
                           <input
+                            aria-label="Custom trigger (keyword or regex)"
                             type="text"
                             placeholder="Custom keyword or regex trigger…"
                             className={`${input} text-xs`}
@@ -1654,8 +1670,8 @@ export function AgentStudioView({
                             Model, Effort & Grants (@{selectedNode.agent})
                           </span>
                           {overrideSaveState === "saved" && (
-                            <span className="text-[10px] font-medium text-emerald-400">
-                              Saved ✓
+                            <span className="text-[11px] font-medium text-emerald-400">
+                              Saved
                             </span>
                           )}
                         </div>
@@ -1771,15 +1787,16 @@ export function AgentStudioView({
                               Agent System Prompt (@{selectedNode.agent})
                             </span>
                             {personaSaveState === "saved" && (
-                              <span className="text-[10px] font-medium text-emerald-400">
-                                Saved ✓
+                              <span className="text-[11px] font-medium text-emerald-400">
+                                Saved
                               </span>
                             )}
                           </div>
                           <textarea
+                            aria-label="Agent instructions (Markdown)"
                             rows={6}
                             className={`${input} font-mono text-xs leading-relaxed`}
-                            placeholder="Markdown system instructions for this agent persona…"
+                            placeholder="Markdown system instructions for this agent…"
                             value={nodePersonaMd}
                             onChange={(e) => setNodePersonaMd(e.target.value)}
                           />
@@ -1923,14 +1940,15 @@ export function AgentStudioView({
                   </div>
                 ) : (
                   <div className="flex h-full flex-col items-center justify-center py-12 text-center">
-                    <div className="mb-2 text-2xl text-zinc-700">◇</div>
+                    <div aria-hidden="true" className="mb-2 text-2xl text-zinc-500">
+                      ◇
+                    </div>
                     <div className="text-xs font-semibold text-zinc-300">
-                      Nothing Selected
+                      Nothing selected
                     </div>
                     <p className="mt-1 max-w-[220px] text-xs text-zinc-500">
-                      Click any node or edge on the canvas to configure its
-                      agent persona, diff triggers, model overrides, or retry
-                      conditions.
+                      Select a step or a connector on the canvas to set its agent, model,
+                      diff triggers or retry conditions.
                     </p>
                   </div>
                 )

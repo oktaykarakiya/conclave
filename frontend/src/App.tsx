@@ -18,6 +18,7 @@ import type {
 } from "./types";
 import type { SettingsField } from "./taskOutcome";
 import { errorText, useFeedback } from "./components/feedback";
+import { CloseIcon, LogoIcon } from "./components/icons";
 import { modeQuestion } from "./components/projectMode";
 import { unsavedLabels } from "./unsaved";
 import { useModal } from "./useModal";
@@ -412,12 +413,12 @@ export default function App() {
       >
         <div className="flex items-center justify-between border-b border-zinc-800/80 px-4 py-3.5">
           <div className="flex items-center gap-2.5">
-            <span className="flex h-6 w-6 items-center justify-center rounded-md bg-indigo-600/20 text-xs font-bold text-indigo-400 ring-1 ring-indigo-500/40">
-              ◈
+            <span className="flex h-6 w-6 items-center justify-center rounded-md bg-indigo-600/20 text-indigo-300 ring-1 ring-indigo-500/40">
+              <LogoIcon size={14} />
             </span>
             <div>
               <div className="text-sm font-semibold tracking-tight text-zinc-100">Conclave</div>
-              <div className="text-[10px] tracking-wide text-zinc-500 uppercase">Agent Studio</div>
+              <div className="text-[11px] tracking-wide text-zinc-500 uppercase">Agent Studio</div>
             </div>
           </div>
           <button
@@ -427,12 +428,12 @@ export default function App() {
             aria-label="Close menu"
             className="flex h-7 w-7 items-center justify-center rounded-lg text-zinc-400 hover:bg-zinc-800 md:hidden"
           >
-            ✕
+            <CloseIcon size={14} />
           </button>
         </div>
 
         <div className="flex-1 space-y-1 overflow-y-auto p-2">
-          <div className="px-2 py-1 text-[10px] font-semibold tracking-wider text-zinc-500 uppercase">
+          <div className="px-2 py-1 text-[11px] font-semibold tracking-wider text-zinc-500 uppercase">
             Repositories
           </div>
           {loading && (
@@ -476,7 +477,7 @@ export default function App() {
                   <div className="flex items-center justify-between gap-1.5">
                     <span className="truncate text-xs font-medium">{p.name}</span>
                     {p.mode === "autonomous_bug_fixer" && (
-                      <span className="rounded bg-amber-950/80 px-1.5 py-0.5 text-[9px] font-medium text-amber-300">
+                      <span className="rounded bg-amber-950/80 px-1.5 py-0.5 text-[11px] font-medium text-amber-300">
                         Sweep
                       </span>
                     )}
@@ -502,7 +503,14 @@ export default function App() {
                 setDrawerOpen(false);
               }}
             >
-              {globalStudioOpen ? "Close Global Studio" : "◈ Global Agent Store"}
+              {globalStudioOpen ? (
+                "Close the Global Store"
+              ) : (
+                <>
+                  <LogoIcon size={12} />
+                  Global Store
+                </>
+              )}
             </Button>
           )}
           <Button
@@ -678,8 +686,8 @@ export default function App() {
           </>
         ) : (
           <div className="flex flex-1 flex-col items-center justify-center px-6 text-center">
-            <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl border border-zinc-800 bg-zinc-900 text-xl text-indigo-400">
-              ◈
+            <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl border border-zinc-800 bg-zinc-900 text-indigo-300">
+              <LogoIcon size={22} />
             </div>
             <div className="text-sm font-semibold text-zinc-200">No repository attached</div>
             <div className="mt-1 max-w-xs text-xs text-zinc-500">

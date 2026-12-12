@@ -7,6 +7,7 @@ import { useMemo, useState } from "react";
 import type { DiffFile, DiffLine, TaskDiff } from "../taskDiff";
 import { filesNotShown, parseUnifiedDiff, statSummary } from "../taskDiff";
 import { Button, FOCUS_RING, Spinner } from "../ui";
+import { ChevronIcon } from "./icons";
 
 export type DiffState =
   | { status: "idle" }
@@ -67,12 +68,10 @@ function FileDiff({
         onClick={onToggle}
         className={`flex w-full min-w-0 items-center gap-2 px-2.5 py-1.5 text-left text-xs hover:bg-zinc-900/80 ${FOCUS_RING}`}
       >
-        <span aria-hidden="true" className="w-3 shrink-0 text-zinc-500">
-          {open ? "▾" : "▸"}
-        </span>
+        <ChevronIcon open={open} size={12} className="text-zinc-500" />
         <span
           title={badge.title}
-          className={`shrink-0 rounded px-1 font-mono text-[10px] font-semibold ${badge.color}`}
+          className={`shrink-0 rounded px-1 font-mono text-[11px] font-semibold ${badge.color}`}
         >
           {badge.letter}
         </span>
@@ -104,10 +103,10 @@ function FileDiff({
             <div className="w-max min-w-full py-1 font-mono text-[11.5px] leading-5">
               {file.lines.map((line, idx) => (
                 <div key={idx} className={`flex ${LINE_STYLE[line.kind]}`}>
-                  <span className="w-10 shrink-0 select-none pr-1 text-right text-zinc-600 tabular-nums">
+                  <span className="w-10 shrink-0 select-none pr-1 text-right text-zinc-500 tabular-nums">
                     {line.oldNo ?? ""}
                   </span>
-                  <span className="w-10 shrink-0 select-none pr-2 text-right text-zinc-600 tabular-nums">
+                  <span className="w-10 shrink-0 select-none pr-2 text-right text-zinc-500 tabular-nums">
                     {line.newNo ?? ""}
                   </span>
                   <span aria-hidden="true" className="w-3 shrink-0 select-none">

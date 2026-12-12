@@ -891,18 +891,21 @@ export function SettingsView({
           className="grid grid-cols-1 gap-2.5 sm:grid-cols-12"
         >
           <input
+            aria-label="Test to quarantine (pytest node id or pattern)"
             className={`${input} sm:col-span-4`}
             placeholder="tests/test_flaky.py::test_race"
             value={qPattern}
             onChange={(e) => setQPattern(e.target.value)}
           />
           <input
+            aria-label="Reason for the quarantine"
             className={`${input} sm:col-span-4`}
             placeholder="Reason for quarantine"
             value={qReason}
             onChange={(e) => setQReason(e.target.value)}
           />
           <input
+            aria-label="Quarantined until"
             type="date"
             className={`${input} sm:col-span-2`}
             value={qUntil}
@@ -981,7 +984,7 @@ export function SettingsView({
                     setTimeout(() => setCopiedKey(null), 1800);
                   }}
                 >
-                  {copiedKey === "claude_http" ? "Copied ✓" : "Copy HTTP CLI"}
+                  {copiedKey === "claude_http" ? "Copied" : "Copy HTTP CLI"}
                 </Button>
               </div>
               <pre className="overflow-x-auto rounded bg-zinc-900/90 p-2 font-mono text-[11px] text-indigo-300">
@@ -998,7 +1001,7 @@ export function SettingsView({
                     setTimeout(() => setCopiedKey(null), 1800);
                   }}
                 >
-                  {copiedKey === "claude_stdio" ? "Copied ✓" : "Copy Stdio CLI"}
+                  {copiedKey === "claude_stdio" ? "Copied" : "Copy Stdio CLI"}
                 </Button>
               </div>
               <pre className="overflow-x-auto rounded bg-zinc-900/90 p-2 font-mono text-[11px] text-zinc-400">

@@ -1,5 +1,11 @@
 @import "tailwindcss";
 
+/* Secondary text (zinc-500) reads at 4.5:1 or more on every panel colour up to zinc-800 (WCAG
+   AA); Tailwind's own zinc-500 is 3.1:1 there. Dimmer greys are for borders, never for text. */
+@theme {
+  --color-zinc-500: oklch(65% 0.016 286);
+}
+
 /* The app is dark: native controls (selects, date fields, scrollbars) follow. */
 :root {
   color-scheme: dark;

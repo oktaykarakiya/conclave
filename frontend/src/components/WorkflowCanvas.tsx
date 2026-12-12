@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { WorkflowEdge, WorkflowGraph, WorkflowNode } from "../types";
 import { FOCUS_RING, NODE_KIND_COLORS } from "../ui";
+import { PauseIcon, PersonIcon } from "./icons";
 
 export interface WorkflowCanvasProps {
   graph: WorkflowGraph;
@@ -20,6 +21,8 @@ export interface WorkflowCanvasProps {
   onMoveNode: (nodeId: string, x: number, y: number) => void;
   onCompleteConnect: (sourceId: string, targetId: string) => void;
   onAutoLayout?: () => void;
+  /** Fit every step (where the flow is edited), not only the ones every task takes. */
+  fitAll?: boolean;
 }
 
 const NODE_WIDTH = 190;
@@ -166,6 +169,7 @@ export function WorkflowCanvas({
   onMoveNode,
   onCompleteConnect,
   onAutoLayout,
+  fitAll = false,
 }: WorkflowCanvasProps) {
   const [pan, setPan] = useState<{ x: number; y: number }>({ x: 24, y: 20 });
   const [zoom, setZoom] = useState<number>(1);
@@ -187,9 +191,11 @@ export function WorkflowCanvas({
     const cw = el.clientWidth || 720;
     const ch = el.clientHeight || 260;
 
-    // Fit primarily to mandatory / active nodes so optional diff-triggered reviewers
-    // don't shrink the main pipeline to tiny text in compact split views.
-    const primaryNodes = graph.nodes.filter((n) => !n.optional || n.kind === "planner");
+    // Where the flow is edited, every step fits. A run's compact view fits the steps every
+    // task takes, so the optional reviewers a change may add do not shrink it to tiny text.
+    const primaryNodes = fitAll
+      ? graph.nodes
+      : graph.nodes.filter((n) => !n.optional || n.kind === "planner");
     const targetNodes = primaryNodes.length > 0 ? primaryNodes : graph.nodes;
 
     let minX = Infinity;
@@ -219,7 +225,7 @@ export function WorkflowCanvas({
     );
     setZoom(scale);
     setPan({ x: nextPanX, y: nextPanY });
-  }, [graph.nodes]);
+  }, [graph.nodes, fitAll]);
 
   const fittedGraphKeyRef = useRef<string>("");
   useEffect(() => {
@@ -587,11 +593,19 @@ export function WorkflowCanvas({
             edge.condition === "on_fail"
               ? edge.label || `retry ≤${edge.max_iterations}x`
               : edge.label || (edge.condition === "on_diff_trigger" ? "diff trigger" : "");
-          const badgeText = isHitlWaiting
-            ? "⏸ Waiting for you"
-            : isHitlArmed
-              ? `👤 ${edge.label || "you approve"}`
-              : baseBadge;
+          const badgeText = isHitlWaiting ? (
+            <>
+              <PauseIcon size={10} />
+              Waiting for you
+            </>
+          ) : isHitlArmed ? (
+            <>
+              <PersonIcon size={10} />
+              {edge.label || "you approve"}
+            </>
+          ) : (
+            baseBadge
+          );
 
           return (
             <button
@@ -615,7 +629,7 @@ export function WorkflowCanvas({
                 top: geom.labelY,
                 transform: "translate(-50%, -50%)",
               }}
-              className={`pointer-events-auto absolute z-10 inline-flex items-center gap-1 rounded-full border font-mono text-[10px] font-medium whitespace-nowrap shadow-sm transition-all ${
+              className={`pointer-events-auto absolute z-10 inline-flex items-center gap-1 rounded-full border font-mono text-[11px] font-medium whitespace-nowrap shadow-sm transition-all ${
                 plain ? "h-3.5 w-3.5 justify-center p-0" : "px-2 py-0.5"
               } ${
                 isSelected
@@ -719,7 +733,7 @@ export function WorkflowCanvas({
               {/* Top row: Kind badge + optional/triggers/disabled + live status dot */}
               <div className="mb-1.5 flex items-center justify-between gap-1">
                 <span
-                  className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wider ${kindPalette.badge}`}
+                  className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-semibold uppercase tracking-wider ${kindPalette.badge}`}
                 >
                   <span className={`h-1.5 w-1.5 rounded-full ${kindPalette.dot}`} />
                   {node.kind}
@@ -727,8 +741,9 @@ export function WorkflowCanvas({
 
                 <div className="flex items-center gap-1">
                   {status === "waiting_for_approval" && (
-                    <span className="rounded border border-sky-500/70 bg-sky-950/90 px-1.5 py-0.5 text-[9px] font-semibold text-sky-300">
-                      ⏸ Awaiting Human
+                    <span className="inline-flex items-center gap-1 rounded border border-sky-500/70 bg-sky-950/90 px-1.5 py-0.5 text-[11px] font-semibold text-sky-300">
+                      <PauseIcon size={10} />
+                      Waiting for you
                     </span>
                   )}
                   {status !== "waiting_for_approval" &&
@@ -737,9 +752,10 @@ export function WorkflowCanvas({
                       armedHitlIds?.includes(node.id)) && (
                       <span
                         title="The flow pauses after this step until you approve"
-                        className="rounded border border-sky-800/70 bg-sky-950/70 px-1 py-0.5 text-[10px] font-medium text-sky-300"
+                        className="inline-flex items-center gap-1 rounded border border-sky-800/70 bg-sky-950/70 px-1 py-0.5 text-[11px] font-medium text-sky-300"
                       >
-                        👤 you approve
+                        <PersonIcon size={10} />
+                        you approve
                       </span>
                     )}
                   {statusStyle && (
@@ -749,19 +765,19 @@ export function WorkflowCanvas({
                     />
                   )}
                   {!node.enabled ? (
-                    <span className="rounded bg-zinc-800 px-1 py-0.5 text-[9px] font-medium text-zinc-500">
+                    <span className="rounded bg-zinc-800 px-1 py-0.5 text-[11px] font-medium text-zinc-500">
                       off
                     </span>
                   ) : node.triggers.length > 0 ? (
                     <span
                       title={`Triggers: ${node.triggers.join(", ")}`}
-                      className="rounded border border-amber-800/60 bg-amber-950/70 px-1 py-0.5 text-[9px] font-medium text-amber-300"
+                      className="rounded border border-amber-800/60 bg-amber-950/70 px-1 py-0.5 text-[11px] font-medium text-amber-300"
                     >
                       ⚡ {node.triggers.length}{" "}
                       {node.triggers.length === 1 ? "trigger" : "triggers"}
                     </span>
                   ) : node.optional ? (
-                    <span className="rounded border border-zinc-700/80 bg-zinc-800/80 px-1 py-0.5 text-[9px] text-zinc-400">
+                    <span className="rounded border border-zinc-700/80 bg-zinc-800/80 px-1 py-0.5 text-[11px] text-zinc-400">
                       optional
                     </span>
                   ) : null}
@@ -775,10 +791,10 @@ export function WorkflowCanvas({
 
               {/* Agent Persona & Output Contract Footer */}
               <div className="mt-1 flex items-center justify-between gap-1 text-[11px] text-zinc-400">
-                <span className="truncate font-mono text-[10px] text-zinc-400">
+                <span className="truncate font-mono text-[11px] text-zinc-400">
                   {node.agent ? `@${node.agent}` : `stage:${node.kind}`}
                 </span>
-                <span className="shrink-0 rounded bg-zinc-800/90 px-1 py-0.2 font-mono text-[9px] text-zinc-500">
+                <span className="shrink-0 rounded bg-zinc-800/90 px-1 py-0.2 font-mono text-[11px] text-zinc-500">
                   {node.output_contract}
                 </span>
               </div>
@@ -837,7 +853,7 @@ export function WorkflowCanvas({
       {/* Bottom-right Compact Edge Legend */}
       <div
         data-canvas-interactive="true"
-        className="pointer-events-auto absolute right-3 bottom-3 z-20 hidden items-center gap-3 rounded-lg border border-zinc-800 bg-zinc-900/90 px-2.5 py-1.5 text-[10px] text-zinc-400 shadow-lg backdrop-blur-sm sm:flex"
+        className="pointer-events-auto absolute right-3 bottom-3 z-20 hidden items-center gap-3 rounded-lg border border-zinc-800 bg-zinc-900/90 px-2.5 py-1.5 text-[11px] text-zinc-400 shadow-lg backdrop-blur-sm sm:flex"
       >
         <span className="flex items-center gap-1.5">
           <span className="inline-block h-0.5 w-3.5 bg-indigo-500" />
