@@ -389,7 +389,9 @@ def test_build_venv_guidance_derives_pythonic_commands(tmp_path: Path) -> None:
     from conclave.config import ConclaveConfig
     from conclave.engine.orchestrator import _build_venv_guidance
 
-    (tmp_path / ".venv").mkdir()
+    (tmp_path / ".venv" / "bin").mkdir(parents=True)
+    for tool in ("pytest", "ruff", "mypy"):
+        (tmp_path / ".venv" / "bin" / tool).touch()
     config = ConclaveConfig()
     config.execution.baseline_test_command = "pytest -q"
     knowledge = {"commands": {"lint": "ruff check src tests", "check": "mypy"}}
@@ -416,11 +418,36 @@ def test_build_venv_guidance_derives_non_python_commands(tmp_path: Path) -> None
 
     result = _build_venv_guidance(tmp_path, config, None)
 
-    # Must mention the actual test command, never hard-coded pytest.
-    assert "cargo test" in result
+    # Must mention the actual test command, never hard-coded pytest, and never point a tool
+    # the venv does not have into it.
+    assert "`cargo test`" in result
     assert "pytest" not in result
     assert "mypy" not in result
-    assert ".venv/bin/cargo test" in result
+    assert ".venv/bin/cargo" not in result
+    assert "Do NOT use system-wide" not in result
+
+
+def test_build_venv_guidance_never_doubles_a_venv_path(tmp_path: Path) -> None:
+    from conclave.config import ConclaveConfig
+    from conclave.engine.orchestrator import _build_venv_guidance
+
+    (tmp_path / ".venv" / "bin").mkdir(parents=True)
+    for tool in ("pytest", "ruff", "mypy"):
+        (tmp_path / ".venv" / "bin" / tool).touch()
+    config = ConclaveConfig()
+    # A gate that names the venv already: shown as it is.
+    config.execution.baseline_test_command = (
+        ".venv/bin/ruff check src tests && .venv/bin/mypy && .venv/bin/pytest -q"
+    )
+    result = _build_venv_guidance(tmp_path, config, None)
+    assert "`.venv/bin/ruff check src tests && .venv/bin/mypy && .venv/bin/pytest -q`" in result
+    assert ".venv/bin/.venv" not in result
+    assert "Do NOT use system-wide `mypy`/`pytest`/`ruff`" in result
+
+    # A chain of bare tools: each one the venv has runs through it.
+    config.execution.baseline_test_command = "ruff check src && npm test; pytest -q"
+    result = _build_venv_guidance(tmp_path, config, None)
+    assert "`.venv/bin/ruff check src && npm test; .venv/bin/pytest -q`" in result
 
 
 def test_build_venv_guidance_handles_empty_config(tmp_path: Path) -> None:

@@ -326,6 +326,8 @@ async def test_process_task_hotplugs_config_mid_task(
 
 def test_build_venv_guidance_emits_scripts_on_windows_layout(tmp_path: Path) -> None:
     (tmp_path / ".venv" / "Scripts").mkdir(parents=True)
+    for tool in ("pytest", "ruff", "mypy"):
+        (tmp_path / ".venv" / "Scripts" / f"{tool}.exe").touch()
     config = ConclaveConfig()
     config.execution.baseline_test_command = "pytest -q"
     knowledge = {"commands": {"lint": "ruff check src tests", "check": "mypy"}}
@@ -355,6 +357,7 @@ def test_build_venv_guidance_checks_repo_path_venv(tmp_path: Path) -> None:
     worktree.mkdir()
     repo_path = tmp_path / "repo"
     (repo_path / ".venv" / "Scripts").mkdir(parents=True)
+    (repo_path / ".venv" / "Scripts" / "pytest.exe").touch()
 
     config = ConclaveConfig()
     config.execution.baseline_test_command = "pytest -q"

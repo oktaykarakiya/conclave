@@ -21,7 +21,9 @@ lands. This guide is model-agnostic usage knowledge; read it once per session be
   `on_fail`, `on_diff_trigger`). Nodes/edges can pause for a human (`await_human_approval`,
   `pause_after`, `require_human`). `conclave_get_workflow` shows the effective graph.
 - **A flow runs exactly as drawn.** Nothing is added to or removed from a task's flow behind
-  your back. An optional step (`optional: true`, or reached by an `on_diff_trigger` edge) runs
+  your back. The green gate runs the test commands only when the flow draws an enabled `gate`
+  step (and `execution.require_full_green` is on): a flow without one commits what its steps
+  produced without Conclave running the tests. An optional step (`optional: true`, or reached by an `on_diff_trigger` edge) runs
   when one of its `triggers` matches the change, never otherwise: a **path pattern** the change
   touches (without `/` a file name in any folder, `*.sql`, `Dockerfile`; with `/` from the
   repository root, `frontend/**`; `**` spans folders) or a **size rule** (`new_files`,

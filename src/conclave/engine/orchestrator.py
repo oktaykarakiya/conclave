@@ -1528,7 +1528,7 @@ class Orchestrator:
                 post_gate_nodes = derive_post_gate_nodes(config)
                 # Pass-through gate failures, kept whole until fitted for each post-gate reader.
                 gate_notes: list[_GateNote] = []
-                if config.execution.require_full_green:
+                if _gate_runs_tests(config):
                     gate_commands: list[tuple[str, str]] = []
                     if test_command:
                         gate_commands.append(("test", test_command))
@@ -3722,15 +3722,26 @@ def _has_enabled_developer(config: ConclaveConfig) -> bool:
     )
 
 
+def _gate_runs_tests(config: ConclaveConfig) -> bool:
+    """Whether the green gate runs the test commands: it is required
+    (``execution.require_full_green``) and the flow draws an enabled gate step. A flow runs as
+    drawn: one without a gate step commits without Conclave running the tests (its developer
+    still may)."""
+    return config.execution.require_full_green and any(
+        n.kind == NodeKind.gate and n.enabled for n in resolve_workflow(config).nodes
+    )
+
+
 def _missing_test_command(config: ConclaveConfig, knowledge: dict[str, Any] | None) -> bool:
     """Whether a task must fail before any dispatch because its green gate would run no tests.
 
-    Only when the gate is required and not explicitly waived, and only for flows with a
-    developer: a review-only flow changes nothing, and its gate is informational.
+    Only when the gate runs (required, and drawn in the flow) and is not explicitly waived, and
+    only for flows with a developer: a review-only flow changes nothing, and its gate is
+    informational.
     """
     execution = config.execution
     return (
-        execution.require_full_green
+        _gate_runs_tests(config)
         and not execution.allow_no_test_command
         and _test_command(config, knowledge) is None
         and _has_enabled_developer(config)
@@ -3980,6 +3991,36 @@ def _build_developer_prompt(
     return dev_prompt
 
 
+# Where a shell command chain splits into the commands it runs.
+_COMMAND_SEPARATOR = re.compile(r"(\s*(?:&&|\|\||;)\s*)")
+
+
+def _through_venv(command: str, bin_dir: Path, bin_prefix: str) -> tuple[str, list[str]]:
+    """*command* with each of its commands run through the venv when the venv has that tool
+    (``ruff check src`` -> ``.venv/bin/ruff check src``), and the venv's tools it runs. A command
+    that names its path already (``.venv/bin/mypy``) is left as it is; a tool the venv lacks
+    (``cargo``, ``npx``) too, since pointing it into the venv would only be wrong."""
+    tools: list[str] = []
+    out: list[str] = []
+    for part in _COMMAND_SEPARATOR.split(command):
+        if not part.strip() or _COMMAND_SEPARATOR.fullmatch(part):
+            out.append(part)
+            continue
+        lead = part[: len(part) - len(part.lstrip())]
+        body = part.lstrip()
+        tool = body.split(maxsplit=1)[0]
+        name = tool.rsplit("/", 1)[-1]
+        if tool.startswith((".venv/", "./.venv/")):
+            tools.append(name)
+        elif "/" not in tool and (
+            (bin_dir / tool).exists() or (bin_dir / f"{tool}.exe").exists()
+        ):
+            body = bin_prefix + body
+            tools.append(tool)
+        out.append(lead + body)
+    return "".join(out), tools
+
+
 def _build_venv_guidance(
     worktree: Path,
     config: ConclaveConfig,
@@ -3990,7 +4031,8 @@ def _build_venv_guidance(
 
     Checks both ``worktree / ".venv"`` and ``repo_path / ".venv"`` (when provided).
     When ``.venv/Scripts`` exists (Windows), formats commands using ``.venv/Scripts/``
-    instead of POSIX ``.venv/bin/``.
+    instead of POSIX ``.venv/bin/``. Each command of a chain runs through the venv only when
+    the venv has its tool; a command that names its path already is shown as it is.
     """
     venv_path: Path | None = None
     for candidate in (
@@ -4007,6 +4049,7 @@ def _build_venv_guidance(
         repo_path is not None and (repo_path / ".venv" / "Scripts").is_dir()
     )
     bin_prefix = ".venv/Scripts/" if has_scripts else ".venv/bin/"
+    bin_dir = venv_path / ("Scripts" if has_scripts else "bin")
 
     commands: list[str] = []
 
@@ -4027,19 +4070,28 @@ def _build_venv_guidance(
             "different toolchain and will disagree with the gate."
         )
 
-    lines = [f"- `{bin_prefix}{cmd}`" for cmd in commands]
-    unique_tools = sorted({cmd.split()[0] for cmd in commands})
-    tool_refs = "/".join(f"`{t}`" for t in unique_tools)
+    lines: list[str] = []
+    venv_tools: list[str] = []
+    for cmd in commands:
+        shown, tools = _through_venv(cmd, bin_dir, bin_prefix)
+        lines.append(f"- `{shown}`")
+        venv_tools.extend(t for t in tools if t not in venv_tools)
+    warning = ""
+    if venv_tools:
+        tool_refs = "/".join(f"`{t}`" for t in sorted(venv_tools))
+        warning = (
+            f"Do NOT use system-wide {tool_refs} — they are a different "
+            "toolchain and will disagree with the gate."
+        )
 
     return (
         "\n\n## Worktree environment (MANDATORY)\n"
         "A provisioned virtualenv exists at `.venv/` in the worktree root with all "
-        "dependencies installed. Run EVERY verification through it so your checks "
+        "dependencies installed. Run EVERY verification as listed here, so your checks "
         "match the green-gate exactly:\n"
         + "\n".join(lines) + "\n"
-        f"Do NOT use system-wide {tool_refs} — they are a different "
-        "toolchain and will disagree with the gate."
-    )
+        + warning
+    ).rstrip("\n")
 
 
 def _resolve_target_branch(project: Project, config: ConclaveConfig) -> str:

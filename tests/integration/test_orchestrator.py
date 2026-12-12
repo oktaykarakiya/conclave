@@ -1303,7 +1303,9 @@ async def test_setup_command_creates_venv_guidance_in_developer_prompt(
     assert len(dev_prompts) >= 1
     full_prompt = "\n".join(dev_prompts)
     assert "Worktree environment (MANDATORY)" in full_prompt
-    assert ".venv/bin/echo" in full_prompt
+    # The actual gate command; echo is not a venv tool, so it is not pointed into the venv.
+    assert "`echo '0 passed'`" in full_prompt
+    assert ".venv/bin/echo" not in full_prompt
     # Must NOT contain the old hard-coded lines.
     assert "`.venv/bin/pytest -q`" not in full_prompt
     assert "`.venv/bin/mypy`" not in full_prompt

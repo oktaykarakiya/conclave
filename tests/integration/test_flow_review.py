@@ -931,3 +931,43 @@ async def test_migration_23_removes_the_evolvers_setting_from_every_stored_confi
         )] == [dict(r) for r in presets]
     finally:
         await db.close()
+
+
+# --- the gate runs as drawn ---------------------------------------------------------------------
+
+
+def _without_gate(graph: dict[str, Any]) -> dict[str, Any]:
+    """*graph* without its gate step (and the edges to and from it): developer -> merge."""
+    gates = {n["id"] for n in graph["nodes"] if n["kind"] == "gate"}
+    nodes = [n for n in graph["nodes"] if n["id"] not in gates]
+    edges = [e for e in graph["edges"] if e["source"] not in gates and e["target"] not in gates]
+    edges.append(
+        {"id": "e-developer-merge", "source": "developer", "target": "merge",
+         "condition": "always"}
+    )
+    return {**graph, "nodes": nodes, "edges": edges}
+
+
+async def test_a_flow_without_a_gate_step_runs_no_tests(
+    db: Database, tmp_path: Path, provider: FakeProvider
+) -> None:
+    # A test command that fails whenever it runs: the task ends done only if it never runs.
+    graph = _without_flow_review(_without_gate(_fast_track()))
+    project = await _project(
+        db, tmp_path, workflow=graph, execution={"baseline_test_command": "false"}
+    )
+    orchestrator = Orchestrator(db, EventBus(db), provider, tmp_path / "home")
+    done = await _run(db, orchestrator, project)
+    assert done.state is TaskState.done, done.result_summary
+
+
+async def test_a_drawn_gate_step_still_runs_the_tests(
+    db: Database, tmp_path: Path, provider: FakeProvider
+) -> None:
+    project = await _project(
+        db, tmp_path, workflow=_without_flow_review(_fast_track()),
+        execution={"baseline_test_command": "false"},
+    )
+    orchestrator = Orchestrator(db, EventBus(db), provider, tmp_path / "home")
+    failed = await _run(db, orchestrator, project)
+    assert failed.state is TaskState.failed
