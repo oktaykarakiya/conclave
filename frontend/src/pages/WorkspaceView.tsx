@@ -88,6 +88,8 @@ interface TaskUsageData {
   output_tokens: number;
   cache_read_tokens: number;
   cache_creation_tokens: number;
+  /** Reported apart from the output by opencode; 0 for Claude Code, whose output includes it. */
+  reasoning_tokens?: number;
   agent_count: number;
 }
 
@@ -2233,6 +2235,14 @@ export function WorkspaceView({
                               {fmtTokens(usage.output_tokens)}
                             </div>
                           </div>
+                          {(usage.reasoning_tokens ?? 0) > 0 && (
+                            <div className="rounded border border-zinc-800/80 bg-zinc-900/60 p-2">
+                              <div className="text-[11px] text-zinc-500">Reasoning Tokens</div>
+                              <div className="mt-0.5 font-mono text-sm font-semibold text-zinc-200">
+                                {fmtTokens(usage.reasoning_tokens ?? 0)}
+                              </div>
+                            </div>
+                          )}
                           <div className="rounded border border-zinc-800/80 bg-zinc-900/60 p-2">
                             <div className="text-[11px] text-zinc-500">Turns / Agents</div>
                             <div className="mt-0.5 font-mono text-sm font-semibold text-zinc-200">

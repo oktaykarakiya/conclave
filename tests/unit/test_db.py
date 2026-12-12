@@ -700,7 +700,7 @@ async def test_get_task_usage_sql_aggregation(db: Database) -> None:
     await repo.add_usage(
         db, agent="dev", task_id=t.id, project_id=p.id,
         num_turns=3, input_tokens=100, output_tokens=50,
-        cache_read_tokens=20, cache_creation_tokens=10,
+        cache_read_tokens=20, cache_creation_tokens=10, reasoning_tokens=40,
     )
     await repo.add_usage(
         db, agent="tester", task_id=t.id, project_id=p.id,
@@ -715,6 +715,8 @@ async def test_get_task_usage_sql_aggregation(db: Database) -> None:
     assert usage["output_tokens"] == 80  # 50 + 30
     assert usage["cache_read_tokens"] == 35  # 20 + 15
     assert usage["cache_creation_tokens"] == 15  # 10 + 5
+    # Reported apart from output by one engine only; a row without them adds nothing.
+    assert usage["reasoning_tokens"] == 40
     assert usage["agent_count"] == 2  # two distinct usage rows
 
     # A task with no usage rows returns zeros — not an error.
@@ -723,6 +725,7 @@ async def test_get_task_usage_sql_aggregation(db: Database) -> None:
     assert empty["total_turns"] == 0
     assert empty["input_tokens"] == 0
     assert empty["agent_count"] == 0
+    assert empty["reasoning_tokens"] == 0
 
 
 async def test_list_functions_honor_limit_offset(db: Database) -> None:

@@ -287,6 +287,46 @@ async def test_a_resumed_sessions_usage_rows_add_up_to_its_real_cost(
     assert (await repo.usage_summary(db, project.id))["total_cost_usd"] == pytest.approx(8.49)
 
 
+class _ReasoningTokens(FakeProvider):
+    """Reports reasoning tokens apart from the output, as opencode does: 7 on the developer's
+    run the limit refuses, 11 on every other run."""
+
+    async def run_agent(
+        self,
+        *,
+        profile: ResolvedProfile,
+        prompt: str,
+        timeout_seconds: int,
+        cwd: Path | None = None,
+        on_chunk: OnChunk | None = None,
+        cancel_event: asyncio.Event | None = None,
+    ) -> AgentResult:
+        result = await super().run_agent(
+            profile=profile, prompt=prompt, timeout_seconds=timeout_seconds, cwd=cwd,
+            on_chunk=on_chunk, cancel_event=cancel_event,
+        )
+        return result.model_copy(update={"reasoning_tokens": 7 if result.quota else 11})
+
+
+async def test_a_tasks_usage_holds_the_reasoning_tokens_of_every_run(
+    db: Database, tmp_path: Path
+) -> None:
+    project, task = await _project_and_task(db, tmp_path)
+    provider = _ReasoningTokens(quota_once={"developer"})
+
+    assert await _process(_orchestrator(db, tmp_path, provider, FakeClock()), project) is True
+
+    rows = await db.fetchall(
+        "SELECT reasoning_tokens FROM usage WHERE task_id = ? AND agent = 'developer' "
+        "ORDER BY rowid",
+        (task.id,),
+    )
+    # The refused run's row and the resumed run's.
+    assert [row["reasoning_tokens"] for row in rows] == [7, 11]
+    usage = await repo.get_task_usage(db, task.id)
+    assert usage["reasoning_tokens"] == 7 + 11 * (usage["agent_count"] - 1)
+
+
 # --- budgets, cancellation, restart ------------------------------------------------------
 
 

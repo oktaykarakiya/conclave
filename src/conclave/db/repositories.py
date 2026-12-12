@@ -1251,14 +1251,17 @@ async def add_usage(
     output_tokens: int | None = None,
     cache_read_tokens: int | None = None,
     cache_creation_tokens: int | None = None,
+    reasoning_tokens: int | None = None,
 ) -> None:
     await db.execute(
         "INSERT INTO usage(id, project_id, task_id, agent, model_reported, cost_usd, "
-        "num_turns, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, ts) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "num_turns, input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, "
+        "reasoning_tokens, ts) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             new_id(), project_id, task_id, agent, model_reported, cost_usd, num_turns,
-            input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens, now_iso(),
+            input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+            reasoning_tokens, now_iso(),
         ),
     )
 
@@ -1285,6 +1288,7 @@ async def get_task_usage(db: Database, task_id: str) -> dict[str, Any]:
         "COALESCE(SUM(output_tokens), 0) AS output_tokens, "
         "COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens, "
         "COALESCE(SUM(cache_creation_tokens), 0) AS cache_creation_tokens, "
+        "COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens, "
         "COUNT(*) AS agent_count "
         "FROM usage WHERE task_id = ?",
         (task_id,),
@@ -1297,6 +1301,9 @@ async def get_task_usage(db: Database, task_id: str) -> dict[str, Any]:
         "output_tokens": int(row["output_tokens"]),
         "cache_read_tokens": int(row["cache_read_tokens"]),
         "cache_creation_tokens": int(row["cache_creation_tokens"]),
+        # Reported apart from output_tokens by engines that do (opencode); 0 for Claude Code,
+        # whose output tokens include its reasoning.
+        "reasoning_tokens": int(row["reasoning_tokens"]),
         "agent_count": int(row["agent_count"]),
     }
 

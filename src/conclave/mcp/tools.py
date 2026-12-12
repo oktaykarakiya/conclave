@@ -1492,8 +1492,10 @@ MCP_TOOLS: list[dict[str, Any]] = [
         "conclave_get_task_usage",
         "Get a task's token-usage totals over all its attempts (REST GET "
         "/api/tasks/{task_id}/usage): task_id, total_turns, input_tokens, output_tokens, "
-        "cache_read_tokens, cache_creation_tokens and agent_count (its usage rows, one per "
-        "agent run). No cost: conclave_get_project_usage has the project's total cost.",
+        "cache_read_tokens, cache_creation_tokens, reasoning_tokens (reported apart from the "
+        "output by opencode; 0 for Claude Code, whose output includes them) and agent_count "
+        "(its usage rows, one per agent run). No cost: conclave_get_project_usage has the "
+        "project's total cost.",
         {"task_id": _prop("string", "Task ID.")},
         required=["task_id"],
     ),

@@ -927,6 +927,13 @@ INSERT OR IGNORE INTO pending_data_migrations(version) VALUES (23);
 """
 
 
+# Reasoning tokens an engine reports apart from its output (opencode does; Claude Code counts
+# them in its output tokens): kept per dispatch so a task's usage holds what was billed.
+_SQL_024 = """
+ALTER TABLE usage ADD COLUMN reasoning_tokens INTEGER;
+"""
+
+
 def _v23_without_evolution(layer: dict[str, Any]) -> bool:
     """Remove ``experimental.workflow_evolution`` from one stored config layer, and the
     ``experimental`` section when that leaves it empty; whether anything changed."""
@@ -1011,4 +1018,5 @@ MIGRATIONS: list[Migration] = [
         run=_conclave_dir_off_for_existing,
     ),
     Migration(version=23, name="flow_review", sql=_SQL_023, run=_without_evolver),
+    Migration(version=24, name="usage_reasoning_tokens", sql=_SQL_024),
 ]

@@ -856,7 +856,7 @@ async def _database_at_v22(path: Path, monkeypatch: pytest.MonkeyPatch) -> Datab
 async def test_migration_23_removes_the_evolvers_setting_from_every_stored_config(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert MIGRATIONS[-1].version == 23
+    assert MIGRATIONS[22].version == 23 and MIGRATIONS[22].name == "flow_review"
     db = await _database_at_v22(tmp_path / "c.db", monkeypatch)
     try:
         alone = await repo.create_project(
@@ -893,7 +893,8 @@ async def test_migration_23_removes_the_evolvers_setting_from_every_stored_confi
 
         await db._apply_migrations()
 
-        assert await db.fetchval("SELECT MAX(version) FROM schema_version") == 23
+        head = MIGRATIONS[-1].version
+        assert await db.fetchval("SELECT MAX(version) FROM schema_version") == head
         assert await db.fetchval("SELECT COUNT(*) FROM pending_data_migrations") == 0
 
         async def stored(project_id: str) -> Any:

@@ -202,6 +202,7 @@ class QuotaEvents:
                 output_tokens=interrupted.output_tokens,
                 cache_read_tokens=interrupted.cache_read_tokens,
                 cache_creation_tokens=interrupted.cache_creation_tokens,
+                reasoning_tokens=interrupted.reasoning_tokens,
             )
         payload = {**wait.payload(), "agent": self._agent, "node_id": self._node_id}
         await self._emit(EventType.quota_waiting, payload)
@@ -427,6 +428,7 @@ class AgentRunner:
             output_tokens=result.output_tokens,
             cache_read_tokens=result.cache_read_tokens,
             cache_creation_tokens=result.cache_creation_tokens,
+            reasoning_tokens=result.reasoning_tokens,
         )
         try:
             first_line = next((ln.strip() for ln in prompt.splitlines() if ln.strip()), agent)
