@@ -98,17 +98,31 @@ def parse_verdict(log_text: str) -> ParsedVerdict:
 
 
 def check_grounding(
-    verdict: ParsedVerdict, current_diff: str, worktree: Path
+    verdict: ParsedVerdict,
+    current_diff: str,
+    worktree: Path,
+    *,
+    developer_ran: bool = False,
 ) -> tuple[ParsedVerdict, list[str]]:
     """Verify a non-PASS verdict's evidence references code in this task's diff and on disk.
 
     Returns the (possibly downgraded) verdict plus a list of grounding warnings. When the
     agent supplied structured evidence but none of it is grounded, the verdict is demoted
     to ``unknown`` so the orchestrator does not loop on a hallucinated finding.
+
+    *developer_ran* and the change is empty (the developer changed nothing): a non-PASS verdict
+    stands as given. Its finding is what is missing, which no diff can show, and that nothing
+    was built is a fact, not a phantom; demoting it would let every empty change pass.
     """
     warnings: list[str] = []
 
     if verdict.verdict not in _GROUNDABLE:
+        return verdict, warnings
+    if developer_ran and not current_diff.strip():
+        warnings.append(
+            "grounding: the developer changed nothing, so this verdict on the missing change "
+            "stands without diff evidence"
+        )
         return verdict, warnings
     if verdict.source != "json":
         # String-source verdicts carry no structured evidence; nothing to ground.

@@ -942,3 +942,36 @@ async def test_context_settings_round_trip_through_rest_and_mcp(
         assert json.loads(text)["context"] == expected
     finally:
         await daemon.shutdown()
+
+
+_NOTHING_BUILT = AgentResult(
+    ok=True,
+    text=(
+        '```json\n{"verdict": "fail", "reason": "nothing implemented: src/share.ts is missing", '
+        '"evidence": [{"file": "src/share.ts", "line": 1, "claim": "absent"}]}\n```'
+    ),
+    model_reported="fake",
+)
+
+
+async def test_a_reviewer_can_fail_a_change_the_developer_left_empty(
+    db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A developer that changes nothing leaves no diff for a reviewer's evidence to cite: its
+    fail (what is missing) stands instead of being demoted to unknown, so the empty change is
+    rejected, retried and, still empty, fails the task, never ``done`` with nothing built."""
+    monkeypatch.setattr("conclave.engine.orchestrator._REVIEWER_RETRY_BACKOFF_S", 0.0)
+    await _init_repo(tmp_path / "repo")
+    provider = FakeProvider(developer_writes=False, replies={"reviewer:security": [_NOTHING_BUILT]})
+    config: dict[str, Any] = {"agent_overrides": {"developer": {"max_retries": 2}}}
+
+    task, ok = await _run_task(db, tmp_path, provider, config)
+
+    assert ok is False and task.state is TaskState.failed
+    assert len(_prompts_of(provider, "developer")) == 2
+    security = [v for v in await repo.list_verdicts(db, task.id) if v.agent == "security"]
+    assert [v.verdict for v in security] == ["fail", "fail"]
+    assert all("DOWNGRADED" not in v.reason for v in security)
+    events = await repo.list_events(db, task_id=task.id)
+    warnings = [e.payload["warning"] for e in events if e.type == "grounding.warning"]
+    assert any("changed nothing" in w for w in warnings)

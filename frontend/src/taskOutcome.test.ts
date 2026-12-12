@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  changedNothing,
   SETTING_LABELS,
   attemptsTaken,
   developerModel,
@@ -451,5 +452,31 @@ describe("runsAfter", () => {
 
   it("gives no title for a task not in the list", () => {
     expect(runsAfter({ after_task_id: "gone" }, loaded)).toEqual({ id: "gone", title: null });
+  });
+});
+
+describe("a done task whose developer changed nothing", () => {
+  const note =
+    "completed in 1 attempt(s); merged=False; no changes: the developer changed nothing, so " +
+    "nothing was committed or merged (read its verdicts for why)";
+
+  it("reads as No changes, never as Done or Ready to merge", () => {
+    const task = { state: "done", merged: false, ready_to_merge: true, result_summary: note };
+    expect(changedNothing(task)).toBe(true);
+    expect(taskStatus(task)).toEqual({ label: "No changes", tone: "nochange" });
+  });
+
+  it("leaves a built, merged or unfinished task as it was", () => {
+    const built = "completed in 1 attempt(s); merged=False";
+    expect(changedNothing({ state: "done", result_summary: built })).toBe(false);
+    expect(changedNothing({ state: "failed", result_summary: note })).toBe(false);
+    expect(changedNothing({ state: "done", result_summary: null })).toBe(false);
+    expect(
+      taskStatus({ state: "done", merged: true, ready_to_merge: false, result_summary: note }),
+    ).toEqual({ label: "Merged", tone: "merged" });
+    expect(taskStatus({ state: "done", merged: false, ready_to_merge: true })).toEqual({
+      label: "Ready to merge",
+      tone: "ready",
+    });
   });
 });

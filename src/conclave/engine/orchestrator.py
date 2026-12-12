@@ -114,6 +114,13 @@ _BLOCKED_STEER_FEEDBACK = (
     "here, stop again with a BLOCKED line."
 )
 
+# Leads the result summary of a task whose developer changed nothing (no commit beyond the
+# target): reviewers may pass an empty change, so "done" alone would read as built work.
+_NO_CHANGES_NOTE = (
+    "; no changes: the developer changed nothing, so nothing was committed or merged (read its "
+    "verdicts for why)"
+)
+
 _NO_TEST_COMMAND_SUMMARY = (
     "no test command: the green gate would run no tests, so the task stopped without running it. "
     "Set execution.baseline_test_command (and execution.setup_command if the tests need an "
@@ -240,6 +247,17 @@ def _target_refs(target_branch: str) -> tuple[str, ...]:
     if target_branch.startswith("origin/"):
         return (target_branch,)
     return (target_branch, f"origin/{target_branch}")
+
+
+async def _changed_nothing(worktree: Path, target_branch: str) -> bool:
+    """Whether the task branch checked out in *worktree* holds no commit beyond the target (the
+    first of :func:`_target_refs` that resolves): its developer changed nothing. False when no
+    target ref resolves, so an unknown answer never hides work."""
+    for ref in _target_refs(target_branch):
+        rc, out = await run_git(worktree, "rev-list", "--count", f"{ref}..HEAD")
+        if rc == 0 and out.strip().isdigit():
+            return int(out.strip()) == 0
+    return False
 
 class Orchestrator:
     def __init__(
@@ -2648,7 +2666,10 @@ class Orchestrator:
             )
         warnings: list[str] = []
         if config.experimental.grounding_checks:
-            verdict, warnings = check_grounding(verdict, effective_diff, worktree)
+            verdict, warnings = check_grounding(
+                verdict, effective_diff, worktree,
+                developer_ran=_has_enabled_developer(config),
+            )
         grounded = sum(
             1
             for e in verdict.evidence
@@ -3358,7 +3379,10 @@ class Orchestrator:
         )
 
         held = bool(integrity) and integrity_mode == "block"
-        if config.execution.auto_merge and has_merge_node and not held:
+        # A developer that changed nothing built nothing: say so, and merge nothing (an empty
+        # merge would read as merged work).
+        no_changes = await _changed_nothing(worktree, target_branch)
+        if config.execution.auto_merge and has_merge_node and not held and not no_changes:
             merge_result = await self._merge(repo_path, target_branch, task_branch, task.id)
             if merge_result == MergeResult.success:
                 await self._bus.emit(
@@ -3439,7 +3463,7 @@ class Orchestrator:
             node_id="merge",
             attempt=attempts,
             status=CheckpointStatus.completed,
-            artifact={"merged": merged, "branch": task_branch},
+            artifact={"merged": merged, "branch": task_branch, "no_changes": no_changes},
         )
         await self._bus.emit(
             type=EventType.node_completed,
@@ -3453,6 +3477,8 @@ class Orchestrator:
             },
         )
 
+        if no_changes:
+            note = _NO_CHANGES_NOTE + note
         if held and config.execution.auto_merge:
             note += (
                 "; not auto-merged: review it with conclave_get_task_diff, then merge it with "
@@ -3464,9 +3490,12 @@ class Orchestrator:
             self._db, task.id, state=TaskState.done,
             result_summary=f"completed in {attempts} attempt(s); merged={merged}{note}",
         )
+        done_payload: dict[str, Any] = {"attempts": attempts, "merged": merged}
+        if no_changes:
+            done_payload["no_changes"] = True
         await self._bus.emit(
             type=EventType.task_done, project_id=task.project_id, task_id=task.id,
-            payload={"attempts": attempts, "merged": merged},
+            payload=done_payload,
         )
         # Keep the branch if unmerged (work preserved); drop it once merged.
         await wm.cleanup(task.id, task_branch if merged else None)

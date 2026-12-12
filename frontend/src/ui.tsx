@@ -16,6 +16,8 @@ export const STATE_COLORS: Record<string, string> = {
   // A done task by its merge (taskOutcome.taskStatus): waiting on its branch, or merged.
   ready: "bg-teal-950/70 text-teal-200 border border-teal-600/70",
   merged: "bg-emerald-950/70 text-emerald-300 border border-emerald-800/70",
+  // A done task whose developer changed nothing: done, but nothing was built.
+  nochange: "bg-zinc-900 text-zinc-300 border border-zinc-600",
 };
 
 /** The focus ring of the interactive primitives (Button), for custom clickable elements. */
@@ -33,6 +35,7 @@ export const STATE_DOTS: Record<string, string> = {
   cancelled: "bg-zinc-600",
   ready: "bg-teal-300",
   merged: "bg-emerald-400",
+  nochange: "bg-zinc-400",
 };
 
 

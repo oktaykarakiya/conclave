@@ -7,6 +7,7 @@ import type { MergeResult } from "../api";
 import type { SettingsField, StageRun } from "../taskOutcome";
 import {
   attemptsTaken,
+  changedNothing,
   failureOutcome,
   mergedInto,
   retryLine,
@@ -189,6 +190,18 @@ export function TaskOutcome({
           <p className="mt-1 text-emerald-100/85">
             Passed its checks{tries} and was merged{" "}
             {byOperator ? "by you" : "automatically (Auto-merge on green)"}.
+          </p>
+          <StagesRow stages={stages} />
+        </Shell>
+      );
+    }
+    if (changedNothing(task)) {
+      return (
+        <Shell tone="neutral" bannerRef={bannerRef}>
+          <h3 className="text-[13px] font-semibold text-zinc-200">Done · no changes</h3>
+          <p className="mt-1 text-zinc-400">
+            The developer changed nothing, so nothing was committed or merged. If the request
+            asked for a change, it was not built: its reviewers' verdicts say why.
           </p>
           <StagesRow stages={stages} />
         </Shell>

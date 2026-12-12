@@ -112,6 +112,27 @@ def test_parse_verdict_finds_a_bare_verdict_after_many_braces_without_copying_th
 # --- check_grounding --------------------------------------------------------
 
 
+def test_a_fail_on_a_change_the_developer_left_empty_stands(tmp_path: Path) -> None:
+    """With a developer that changed nothing, a fail names what is missing (no diff can show
+    it): it stands instead of being demoted, or every empty change would pass review."""
+    v = parse_verdict(
+        '```json\n{"verdict": "fail", "reason": "nothing implemented", '
+        '"evidence": [{"file": "src/share.ts", "line": 1}]}\n```'
+    )
+    out, warnings = check_grounding(v, "", tmp_path, developer_ran=True)
+    assert out.verdict == "fail" and "DOWNGRADED" not in out.reason
+    assert any("changed nothing" in w for w in warnings)
+    # Without a developer (a review-only flow), or with a change, the evidence is checked.
+    assert check_grounding(v, "", tmp_path)[0].verdict == "unknown"
+    changed = "diff --git a/other.py b/other.py"
+    assert check_grounding(v, changed, tmp_path, developer_ran=True)[0].verdict == (
+        "unknown"
+    )
+    # A pass is never touched.
+    ok = parse_verdict('```json\n{"verdict": "pass", "reason": "ok"}\n```')
+    assert check_grounding(ok, "", tmp_path, developer_ran=True) == (ok, [])
+
+
 def test_grounding_keeps_real_evidence(tmp_path: Path) -> None:
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "a.py").write_text("x = 1\n")

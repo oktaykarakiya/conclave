@@ -55,7 +55,9 @@ recipe as a prompt that fills in its inputs: `start`, `attach_repository`, `run_
   again after review. Failures the baseline already had reach the planner, the developer and
   every reviewer as pre-existing, so no reviewer blames them on the task's diff. Verdicts from
   reviewers are **grounded**: claims must cite evidence that exists in the diff, or they are
-  downgraded.
+  downgraded to `unknown` (non-blocking). One exception: when the developer changed nothing,
+  a reviewer's fail (what is missing, which no diff can show) stands, so an empty change is
+  rejected like any other.
 - **Branches**: each task gets `<branch_prefix><task_id>` (default `conclave/<id>`) from the
   project's `execution.target_branch`. `auto_merge` is off by default: a green task ends `done`
   on its committed branch and **you** merge it. With `auto_merge` on, a green task merges itself.
@@ -471,7 +473,8 @@ raise the threshold so that only longer requests are planned. Prefer several sma
   `agent.result` (`ok`, `model_reported`, `cost_usd`, `error`), `agent.verdict`
   (`verdict`, `reason`), `pipeline.derived` (which reviewers will run), `node.started`,
   `node.waiting_for_approval`, `hitl.waiting`, `task.committed`, `task.merged`,
-  `task.failed` (payload `reason`, e.g. `no_test_command` or `developer_blocked`), `task.done`,
+  `task.failed` (payload `reason`, e.g. `no_test_command` or `developer_blocked`), `task.done`
+  (`attempts`, `merged`; `no_changes: true` when the developer changed nothing),
   `test_integrity.flagged` (`findings` with `file`, `test`, `kind`; `attempt`; `mode`).
   `agent.output_chunk` (live output) is for debugging only. A `log` event with
   `stage: "gate_skipped_no_tests"` means the gate ran no tests (`allow_no_test_command`). A
@@ -951,7 +954,11 @@ tasks' ids and creates nothing. Then:
   `task.merged` event (or a `task.done` with `merged: true`) records the merge.
   `ready_to_merge` is true only while its branch still holds a commit the target branch lacks: a
   branch merged or deleted outside Conclave (by hand in git) leaves `merged: false` and
-  `ready_to_merge: false`, nothing to merge. `auto_merge` is off by default,
+  `ready_to_merge: false`, nothing to merge. A `done` task whose summary says `no changes` (its
+  `task.done` has `no_changes: true`) built nothing: its developer changed nothing, so nothing
+  was committed or merged, even with `auto_merge` on; reviewers can pass an empty change, so read
+  their verdicts and tell the user, since a request that asked for a change was not done.
+  `auto_merge` is off by default,
   so a green task stays on its branch until you read the diff and call `conclave_merge_task`. To
   merge automatically again, set `execution.auto_merge: true` in the global settings or per
   project. With `not auto-merged` in the summary, `test_integrity: block` held it even though

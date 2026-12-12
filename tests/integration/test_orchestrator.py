@@ -293,7 +293,9 @@ async def test_passing_pre_commit_hook_runs_and_commit_merges(
 async def test_nothing_to_commit_skips_commit_even_with_failing_hook(
     db: Database, tmp_path: Path,
 ) -> None:
-    """The empty-status path never invokes commit, so a failing hook is irrelevant."""
+    """The empty-status path never invokes commit, so a failing hook is irrelevant. A developer
+    that changed nothing built nothing: the task is done with no changes, and nothing is merged
+    (an empty merge would read as merged work), though auto-merge is on."""
     repo_path = tmp_path / "repo"
     await _init_repo(repo_path)
     _install_pre_commit_hook(repo_path, "#!/bin/sh\nexit 1\n")
@@ -313,7 +315,14 @@ async def test_nothing_to_commit_skips_commit_even_with_failing_hook(
 
     done = await repo.get_task(db, task.id)
     assert done is not None and done.state is TaskState.done
-    assert done.result_summary == "completed in 1 attempt(s); merged=True"
+    assert done.result_summary == (
+        "completed in 1 attempt(s); merged=False; no changes: the developer changed nothing, so "
+        "nothing was committed or merged (read its verdicts for why)"
+    )
+    events = await repo.list_events(db, task_id=task.id)
+    assert "task.merged" not in {e.type for e in events}
+    (done_event,) = [e for e in events if e.type == "task.done"]
+    assert done_event.payload == {"attempts": 1, "merged": False, "no_changes": True}
 
 
 async def test_dispatch_emits_live_agent_output_events(db: Database, tmp_path: Path) -> None:

@@ -24,7 +24,7 @@ export function isTerminal(state: string): boolean {
 
 export interface TaskStatus {
   label: string;
-  /** A STATE_COLORS key, or "ready" / "merged" for a done task. */
+  /** A STATE_COLORS key, or "ready" / "merged" / "nochange" for a done task. */
   tone: string;
 }
 
@@ -41,17 +41,28 @@ export const STATE_LABELS: Record<string, string> = {
 };
 
 /**
+ * Whether *task* is done though its developer changed nothing (no commit beyond the target): its
+ * summary carries the server's note (`_NO_CHANGES_NOTE` in engine/orchestrator.py). Reviewers may
+ * pass an empty change, so such a task built nothing the request may have asked for.
+ */
+export function changedNothing(task: Partial<Pick<Task, "state" | "result_summary">>): boolean {
+  return task.state === "done" && (task.result_summary ?? "").includes("; no changes: ");
+}
+
+/**
  * The status a task shows. A done task is "Merged" once its change reached the target branch,
  * "Ready to merge" while it waits on its branch (the server's `ready_to_merge`), and plain "Done"
  * when it has nothing to merge (no branch, a branch merged or deleted outside Conclave, or
- * *nothingToMerge*: its diff turned out empty or gone).
+ * *nothingToMerge*: its diff turned out empty or gone); "No changes" when its developer changed
+ * nothing (`changedNothing`).
  */
 export function taskStatus(
-  task: Pick<Task, "state" | "merged" | "ready_to_merge">,
+  task: Pick<Task, "state" | "merged" | "ready_to_merge"> & Partial<Pick<Task, "result_summary">>,
   opts: { nothingToMerge?: boolean } = {},
 ): TaskStatus {
   if (task.state === "done") {
     if (task.merged) return { label: "Merged", tone: "merged" };
+    if (changedNothing(task)) return { label: "No changes", tone: "nochange" };
     if (task.ready_to_merge && !opts.nothingToMerge) {
       return { label: "Ready to merge", tone: "ready" };
     }
