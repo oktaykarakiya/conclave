@@ -439,7 +439,12 @@ class AgentRunner:
                 directory=str(worktree),
                 model=profile.model or "unknown",
                 agent=agent,
-                prompt=prompt,
+                # The knowledge this dispatch carried is logged with its prompt (bounded when
+                # saved), so a log shows what the agent was told; the persona and the rule
+                # files are not (they are on disk and in the agent's settings).
+                prompt=f"REPO KNOWLEDGE:\n{repo_knowledge}\n\nTASK:\n{prompt}"
+                if repo_knowledge
+                else prompt,
                 result=result,
                 duration_seconds=duration_seconds,
                 project_id=self._project_id,

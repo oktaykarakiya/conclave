@@ -748,7 +748,9 @@ MCP_TOOLS: list[dict[str, Any]] = [
     ),
     _tool(
         "conclave_steer_task",
-        "Inject live operator guidance into a task's next dispatch (or a specific node/connector).",
+        "Inject live operator guidance into a task's next dispatch (or a specific node/connector). "
+        "One that arrives once the developer has started gets a developer round of its own; one "
+        "for a step that already ran is reported as a steer.unapplied event at the task's end.",
         {
             "task_id": _prop("string", "Task ID."),
             "message": _prop("string", "Guidance message to inject."),

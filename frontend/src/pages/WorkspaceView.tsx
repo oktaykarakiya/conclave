@@ -3784,6 +3784,13 @@ function summarizeEvent(ev: EventRow): string {
       return `failed: ${String(p.reason ?? "unknown")}`;
     case "operator.steer":
       return `steer: ${String(p.message ?? p.text ?? "")}`;
+    case "steer.unapplied": {
+      const steers = Array.isArray(p.steers) ? (p.steers as Record<string, unknown>[]) : [];
+      const shown = steers
+        .map((st) => `${String(st.node_id ?? "?")}: ${String(st.message ?? "")}`)
+        .join("; ");
+      return `steer not applied (the task ended before a step took it): ${shown}`;
+    }
     case "quota.waiting": {
       // A weekly limit resets days later, so the date is shown too.
       const resumes =
@@ -3859,6 +3866,9 @@ function eventColorClass(ev: EventRow): string {
   }
   if (ev.type === "operator.steer" || ev.type.startsWith("quota.")) {
     return "text-amber-300";
+  }
+  if (ev.type === "steer.unapplied") {
+    return "text-rose-300";
   }
   return "text-zinc-300";
 }

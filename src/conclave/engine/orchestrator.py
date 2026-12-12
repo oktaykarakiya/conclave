@@ -92,6 +92,15 @@ _COMMIT_OUTPUT_TAIL_CHARS = 500
 
 # Result summary of a task stopped because no test command resolves: a green gate that runs no
 # tests proves nothing, so the operator must configure one or opt out explicitly.
+# The feedback of a developer round run for a steer that arrived after the developer's dispatch
+# had begun (the steer itself follows as OPERATOR STEER).
+_STEER_ROUND_FEEDBACK = (
+    "Your previous change passed the review and the green gate, but the operator's guidance "
+    "below (OPERATOR STEER) arrived after you had started it, so the change does not follow it "
+    "yet. Make the change again with that guidance applied, keeping everything the previous "
+    "change did right (its diff is shown here)."
+)
+
 _NO_TEST_COMMAND_SUMMARY = (
     "no test command: the green gate would run no tests, so the task stopped without running it. "
     "Set execution.baseline_test_command (and execution.setup_command if the tests need an "
@@ -1087,8 +1096,11 @@ class Orchestrator:
             edge_uses: dict[str, int] = {}
             # The bound that ended the task, when not max_retries or the budget.
             stopped_by: _RetryBound | None = None
+            # Developer rounds run for a steer that arrived after the developer's dispatch had
+            # begun: each adds an attempt beyond max_retries (a steer is never dropped).
+            steer_rounds = 0
 
-            while attempts < max_retries:
+            while attempts < max_retries + steer_rounds:
                 config = await self._refresh_task_config(project.id, runner, config, task.flow)
                 use_memory = config.experimental.cross_attempt_memory
                 test_command = _test_command(config, None)
@@ -1272,6 +1284,7 @@ class Orchestrator:
                     # developer dispatch, then clear it so it lands exactly once. Best-effort:
                     # absent a steer this is a no-op and never alters processing.
                     self._consume_node_steer(task.id, dev_node_id)
+                    self._consume_node_steer(task.id, "developer")
                     steer = self._consume_steer(task.id)
                     if steer:
                         dev_prompt += (
@@ -1413,7 +1426,12 @@ class Orchestrator:
                 # Test integrity: which pre-existing tests this attempt deleted, removed or
                 # skipped, read from git (never the fitted prompt diff) before the reviewers run,
                 # since they can write to the worktree. The index holds the reviewed tree here.
-                integrity_mode = config.execution.test_integrity if has_enabled_developer else "off"
+                # A change to judge: the developer's, or the source branch's a review reads.
+                integrity_mode = (
+                    config.execution.test_integrity
+                    if has_enabled_developer or task.source_branch
+                    else "off"
+                )
                 integrity = (
                     await collect_integrity_findings(worktree, checkpoint)
                     if integrity_mode != "off"
@@ -1850,6 +1868,12 @@ class Orchestrator:
                         git_tree_sha=review_tree,
                         artifact={"agent": pg_agent, "output": pg_result.text},
                     )
+                # A steer queued after the developer's dispatch had begun never reached it: the
+                # developer runs once more with it rather than the task ending without it.
+                if has_enabled_developer and self._pending_steers.get(task.id):
+                    steer_rounds += 1
+                    feedback = _STEER_ROUND_FEEDBACK
+                    continue
                 break  # success
 
             # A cancellation can land on the FINAL attempt: a per-stage check inside the
@@ -1934,13 +1958,25 @@ class Orchestrator:
         # Always clean the cancellation event so the dict doesn't leak memory
         # — harmless no-op when the entry was already removed by _finish_cancelled.
         self._cancel_events.pop(task_id, None)
-        # Drop any uninjected steer too (e.g. queued after the final dispatch) so
-        # _pending_steers stays bounded — harmless no-op when already consumed.
-        self._pending_steers.pop(task_id, None)
+        # A steer no dispatch took (the task failed or was cancelled first, or the step it
+        # names had already run) is reported, never dropped silently.
+        unapplied: list[dict[str, str]] = []
+        developer_steer = self._pending_steers.pop(task_id, None)
+        if developer_steer:
+            unapplied.append({"node_id": "developer", "message": developer_steer})
+        for k in [k for k in self._node_steers if k[0] == task_id]:
+            message = self._node_steers.pop(k, None)
+            if message and not (k[1] == "developer" and developer_steer):
+                unapplied.append({"node_id": k[1], "message": message})
+        if unapplied:
+            await self._bus.emit(
+                type=EventType.steer_unapplied,
+                project_id=project_id,
+                task_id=task_id,
+                payload={"steers": unapplied},
+            )
         self._approval_waiters.pop(task_id, None)
         self._dynamic_hitl.pop(task_id, None)
-        for k in [k for k in self._node_steers if k[0] == task_id]:
-            self._node_steers.pop(k, None)
         for k in [k for k in self._approval_resolutions if k[0] == task_id]:
             self._approval_resolutions.pop(k, None)
         # A node the task's end stopped (a cancel, an exception) must not read running, or
@@ -2050,13 +2086,38 @@ class Orchestrator:
             project_id=task.project_id,
             payload={"sha": checkpoint[:12]},
         )
-        gate = await run_tests(
-            worktree,
-            test_command,
-            timeout_seconds=gate_timeout,
-            cancel_event=cancel_event,
-            sandbox=task_sandbox(config, self._home, task.project_id, task_id=task.id),
-        )
+        # A task on a source branch starts with that branch's change in its worktree: the
+        # baseline is the tests of the commit the change is measured against, so the worktree
+        # moves there for them and back after. Run on the change, its own failures would be
+        # shown to the reviewers as pre-existing.
+        back_to = await _checked_out_ref(worktree) if task.source_branch else None
+        moved = False
+        if back_to is not None:
+            head_rc, head = await run_git(worktree, "rev-parse", "HEAD")
+            if head_rc != 0 or head.strip() != checkpoint:
+                rc, _ = await run_git(worktree, "checkout", "--quiet", "--detach", checkpoint)
+                if rc != 0:
+                    # Nothing labelled pre-existing rather than the change's own failures.
+                    logger.warning(
+                        "task %s: could not check out %s for its baseline", task.id, checkpoint
+                    )
+                    return _Baseline(target_branch, test_command)
+                moved = True
+        try:
+            gate = await run_tests(
+                worktree,
+                test_command,
+                timeout_seconds=gate_timeout,
+                cancel_event=cancel_event,
+                sandbox=task_sandbox(config, self._home, task.project_id, task_id=task.id),
+            )
+        finally:
+            if moved and back_to is not None:
+                rc, out = await run_git(worktree, "checkout", "--quiet", back_to)
+                if rc != 0:
+                    raise RuntimeError(
+                        f"could not return the worktree to {back_to} after its baseline: {out}"
+                    )
         if gate.outcome == "cancelled":
             return _Baseline(target_branch, test_command)
         # ENG-7: infra failures (timeout / missing command) must not be cached as
@@ -3796,6 +3857,16 @@ def wm_merge_path(repo_path: Path, target_branch: str, task_id: str) -> Path:
     safe = target_branch.replace("/", "_")
     safe_task = task_id.replace("/", "_")
     return repo_path.parent / f".conclave-merge-{repo_path.name}-{safe}-{safe_task}"
+
+
+async def _checked_out_ref(worktree: Path) -> str | None:
+    """The branch *worktree* has checked out, or its commit when HEAD is detached (``None``
+    when git cannot tell)."""
+    code, out = await run_git(worktree, "symbolic-ref", "--quiet", "--short", "HEAD")
+    if code == 0 and out.strip():
+        return out.strip()
+    code, out = await run_git(worktree, "rev-parse", "HEAD")
+    return out.strip() if code == 0 and out.strip() else None
 
 
 async def _branch_commit(repo_path: Path, branch: str) -> str | None:

@@ -605,6 +605,9 @@ raise the threshold so that only longer requests are planned. Prefer several sma
 ## 7. Human in the loop
 
 - `conclave_steer_task(task_id, message, node_id?)`: guidance injected into the next dispatch.
+  A steer that arrives once the developer's dispatch has begun reaches the developer in one more
+  round (even past `max_retries`): the task does not end without it. One for another step that
+  has already run is reported as a `steer.unapplied` event when the task ends.
 - `conclave_set_hitl_checkpoint(task_id, target_id, enabled)`: pause a running task after a node
   (e.g. `gate`) or on an edge; the task goes `waiting_for_approval`.
 - `conclave_get_hitl_state(task_id)`: `armed` lists the node and edge ids armed on the task,

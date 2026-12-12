@@ -73,6 +73,8 @@ class EventType(StrEnum):
     postmortem_draft = "postmortem.draft"
     usage_recorded = "usage.recorded"
     operator_steer = "operator.steer"
+    # Steers no dispatch took before the task ended: {"steers": [{node_id, message}]}.
+    steer_unapplied = "steer.unapplied"
     log = "log"
     # granular UI / MCP / observability delta events
     project_created = "project.created"

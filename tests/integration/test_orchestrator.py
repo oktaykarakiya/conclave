@@ -1533,6 +1533,105 @@ async def test_steer_injected_into_next_dispatch_then_cleared(
     assert steer_events[0].payload.get("message") == "focus on edge cases"
 
 
+class _SteersDuringARun(FakeProvider):
+    """Queues *message* on its orchestrator while the first dispatch of *role* runs, as an
+    operator steering a running step does."""
+
+    def __init__(self, role: str, message: str, node_id: str | None = None) -> None:
+        super().__init__()
+        self.orchestrator: Orchestrator | None = None
+        self.task_id = ""
+        self._role, self._message, self._node_id = role, message, node_id
+        self._sent = False
+
+    async def run_agent(
+        self,
+        *,
+        profile: ResolvedProfile,
+        prompt: str,
+        timeout_seconds: int,
+        cwd: Path | None = None,
+        on_chunk: OnChunk | None = None,
+        cancel_event: asyncio.Event | None = None,
+    ) -> AgentResult:
+        if not self._sent and self.role_of(prompt) == self._role:
+            self._sent = True
+            assert self.orchestrator is not None
+            assert self.orchestrator.request_steer(
+                self.task_id, self._message, node_id=self._node_id
+            )
+        return await super().run_agent(
+            profile=profile, prompt=prompt, timeout_seconds=timeout_seconds, cwd=cwd,
+            on_chunk=on_chunk, cancel_event=cancel_event,
+        )
+
+
+async def _steered_run(
+    db: Database, tmp_path: Path, provider: _SteersDuringARun, **config: Any
+) -> Task:
+    repo_path = tmp_path / "repo"
+    await _init_repo(repo_path)
+    project = await repo.create_project(
+        db, name="t", path=str(repo_path), default_branch="main",
+        config={"execution": _UNGATED_EXECUTION, **config},
+    )
+    task = await repo.create_task(
+        db, project_id=project.id, request="add a feature file", state=TaskState.approved,
+    )
+    claimed = await repo.claim_next_approved(db, project.id)
+    assert claimed is not None
+    orchestrator = Orchestrator(db, EventBus(db), provider, tmp_path / "home")
+    provider.orchestrator = orchestrator
+    provider.task_id = task.id
+    cancel_event = asyncio.Event()
+    orchestrator._cancel_events[task.id] = cancel_event
+    assert await orchestrator.process_task(claimed, cancel_event=cancel_event) is True
+    done = await repo.get_task(db, task.id)
+    assert done is not None
+    return done
+
+
+async def test_a_steer_sent_while_the_last_attempt_runs_gets_its_own_round(
+    db: Database, tmp_path: Path,
+) -> None:
+    # One developer attempt allowed: the steer still reaches a developer, in one more round.
+    provider = _SteersDuringARun("developer", "also log every change")
+    done = await _steered_run(
+        db, tmp_path, provider, agent_overrides={"developer": {"max_retries": 1}}
+    )
+
+    assert done.state is TaskState.done
+    assert done.result_summary is not None and "2 attempt(s)" in done.result_summary
+    developer_prompts = [
+        p for p in provider.prompts if provider.role_of(p) in ("developer", "fixup")
+    ]
+    assert len(developer_prompts) == 2
+    assert "also log every change" not in developer_prompts[0]
+    assert "OPERATOR STEER" in developer_prompts[1]
+    assert "also log every change" in developer_prompts[1]
+    assert "arrived after you had started it" in developer_prompts[1]
+    events = await repo.list_events(db, task_id=done.id)
+    assert [e.payload.get("message") for e in events if e.type == "operator.steer"] == [
+        "also log every change"
+    ]
+    assert not [e for e in events if e.type == "steer.unapplied"]
+
+
+async def test_a_steer_for_a_step_that_already_ran_is_reported_not_dropped(
+    db: Database, tmp_path: Path,
+) -> None:
+    # A steer for the reviewer, sent while the reviewer's only run is under way: no dispatch
+    # takes it, so the task's end reports it.
+    provider = _SteersDuringARun("reviewer:reviewer", "check the error paths", "reviewer")
+    done = await _steered_run(db, tmp_path, provider)
+
+    assert done.state is TaskState.done
+    events = await repo.list_events(db, task_id=done.id)
+    assert [e.payload["steers"] for e in events if e.type == "steer.unapplied"] == [
+        [{"node_id": "reviewer", "message": "check the error paths"}]
+    ]
+
+
 def test_request_steer_returns_false_when_task_not_in_flight(
     db: Database, tmp_path: Path,
 ) -> None:

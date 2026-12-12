@@ -185,6 +185,12 @@ async def test_a_task_dispatch_carries_its_agents_knowledge(
     assert "REPO KNOWLEDGE:" in developer[0]
     if reviewer:
         assert "REVIEWER-SECRET-SAUCE" in reviewer[0] and "DEVELOPER-STEP-NOTE" not in reviewer[0]
+    # The interaction log shows what the developer was told, knowledge included.
+    logged = await repo.list_interaction_logs(db, task_id=task.id, agent="developer")
+    assert logged
+    text = str(logged[0].model_dump())
+    assert "REPO KNOWLEDGE:" in text and "ALWAYS-USE-TABS" in text and "DEVELOPER-STEP-NOTE" in text
+    assert "REVIEWER-SECRET-SAUCE" not in text
 
 
 async def test_a_post_mortems_lessons_are_proposed_not_given(db: Database, tmp_path: Path) -> None:

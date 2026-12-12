@@ -142,8 +142,12 @@ async def test_no_test_command_failure_still_runs_the_task_housekeeping(
     assert task.result_summary == _NO_TEST_COMMAND_SUMMARY
     assert await _count(db, "events", project.id) == 100
     assert await _count(db, "baselines", project.id) == 20
-    types = [e.type for e in await repo.list_events(db, task_id=task.id)]
-    assert types == ["task.started", "task.failed"]
+    events = await repo.list_events(db, task_id=task.id)
+    # The steer no dispatch took is reported, not dropped.
+    assert [e.type for e in events] == ["task.started", "task.failed", "steer.unapplied"]
+    assert events[-1].payload == {
+        "steers": [{"node_id": "developer", "message": "use the existing helper"}]
+    }
     worktrees = tmp_path / "home" / "projects" / project.id / "worktrees"
     assert not (worktrees / task.id).exists()
     assert task.id not in orchestrator._cancel_events
