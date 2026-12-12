@@ -17,6 +17,10 @@ from conclave.providers import AgentResult, OnChunk, QuotaExhausted, ResolvedPro
 
 _PASS = '```json\n{"verdict": "pass", "reason": "looks correct", "evidence": []}\n```'
 _PLAN = '```json\n{"approach": "create the file", "files_to_touch": ["FEATURE.txt"]}\n```'
+# The flow review's default answer: the flow stays as it is.
+FLOW_REVIEW_KEEP = '```json\n{"decision": "keep", "summary": "the flow fits"}\n```'
+# What the orchestrator's flow review prompt begins with (engine/flow_review.py build_prompt).
+_FLOW_REVIEW_PROMPT = "FLOW REVIEW of the flow"
 
 # Deterministic planning discussion responses for agent-ception tests
 _PLANNING_PLANNER_INITIAL = """Here is the initial task breakdown for this feature.
@@ -119,6 +123,10 @@ class FakeProvider:
     ``replies`` scripts a role's answers (keyed like ``quota_once``, e.g. ``"planner"`` or
     ``"reviewer:security"``): its dispatches get them in order, then the last one again. It
     applies after the usage-limit handling, so a refused role answers from its script on resume.
+
+    ``flow_review_answer`` is what the flow reviewer (a flow's last step) answers, by default
+    ``FLOW_REVIEW_KEEP``; set the attribute between tasks to change it. ``flow_review_calls``
+    counts its dispatches.
     """
 
     def __init__(
@@ -136,6 +144,7 @@ class FakeProvider:
         fixup_content: str | None = None,
         hunter_text: str | None = None,
         replies: Mapping[str, Sequence[AgentResult]] | None = None,
+        flow_review_answer: str = FLOW_REVIEW_KEEP,
     ) -> None:
         self.developer_writes = developer_writes
         self.developer_content = developer_content
@@ -157,13 +166,19 @@ class FakeProvider:
         self._refused: dict[str, str] = {}  # session id -> the prompt the engine refused
         self.replies = {role: list(script) for role, script in (replies or {}).items() if script}
         self._replied: dict[str, int] = {}  # role -> scripted replies given so far
+        self.flow_review_answer = flow_review_answer
+        self.flow_review_calls = 0
 
     @staticmethod
     def role_of(prompt: str) -> str:
         """The role a prompt dispatches: ``planner``, ``postmortem``, ``reviewer:<agent>``,
-        ``planning:planner``, ``planning:reviewer``, ``hunter``, ``fixup`` (a developer prompt
-        with a red gate's feedback) or ``developer``."""
+        ``flow_review``, ``planning:planner``, ``planning:reviewer``, ``hunter``, ``fixup`` (a
+        developer prompt with a red gate's feedback) or ``developer``."""
         agent = _AGENT_NAME.search(prompt)
+        # First: the flow review lists the agents not in the flow by their persona headings
+        # ("Architect Agent", ...), which the planning checks below would take for their own.
+        if _FLOW_REVIEW_PROMPT in prompt:
+            return "flow_review"
         if "Produce a structured plan" in prompt:
             return "planner"
         # The seeded persona's heading, or the runner's context when no persona is seeded.
@@ -236,6 +251,11 @@ class FakeProvider:
             return script[min(given, len(script) - 1)]
         if role == "hunter" and self.hunter_text is not None:
             return AgentResult(ok=True, text=self.hunter_text, model_reported="fake")
+        if role == "flow_review":
+            self.flow_review_calls += 1
+            return AgentResult(
+                ok=True, text=self.flow_review_answer, model_reported="fake", cost_usd=0.0
+            )
         # --- orchestrator flows (matched FIRST) ---
         # These discriminators are unique to the orchestrator and never appear in planning
         # prompts. They must win over the planning-persona checks below, because the code

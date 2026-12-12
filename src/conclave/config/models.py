@@ -49,6 +49,7 @@ class AgentRole(StrEnum):
     hunter = "hunter"  # bug discovery (Phase 2)
     repro = "repro"  # reproduction gate: prove a candidate with a failing test (Phase 2)
     postmortem = "postmortem"  # failure analysis
+    flow_review = "flow_review"  # after each finished task: should the flow change?
 
 
 class ArgMode(StrEnum):
@@ -451,14 +452,6 @@ class ExperimentalSettings(BaseModel):
         ),
     )
     post_mortem_enabled: bool = True
-    workflow_evolution: Literal["off", "suggest", "auto"] = Field(
-        default="suggest",
-        description=(
-            "What the evolver does after each task. suggest: store a proposal for a person to "
-            "approve; a rejected proposal is not proposed again until the workflow changes. "
-            "auto: apply the change (recorded as a workflow version); off: nothing."
-        ),
-    )
 
 
 class ContextSettings(BaseModel):

@@ -80,8 +80,11 @@ class EventType(StrEnum):
     project_paused = "project.paused"
     project_deleted = "project.deleted"
     workflow_updated = "workflow.updated"
-    workflow_evolved = "workflow.evolved"
+    workflow_evolved = "workflow.evolved"  # the removed evolver's; kept to read old events
+    # A flow review proposed a change of a flow: it waits for the user's decision.
     workflow_evolution_proposed = "workflow.evolution_proposed"
+    # A flow review ran after a task (outcome keep, proposed, noted, suppressed, ...).
+    flow_review_completed = "flow_review.completed"
     agent_upserted = "agent.upserted"
     agent_deleted = "agent.deleted"
     store_upserted = "store.upserted"

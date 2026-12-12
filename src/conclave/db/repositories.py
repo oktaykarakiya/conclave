@@ -30,6 +30,8 @@ from .models import (
     CoverageRegion,
     Credential,
     EventRow,
+    FlowReview,
+    FlowReviewOutcome,
     IdempotencyRecord,
     IllegalBugTransition,
     InteractionLog,
@@ -251,6 +253,42 @@ async def save_flow(
     return saved
 
 
+async def apply_flow_proposal(
+    db: Database,
+    project_id: str,
+    name: str,
+    graph: dict[str, Any],
+    *,
+    proposal_id: str,
+    decision_reason: str | None,
+) -> bool:
+    """Replace the named flow's graph with an approved proposal's and mark the proposal
+    approved, in one transaction; ``False`` (nothing written) when it is no longer pending."""
+    ts = now_iso()
+    async with db.transaction() as conn:
+        cur = await conn.execute(
+            "UPDATE workflow_proposals SET state = ?, decided_at = ?, decision_reason = ? "
+            "WHERE id = ? AND project_id = ? AND flow = ? AND state = ?",
+            (
+                WorkflowProposalState.approved.value,
+                ts,
+                decision_reason,
+                proposal_id,
+                project_id,
+                name,
+                WorkflowProposalState.pending.value,
+            ),
+        )
+        if (cur.rowcount or 0) == 0:
+            return False
+        await conn.execute(
+            "UPDATE project_flows SET graph_json = ?, updated_at = ? "
+            "WHERE project_id = ? AND name = ?",
+            (json.dumps(graph, sort_keys=True), ts, project_id, name),
+        )
+    return True
+
+
 async def delete_flow(db: Database, project_id: str, name: str) -> bool:
     async with db.transaction() as conn:
         cur = await conn.execute(
@@ -385,27 +423,28 @@ async def add_workflow_proposal(
     reason: dict[str, Any],
     proposed_graph: dict[str, Any],
     base_graph: dict[str, Any],
+    flow: str = "main",
 ) -> tuple[WorkflowProposal, bool]:
-    """Store a pending proposal unless an identical one (same proposed and base graph) is
-    pending already or was rejected. Returns ``(proposal, created)``: on a match, the pending
-    proposal (else the newest rejected one) and ``False``. A rejection so stands until the
-    base graph changes. The checks and the insert are atomic."""
+    """Store a pending proposal for *flow* unless an identical one (same flow, proposed and
+    base graph) is pending already or was rejected. Returns ``(proposal, created)``: on a
+    match, the pending proposal (else the newest rejected one) and ``False``. A rejection so
+    stands until the base graph changes. The checks and the insert are atomic."""
     proposed_json = json.dumps(proposed_graph, sort_keys=True)
     base_json = json.dumps(base_graph, sort_keys=True)
     async with db.transaction() as conn:
         cur = await conn.execute(
-            "SELECT * FROM workflow_proposals WHERE project_id = ? AND state = ? "
+            "SELECT * FROM workflow_proposals WHERE project_id = ? AND flow = ? AND state = ? "
             "AND proposed_graph_json = ? AND base_graph_json = ? ORDER BY created_at LIMIT 1",
-            (project_id, WorkflowProposalState.pending.value, proposed_json, base_json),
+            (project_id, flow, WorkflowProposalState.pending.value, proposed_json, base_json),
         )
         row = await cur.fetchone()
         if row is not None:
             return WorkflowProposal.from_row(row), False
         cur = await conn.execute(
-            "SELECT * FROM workflow_proposals WHERE project_id = ? AND state = ? "
+            "SELECT * FROM workflow_proposals WHERE project_id = ? AND flow = ? AND state = ? "
             "AND proposed_graph_json = ? AND base_graph_json = ? "
             "ORDER BY created_at DESC, rowid DESC LIMIT 1",
-            (project_id, WorkflowProposalState.rejected.value, proposed_json, base_json),
+            (project_id, flow, WorkflowProposalState.rejected.value, proposed_json, base_json),
         )
         row = await cur.fetchone()
         if row is not None:
@@ -413,17 +452,19 @@ async def add_workflow_proposal(
         proposal = WorkflowProposal(
             id=new_id(),
             project_id=project_id,
+            flow=flow,
             created_at=now_iso(),
             reason=reason,
             proposed_graph=proposed_graph,
             base_graph=base_graph,
         )
         await conn.execute(
-            "INSERT INTO workflow_proposals(id, project_id, created_at, state, reason_json, "
-            "proposed_graph_json, base_graph_json) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO workflow_proposals(id, project_id, flow, created_at, state, reason_json, "
+            "proposed_graph_json, base_graph_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 proposal.id,
                 project_id,
+                flow,
                 proposal.created_at,
                 proposal.state.value,
                 json.dumps(reason),
@@ -432,6 +473,96 @@ async def add_workflow_proposal(
             ),
         )
     return proposal, True
+
+
+async def pending_workflow_proposal(
+    db: Database, project_id: str, flow: str
+) -> WorkflowProposal | None:
+    """The proposal of *flow* that waits for the user's decision, if any (the oldest)."""
+    row = await db.fetchone(
+        "SELECT * FROM workflow_proposals WHERE project_id = ? AND flow = ? AND state = ? "
+        "ORDER BY created_at, rowid LIMIT 1",
+        (project_id, flow, WorkflowProposalState.pending.value),
+    )
+    return WorkflowProposal.from_row(row) if row else None
+
+
+async def count_pending_workflow_proposals(db: Database, project_id: str) -> int:
+    """How many of the project's flow proposals wait for the user's decision."""
+    row = await db.fetchone(
+        "SELECT COUNT(*) AS n FROM workflow_proposals WHERE project_id = ? AND state = ?",
+        (project_id, WorkflowProposalState.pending.value),
+    )
+    return int(row["n"]) if row else 0
+
+
+async def add_flow_review(
+    db: Database,
+    *,
+    project_id: str,
+    flow: str,
+    task_id: str | None,
+    outcome: FlowReviewOutcome,
+    summary: str,
+    detail: dict[str, Any],
+    proposal_id: str | None = None,
+) -> FlowReview:
+    """Record one run of a flow's review step."""
+    review = FlowReview(
+        id=new_id(),
+        project_id=project_id,
+        flow=flow,
+        task_id=task_id,
+        created_at=now_iso(),
+        outcome=outcome,
+        summary=summary,
+        detail=detail,
+        proposal_id=proposal_id,
+    )
+    async with db._write() as conn:
+        await conn.execute(
+            "INSERT INTO flow_reviews(id, project_id, flow, task_id, created_at, outcome, "
+            "summary, detail_json, proposal_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                review.id,
+                project_id,
+                flow,
+                task_id,
+                review.created_at,
+                outcome.value,
+                summary,
+                json.dumps(detail),
+                proposal_id,
+            ),
+        )
+    return review
+
+
+async def list_flow_reviews(
+    db: Database,
+    project_id: str,
+    *,
+    flow: str | None = None,
+    proposal_id: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> list[FlowReview]:
+    """The project's flow review runs, newest first: of one flow, or about one proposal (the
+    run that made it and those that assessed it while it waited)."""
+    where = ["project_id = ?"]
+    params: list[Any] = [project_id]
+    if flow is not None:
+        where.append("flow = ?")
+        params.append(flow)
+    if proposal_id is not None:
+        where.append("proposal_id = ?")
+        params.append(proposal_id)
+    rows = await db.fetchall(
+        f"SELECT * FROM flow_reviews WHERE {' AND '.join(where)} "
+        "ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
+        (*params, limit, offset),
+    )
+    return [FlowReview.from_row(r) for r in rows]
 
 
 async def get_workflow_proposal(db: Database, proposal_id: str) -> WorkflowProposal | None:
@@ -444,22 +575,24 @@ async def list_workflow_proposals(
     project_id: str,
     *,
     state: WorkflowProposalState | None = None,
+    flow: str | None = None,
     limit: int = 50,
     offset: int = 0,
 ) -> list[WorkflowProposal]:
-    """A project's workflow proposals, newest first, optionally in one state."""
-    if state is None:
-        rows = await db.fetchall(
-            "SELECT * FROM workflow_proposals WHERE project_id = ? "
-            "ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
-            (project_id, limit, offset),
-        )
-    else:
-        rows = await db.fetchall(
-            "SELECT * FROM workflow_proposals WHERE project_id = ? AND state = ? "
-            "ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
-            (project_id, state.value, limit, offset),
-        )
+    """A project's flow proposals, newest first, optionally of one flow or in one state."""
+    where = ["project_id = ?"]
+    params: list[Any] = [project_id]
+    if state is not None:
+        where.append("state = ?")
+        params.append(state.value)
+    if flow is not None:
+        where.append("flow = ?")
+        params.append(flow)
+    rows = await db.fetchall(
+        f"SELECT * FROM workflow_proposals WHERE {' AND '.join(where)} "
+        "ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?",
+        (*params, limit, offset),
+    )
     return [WorkflowProposal.from_row(r) for r in rows]
 
 

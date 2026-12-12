@@ -28,6 +28,7 @@ import type {
   WorkflowChangeResult,
   WorkflowEnvelope,
   WorkflowGraph,
+  FlowReview,
   WorkflowProposal,
   WorkflowProposalState,
   WorkflowVersion,
@@ -203,11 +204,14 @@ export const api = {
       `/api/projects/${id}/workflow/versions/${encodeURIComponent(versionId)}/revert`,
       { reason },
     ),
-  listWorkflowProposals: (id: string, state?: WorkflowProposalState) =>
+  listWorkflowProposals: (id: string, state?: WorkflowProposalState, flow?: string) =>
     req<WorkflowProposal[]>(
       "GET",
-      `/api/projects/${id}/workflow/proposals${qs({ state, limit: 50 })}`,
+      `/api/projects/${id}/workflow/proposals${qs({ state, flow, limit: 50 })}`,
     ),
+  /** The runs of a flow's review step, newest first. */
+  listFlowReviews: (id: string, flow?: string) =>
+    req<FlowReview[]>("GET", `/api/projects/${id}/flow-reviews${qs({ flow, limit: 20 })}`),
   /** Approve (apply) or reject a pending proposal; approving answers 409 when it is stale. */
   decideWorkflowProposal: (
     id: string,
@@ -608,9 +612,4 @@ export const api = {
       frontend_rebuilt: boolean;
       version: string;
     }>("POST", "/api/system/reload", { force }),
-  evolveWorkflow: (projectId: string) =>
-    req<Record<string, unknown>>(
-      "POST",
-      `/api/projects/${encodeURIComponent(projectId)}/workflow/evolve`,
-    ),
 };

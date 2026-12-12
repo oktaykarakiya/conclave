@@ -57,6 +57,11 @@ from ..db import repositories as repo
 from ..db.database import SQLITE_INT_MAX
 from ..db.planning_models import MAX_PLANNING_ROUNDS
 from ..engine.compactor import compact_planning_session_context, compact_task_context
+from ..engine.flow_changes import (
+    REASON_MAX_CHARS,
+    decide_workflow_proposal,
+    revert_workflow,
+)
 from ..engine.task_diff import (
     DEFAULT_DIFF_MAX_BYTES,
     MAX_DIFF_MAX_BYTES,
@@ -64,12 +69,6 @@ from ..engine.task_diff import (
     compute_task_diff,
 )
 from ..engine.task_merge import TaskMergeError, merge_task, with_merge_state
-from ..engine.workflow_evolver import (
-    REASON_MAX_CHARS,
-    decide_workflow_proposal,
-    evolve_project_workflow,
-    revert_workflow,
-)
 from ..events import EventType
 from ..flows import (
     FlowCreate,
@@ -322,10 +321,12 @@ MCP_TOOLS: list[dict[str, Any]] = [
     ),
     _tool(
         "conclave_get_project_status",
-        "Get a project's worker status: {project, paused, mode, usage}: the project's id, name, "
-        "path, default_branch, mode and created_at (include_config=true adds its stored config "
-        "delta, which can hold a whole workflow graph), whether its worker is paused, its "
-        "execution mode, and its usage totals (calls, total_cost_usd).",
+        "Get a project's worker status: {project, paused, mode, usage, awaiting_user}: the "
+        "project's id, name, path, default_branch, mode and created_at (include_config=true "
+        "adds its stored config delta, which can hold a whole workflow graph), whether its "
+        "worker is paused, its execution mode, its usage totals (calls, total_cost_usd), and "
+        "awaiting_user.flow_proposals: the flow changes a flow review proposed, each the "
+        "user's decision (tell the user and wait; never decide one yourself).",
         {
             "project_id": _prop("string", "Project ID."),
             "include_config": _prop(
@@ -473,12 +474,6 @@ MCP_TOOLS: list[dict[str, Any]] = [
             ),
             "cross_attempt_memory_entries": _prop(
                 "integer", "Optional max cross-attempt memory entries (0-50)."
-            ),
-            "workflow_evolution": _prop(
-                "string",
-                "Optional workflow evolution after each task: suggest (default; store a proposal "
-                "to approve or reject), auto (apply it, recorded as a workflow version) or off.",
-                enum=["off", "suggest", "auto"],
             ),
             "webhook_url": _prop("string", "Optional terminal notification webhook URL."),
             "context": {
@@ -1543,49 +1538,24 @@ MCP_TOOLS: list[dict[str, Any]] = [
         },
     ),
     _tool(
-        "conclave_evolve_workflow",
-        "Evolve a project's workflow graph from historical verdicts, gate outcomes, and clean "
-        "task streaks (growing on failures/catches, shrinking zero-catch non-core reviewers "
-        "after >= 3 clean done tasks), as experimental.workflow_evolution says: suggest "
-        "(default) stores a proposal and returns it, auto applies the change as a workflow "
-        "version, off only previews it. apply=true applies it now as your decision. A rejected "
-        "proposal stands until the workflow changes: the same change on the same workflow is not "
-        "stored again, and suppressed_by names the rejected proposal. Returns the outcome "
-        "without graphs: evolved, mode, project_id, task_id, action, clean_streak, "
-        "promoted_agents, demoted_agents, proposal (without proposed_graph and base_graph), "
-        "version (without graph_after and graph_before) and suppressed_by (null unless a "
-        "rejection stopped the proposal); include_graphs=true adds the computed workflow and "
-        "those graphs.",
+        "conclave_list_flow_reviews",
+        "List the runs of a project's flow review step, newest first. A flow that ends in a "
+        "flow review step (kind flow_review) runs it after each finished task (done, or failed "
+        "after its attempts): it judges whether the flow should stay as it is (the default), "
+        "grow, shrink or lacks something. Each run has the flow, task_id, outcome (keep; "
+        "proposed: it stored a proposal for the user; noted: a proposal of this flow waits, "
+        "and detail.assessment says whether this task supports or contradicts it; suppressed: "
+        "the user rejected that change before; unreadable; failed), summary, detail (evidence, "
+        "changes, dropped: changes Conclave refused and why, missing: what it says the team "
+        "lacks) and proposal_id.",
         {
             "project_id": _prop("string", "Project ID."),
-            "task_id": _prop("string", "Optional ID of a task of this project to evaluate."),
-            "gate_failed_after_review": _prop(
-                "boolean",
-                "Whether the green-gate failed after reviewers passed.",
-                default=False,
-            ),
-            "task_failed": _prop(
-                "boolean",
-                "Whether the task failed.",
-                default=False,
-            ),
-            "apply": _prop(
-                "boolean",
-                "Apply the change now, whatever the mode (a workflow version with source "
-                "operator).",
-                default=False,
-            ),
-            "reason": _prop(
+            "flow": _prop("string", "Optional flow name (main or a named flow)."),
+            "proposal_id": _prop(
                 "string",
-                "Optional reason recorded on the version when applied, else kept as the "
-                "proposal's note (at most 2000 characters).",
+                "Optional proposal ID: the run that made it and those that assessed it.",
             ),
-            "include_graphs": _prop(
-                "boolean",
-                "Also return the computed workflow and the proposal's and version's graphs "
-                "(left out by default).",
-                default=False,
-            ),
+            "limit": _prop("integer", "Max runs to return (1-500, default 50).", default=50),
         },
         required=["project_id"],
     ),
@@ -1627,11 +1597,16 @@ MCP_TOOLS: list[dict[str, Any]] = [
     ),
     _tool(
         "conclave_list_workflow_proposals",
-        "List the workflow evolver's proposals for a project, newest first: the reason "
-        "(action, summary, changes, promoted/demoted agents, task_id, catching reviewers), the "
-        "proposed graph, the base graph it was computed from, the state and the decision.",
+        "List the changes a flow review proposed for a project's flows, newest first: the flow, "
+        "the reason (summary, evidence, changes, ops, missing, dropped, task_id, tasks_seen), "
+        "the proposed graph, the base graph it was computed from, the state and the decision. "
+        "A pending proposal is the USER's decision: tell the user (its summary, evidence and "
+        "changes), wait for their answer and relay it with conclave_decide_workflow_proposal; "
+        "never approve or reject one on your own. Tasks keep running on the flow as it is "
+        "meanwhile.",
         {
             "project_id": _prop("string", "Project ID."),
+            "flow": _prop("string", "Optional flow name (main or a named flow)."),
             "state": _prop(
                 "string",
                 "Optional state filter.",
@@ -1643,11 +1618,14 @@ MCP_TOOLS: list[dict[str, Any]] = [
     ),
     _tool(
         "conclave_decide_workflow_proposal",
-        "Approve or reject a pending workflow proposal. approve applies its graph as a "
-        "proposal version, and is refused when the workflow changed since the proposal was "
-        "computed (reject it and run conclave_evolve_workflow again); reject leaves the "
-        "workflow as it is. Returns {decision, proposal_id, state, summary, changes, "
-        "version_id}: the proposal's new state, its reason summary and changes, and the id of "
+        "Relay the USER's decision on a pending flow proposal: call it only with the decision "
+        "and reason the user gave you, never on your own judgement. approve applies its graph "
+        "to its flow (main: as a proposal version you can revert; a named flow: in place), and "
+        "is refused when the flow changed since the proposal was made (reject it: the next "
+        "flow review proposes again on the flow as it is); reject leaves the flow as it is and "
+        "the same change is not proposed again on it. Returns {decision, proposal_id, state, "
+        "summary, changes, version_id}: the proposal's new state, its reason summary and "
+        "changes, and the id of "
         "the version an approval created (null on reject). include_graphs=true returns the full "
         "result instead: {decision, proposal, version}, the proposal with its proposed_graph and "
         "base_graph and the version with its graphs, plus the live workflow and is_custom on "
@@ -1796,7 +1774,7 @@ def _project_json(project: Project, include_config: bool) -> dict[str, Any]:
 
 
 def _without_graphs(result: dict[str, Any]) -> dict[str, Any]:
-    """An evolve or revert outcome without its workflow graphs: no ``workflow``, no
+    """A revert outcome without its workflow graphs: no ``workflow``, no
     ``proposed_graph``/``base_graph`` in ``proposal``, no ``graph_after``/``graph_before`` in
     ``version`` (``include_graphs`` returns them)."""
     compact = {key: value for key, value in result.items() if key != "workflow"}
@@ -2258,11 +2236,21 @@ async def call_mcp_tool(daemon: Daemon, name: str, args: dict[str, Any]) -> Any:
     if name == "conclave_get_project_status":
         project = await _require_project(daemon, _opt_str(args, "project_id"))
         usage = await repo.usage_summary(daemon.db, project.id)
+        waiting = await repo.list_workflow_proposals(
+            daemon.db, project.id, state=WorkflowProposalState.pending, limit=20
+        )
         return {
             "project": _project_json(project, _opt_bool(args, "include_config", False)),
             "paused": daemon.is_paused(project.id),
             "mode": project.mode.value,
             "usage": usage,
+            # Flow changes a flow review proposed: the user decides each (notify and wait).
+            "awaiting_user": {
+                "flow_proposals": [
+                    {"proposal_id": w.id, "flow": w.flow, "summary": w.reason.get("summary")}
+                    for w in waiting
+                ],
+            },
         }
 
     if name == "conclave_pause_project":
@@ -2354,7 +2342,6 @@ async def call_mcp_tool(daemon: Daemon, name: str, args: dict[str, Any]) -> Any:
             "persistent_baseline_cache",
             "auto_planner_char_threshold",
             "cross_attempt_memory_entries",
-            "workflow_evolution",
         ):
             if exp_key in args and args[exp_key] is not None:
                 exp_patch[exp_key] = args[exp_key]
@@ -3543,26 +3530,17 @@ async def call_mcp_tool(daemon: Daemon, name: str, args: dict[str, Any]) -> Any:
         force = _opt_bool(args, "force", False)
         return await daemon.reload_now(force=force)
 
-    if name == "conclave_evolve_workflow":
+    if name == "conclave_list_flow_reviews":
         project = await _require_project(daemon, _opt_str(args, "project_id"))
-        tid_val = _opt_str(args, "task_id") or None
-        if tid_val is not None:
-            evo_task = await _require_task(daemon, tid_val)
-            if evo_task.project_id != project.id:
-                raise McpToolError(f"task not found: {tid_val}")
-        gate_failed = _opt_bool(args, "gate_failed_after_review", False)
-        task_failed = _opt_bool(args, "task_failed", False)
-        evolved = await evolve_project_workflow(
+        limit = max(1, min(_opt_int(args, "limit", 50), 500))
+        reviews = await repo.list_flow_reviews(
             daemon.db,
-            daemon.bus,
             project.id,
-            task_id=tid_val,
-            gate_failed_after_review=gate_failed,
-            task_failed=task_failed,
-            apply=_opt_bool(args, "apply", False),
-            reason=_opt_reason(args),
+            flow=_opt_str(args, "flow") or None,
+            proposal_id=_opt_str(args, "proposal_id") or None,
+            limit=limit,
         )
-        return evolved if _opt_bool(args, "include_graphs", False) else _without_graphs(evolved)
+        return [r.model_dump(mode="json") for r in reviews]
 
     if name == "conclave_list_workflow_versions":
         project = await _require_project(daemon, _opt_str(args, "project_id"))
@@ -3589,7 +3567,11 @@ async def call_mcp_tool(daemon: Daemon, name: str, args: dict[str, Any]) -> Any:
             ) from exc
         limit = max(1, min(_opt_int(args, "limit", 50), 500))
         proposals = await repo.list_workflow_proposals(
-            daemon.db, project.id, state=proposal_state, limit=limit
+            daemon.db,
+            project.id,
+            state=proposal_state,
+            flow=_opt_str(args, "flow") or None,
+            limit=limit,
         )
         return [p.model_dump(mode="json") for p in proposals]
 
@@ -3609,6 +3591,8 @@ async def call_mcp_tool(daemon: Daemon, name: str, args: dict[str, Any]) -> Any:
             approve=decision == "approve",
             reason=_opt_reason(args),
         )
+        if decision == "approve":
+            await daemon.sync_conclave_dir(project.id, f"approve flow proposal {proposal.id}")
         if _opt_bool(args, "include_graphs", False):
             return decided
         return _decision_summary(decided, proposal)

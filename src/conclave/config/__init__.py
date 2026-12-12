@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from .graph import (
     CLAUDE_CODE_PREFIX,
+    FLOW_REVIEWER,
     OPENCODE_PREFIX,
     PROVIDER_MODEL_RE,
     PROVIDER_NAME_RE,
@@ -16,6 +17,7 @@ from .graph import (
     build_default_workflow,
     check_model,
     split_opencode_model,
+    with_flow_review,
     workflow_templates,
 )
 from .models import (
@@ -74,6 +76,7 @@ from .schema import agent_schema, config_schema, default_config_dict
 __all__ = [
     "ATTACH_COMMAND_MAX_CHARS",
     "CLAUDE_CODE_PREFIX",
+    "FLOW_REVIEWER",
     "GLOBAL_DEFAULTS_PRESET",
     "OPENCODE_PREFIX",
     "PROVIDER_MODEL_RE",
@@ -135,5 +138,6 @@ __all__ = [
     "split_opencode_model",
     "validate_config_preset",
     "validate_unset_paths",
+    "with_flow_review",
     "workflow_templates",
 ]

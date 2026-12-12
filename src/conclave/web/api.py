@@ -13,7 +13,7 @@ import json
 import logging
 from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import StreamingResponse
@@ -46,6 +46,7 @@ from ..db import (
     BugCandidate,
     CheckpointStatus,
     EventRow,
+    FlowReview,
     IllegalBugTransition,
     Project,
     QuarantineEntry,
@@ -65,6 +66,10 @@ from ..db import repositories as repo
 from ..db.database import SQLITE_INT_MAX
 from ..db.planning_models import PlanningMessage, PlanningSession, PlanningTaskNode
 from ..engine.compactor import compact_planning_session_context, compact_task_context
+from ..engine.flow_changes import (
+    decide_workflow_proposal,
+    revert_workflow,
+)
 from ..engine.task_diff import (
     DEFAULT_DIFF_MAX_BYTES,
     MAX_DIFF_MAX_BYTES,
@@ -72,11 +77,6 @@ from ..engine.task_diff import (
     compute_task_diff,
 )
 from ..engine.task_merge import TaskMergeError, merge_task, with_merge_state
-from ..engine.workflow_evolver import (
-    decide_workflow_proposal,
-    evolve_project_workflow,
-    revert_workflow,
-)
 from ..events import EventType
 from ..events.stream import StreamGap, stream_frames
 from ..flows import FlowError, task_flow
@@ -107,7 +107,6 @@ from .schemas import (
     SwarmCreateInput,
     TaskCreate,
     WorkflowDecisionInput,
-    WorkflowEvolveInput,
     WorkflowUpdate,
 )
 
@@ -627,38 +626,6 @@ async def update_project_workflow(
     return wf_payload
 
 
-@router.post("/projects/{project_id}/workflow/evolve")
-async def evolve_project_workflow_endpoint(
-    project_id: str,
-    body: WorkflowEvolveInput | None = None,
-    daemon: Daemon = Depends(get_daemon),
-) -> dict[str, Any]:
-    """Evolve the workflow from verdict and gate history as experimental.workflow_evolution
-    says (suggest: store a proposal; auto: apply it; off: preview). ``apply`` applies the
-    change now as an operator decision; 409 when the workflow changed meanwhile."""
-    await _require_project(daemon, project_id)
-    req = body or WorkflowEvolveInput()
-    if req.task_id is not None:
-        task = await _require_task(daemon, req.task_id)
-        if task.project_id != project_id:
-            raise HTTPException(status_code=404, detail="task not found")
-    try:
-        return await evolve_project_workflow(
-            daemon.db,
-            daemon.bus,
-            project_id,
-            task_id=req.task_id,
-            gate_failed_after_review=req.gate_failed_after_review,
-            task_failed=req.task_failed,
-            apply=req.apply,
-            reason=req.reason,
-        )
-    except WorkflowConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise _invalid_config(exc) from exc
-
-
 @router.get("/projects/{project_id}/workflow/versions")
 async def list_workflow_versions(
     project_id: str,
@@ -695,13 +662,41 @@ async def revert_workflow_version(
 async def list_workflow_proposals(
     project_id: str,
     state: WorkflowProposalState | None = None,
+    flow: Annotated[str | None, Query(max_length=48)] = None,
     pagination: PaginationParams = Depends(_pagination),
     daemon: Daemon = Depends(get_daemon),
 ) -> list[WorkflowProposal]:
-    """The evolver's workflow proposals, newest first, optionally in one state."""
+    """The flow reviews' proposals, newest first, optionally of one flow or in one state.
+    A pending one waits for the user's decision."""
     await _require_project(daemon, project_id)
     return await repo.list_workflow_proposals(
-        daemon.db, project_id, state=state, limit=pagination.limit, offset=pagination.offset
+        daemon.db,
+        project_id,
+        state=state,
+        flow=flow,
+        limit=pagination.limit,
+        offset=pagination.offset,
+    )
+
+
+@router.get("/projects/{project_id}/flow-reviews")
+async def list_flow_reviews(
+    project_id: str,
+    flow: Annotated[str | None, Query(max_length=48)] = None,
+    proposal_id: Annotated[str | None, Query(max_length=64)] = None,
+    pagination: PaginationParams = Depends(_pagination),
+    daemon: Daemon = Depends(get_daemon),
+) -> list[FlowReview]:
+    """The runs of the project's flow review steps, newest first: of one flow, or about one
+    proposal (the run that made it and those that assessed it while it waited)."""
+    await _require_project(daemon, project_id)
+    return await repo.list_flow_reviews(
+        daemon.db,
+        project_id,
+        flow=flow,
+        proposal_id=proposal_id,
+        limit=pagination.limit,
+        offset=pagination.offset,
     )
 
 
@@ -716,7 +711,7 @@ async def _decide_workflow_proposal(
     project = await _require_project(daemon, project_id)
     proposal = await _require_workflow_proposal(daemon, project_id, proposal_id)
     try:
-        return await decide_workflow_proposal(
+        decided = await decide_workflow_proposal(
             daemon.db,
             daemon.bus,
             project,
@@ -728,6 +723,9 @@ async def _decide_workflow_proposal(
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     except ValueError as exc:
         raise _invalid_config(exc) from exc
+    if approve:
+        await daemon.sync_conclave_dir(project.id, f"approve flow proposal {proposal.id}")
+    return decided
 
 
 @router.post("/projects/{project_id}/workflow/proposals/{proposal_id}/approve")
@@ -737,8 +735,8 @@ async def approve_workflow_proposal(
     body: WorkflowDecisionInput | None = None,
     daemon: Daemon = Depends(get_daemon),
 ) -> dict[str, Any]:
-    """Apply a pending proposal as a ``proposal`` version; 409 when it is no longer pending
-    or the workflow changed since it was computed (run evolution again)."""
+    """Apply a pending proposal to its flow (main: as a ``proposal`` version), on the user's
+    word; 409 when it is no longer pending or the flow changed since it was made."""
     return await _decide_workflow_proposal(daemon, project_id, proposal_id, body, approve=True)
 
 

@@ -1,9 +1,9 @@
-"""Workflow versions and evolver proposals over REST, MCP and the orchestrator.
+"""Workflow versions and flow proposals over REST, MCP and the orchestrator.
 
 Every change to a project's workflow records a version (source, reason, the graph after and
-before it) that can be reverted and is never deleted. The evolver only proposes changes unless
-``experimental.workflow_evolution`` is ``auto``, and a proposal applies only while the workflow
-is still the one it was computed from. Deterministic: the FakeProvider, no LLM.
+before it) that can be reverted and is never deleted. A flow review only proposes changes, for
+the user to approve or reject, and a proposal applies only while the flow is still the one it
+was computed from. Deterministic: the FakeProvider, no LLM.
 """
 
 from __future__ import annotations
@@ -21,15 +21,15 @@ from fake_provider import FakeProvider
 from httpx import ASGITransport
 
 from conclave.config import (
-    GLOBAL_DEFAULTS_PRESET,
+    WorkflowGraph,
     save_project_config,
     workflow_templates,
 )
-from conclave.db import Database, Project, StoreItemKind, TaskState, WorkflowVersionSource
+from conclave.db import Database, Project, TaskState, WorkflowVersionSource
 from conclave.db import repositories as repo
 from conclave.engine import Orchestrator, run_git
+from conclave.engine.flow_changes import describe_workflow_changes, ensure_reviewer_node
 from conclave.engine.gate import GateResult
-from conclave.engine.workflow_evolver import decide_workflow_proposal, evolve_project_workflow
 from conclave.events import EventBus
 from conclave.mcp.server import handle_mcp_message
 from conclave.mcp.tools import MCP_TOOLS
@@ -106,14 +106,44 @@ async def _proposals(
     return body
 
 
-async def _propose(client: httpx.AsyncClient, pid: str) -> dict[str, Any]:
-    """A pending grow proposal from a manual evolve in the default suggest mode."""
-    resp = await client.post(f"/api/projects/{pid}/workflow/evolve", json={"task_failed": True})
-    assert resp.status_code == 200, resp.text
-    body = resp.json()
-    assert body["mode"] == "suggest" and body["evolved"] is False
-    proposal: dict[str, Any] = body["proposal"]
-    assert proposal["state"] == "pending"
+def _with_devops_required(graph: dict[str, Any]) -> dict[str, Any]:
+    """*graph* with the devops reviewer running on every task (added if it is missing)."""
+    base = WorkflowGraph.model_validate(graph)
+    nodes, edges = list(base.nodes), list(base.edges)
+    assert ensure_reviewer_node(nodes, edges, "devops", optional=False)
+    return WorkflowGraph.model_validate(
+        {**graph, "nodes": [n.model_dump(mode="json") for n in nodes],
+         "edges": [e.model_dump(mode="json") for e in edges]}
+    ).model_dump(mode="json")
+
+
+async def _store_proposal(
+    db: Database, client: httpx.AsyncClient, pid: str
+) -> tuple[dict[str, Any], bool]:
+    """Store what a flow review of main proposes on the project's live graph (the devops
+    reviewer made required) as a flow review does; ``(proposal, created)``."""
+    base = (await _live(client, pid))["workflow"]
+    proposed = _with_devops_required(base)
+    proposal, created = await repo.add_workflow_proposal(
+        db,
+        project_id=pid,
+        reason={
+            "summary": "review every task for deployment risk",
+            "changes": ["Run devops on every task"],
+            "graph_changes": describe_workflow_changes(
+                WorkflowGraph.model_validate(base), WorkflowGraph.model_validate(proposed)
+            ),
+        },
+        proposed_graph=proposed,
+        base_graph=base,
+    )
+    return proposal.model_dump(mode="json"), created
+
+
+async def _propose(db: Database, client: httpx.AsyncClient, pid: str) -> dict[str, Any]:
+    """A pending proposal of the main flow, computed from its live graph."""
+    proposal, created = await _store_proposal(db, client, pid)
+    assert created and proposal["state"] == "pending" and proposal["flow"] == "main"
     return proposal
 
 
@@ -186,11 +216,6 @@ MUTATIONS = [
         id="rest-patch-config",
     ),
     pytest.param(
-        _rest("POST", "/workflow/evolve", {"task_failed": True, "apply": True, "reason": REASON}),
-        "operator",
-        id="rest-evolve-apply",
-    ),
-    pytest.param(
         _tool("conclave_set_workflow", {"workflow": _template("fast_track"), "reason": REASON}),
         "operator",
         id="mcp-set-workflow",
@@ -228,11 +253,6 @@ MUTATIONS = [
         ),
         "operator",
         id="mcp-remove-edge",
-    ),
-    pytest.param(
-        _tool("conclave_evolve_workflow", {"task_failed": True, "apply": True, "reason": REASON}),
-        "operator",
-        id="mcp-evolve-apply",
     ),
     pytest.param(
         _tool(
@@ -357,10 +377,10 @@ async def test_approving_a_proposal_applies_it_as_a_proposal_version(
 ) -> None:
     project = await _project(db, tmp_path)
     before = await _live(client, project.id)
-    proposal = await _propose(client, project.id)
-    assert await _live(client, project.id) == before  # suggesting never touches the workflow
+    proposal = await _propose(db, client, project.id)
+    assert await _live(client, project.id) == before  # proposing never touches the workflow
     assert proposal["base_graph"] == before["workflow"]
-    assert proposal["reason"]["action"] == "grow" and proposal["reason"]["changes"]
+    assert proposal["proposed_graph"] != before["workflow"] and proposal["reason"]["changes"]
 
     refused, result = await _decide(
         surface, client, daemon, project.id, proposal["id"], "approve", REASON
@@ -393,7 +413,7 @@ async def test_rejecting_a_proposal_records_the_reason_and_leaves_the_workflow(
 ) -> None:
     project = await _project(db, tmp_path)
     before = await _live(client, project.id)
-    proposal = await _propose(client, project.id)
+    proposal = await _propose(db, client, project.id)
 
     refused, result = await _decide(
         surface, client, daemon, project.id, proposal["id"], "reject", "too many reviewers"
@@ -416,7 +436,7 @@ async def test_approving_after_the_workflow_changed_is_refused(
     surface: str, db: Database, tmp_path: Path, daemon: Daemon, client: httpx.AsyncClient
 ) -> None:
     project = await _project(db, tmp_path)
-    proposal = await _propose(client, project.id)
+    proposal = await _propose(db, client, project.id)
     resp = await client.put(
         f"/api/projects/{project.id}/workflow", json={"template_id": "fast_track"}
     )
@@ -425,7 +445,7 @@ async def test_approving_after_the_workflow_changed_is_refused(
 
     refused, message = await _decide(surface, client, daemon, project.id, proposal["id"], "approve")
 
-    assert refused and "evolution again" in json.dumps(message)
+    assert refused and "changed since this proposal was made" in json.dumps(message)
     assert await _live(client, project.id) == live
     assert [p["id"] for p in await _proposals(client, project.id, state="pending")] == [
         proposal["id"]
@@ -524,31 +544,42 @@ async def test_lists_are_newest_first_bounded_and_filterable(
     assert not is_error and [v["id"] for v in payload] == [v["id"] for v in versions]
 
     other = await _project(db, tmp_path, "other")
-    first = await _propose(client, other.id)
+    first = await _propose(db, client, other.id)
     refused, _ = await _decide("rest", client, daemon, other.id, first["id"], "reject")
     assert not refused
-    resp = await client.post(
-        f"/api/projects/{other.id}/workflow/evolve", json={"task_failed": True}
-    )
-    assert resp.status_code == 200, resp.text
-    # The rejection stands while the workflow is the one it was computed from.
-    assert (resp.json()["proposal"], resp.json()["suppressed_by"]) == (None, first["id"])
+    # The rejection stands while the flow is the one it was computed from.
+    again, created = await _store_proposal(db, client, other.id)
+    assert (again["id"], again["state"], created) == (first["id"], "rejected", False)
     resp = await client.put(
         f"/api/projects/{other.id}/workflow", json={"template_id": "fast_track"}
     )
     assert resp.status_code == 200, resp.text
-    second = await _propose(client, other.id)  # the workflow changed, so it is proposed again
+    second = await _propose(db, client, other.id)  # the flow changed, so it is proposed again
     assert second["id"] != first["id"]
     assert [p["id"] for p in await _proposals(client, other.id)] == [second["id"], first["id"]]
     assert [p["id"] for p in await _proposals(client, other.id, state="pending")] == [
         second["id"]
     ]
+    assert [p["id"] for p in await _proposals(client, other.id, flow="main")] == [
+        second["id"],
+        first["id"],
+    ]
+    assert await _proposals(client, other.id, flow="nightly") == []
+    resp = await client.get(
+        f"/api/projects/{other.id}/workflow/proposals", params={"flow": "x" * 49}
+    )
+    assert resp.status_code == 422
     resp = await client.get(f"/api/projects/{other.id}/workflow/proposals", params={"state": "x"})
     assert resp.status_code == 422
     is_error, payload = await _mcp(
         daemon, "conclave_list_workflow_proposals", {"project_id": other.id, "state": "rejected"}
     )
     assert not is_error and [p["id"] for p in payload] == [first["id"]]
+    for flow, expected in (("main", [second["id"], first["id"]]), ("nightly", [])):
+        is_error, payload = await _mcp(
+            daemon, "conclave_list_workflow_proposals", {"project_id": other.id, "flow": flow}
+        )
+        assert not is_error and [p["id"] for p in payload] == expected
     is_error, message = await _mcp(
         daemon, "conclave_list_workflow_proposals", {"project_id": other.id, "state": "x"}
     )
@@ -566,8 +597,7 @@ async def test_bad_ids_and_bad_input_are_4xx_or_tool_errors(
     )
     assert resp.status_code == 200, resp.text
     (foreign_version,) = await _versions(client, other.id)
-    foreign_proposal = await _propose(client, other.id)
-    foreign_task = await repo.create_task(db, project_id=other.id, request="theirs")
+    foreign_proposal = await _propose(db, client, other.id)
     too_long = "x" * 2001
 
     for method, url in (
@@ -576,7 +606,7 @@ async def test_bad_ids_and_bad_input_are_4xx_or_tool_errors(
         ("POST", f"/api/projects/nope/workflow/versions/{foreign_version['id']}/revert"),
         ("POST", f"/api/projects/nope/workflow/proposals/{foreign_proposal['id']}/approve"),
         ("POST", f"/api/projects/nope/workflow/proposals/{foreign_proposal['id']}/reject"),
-        ("POST", "/api/projects/nope/workflow/evolve"),
+        ("GET", "/api/projects/nope/flow-reviews"),
     ):
         assert (await client.request(method, url)).status_code == 404, url
     for version_id in ("nope", foreign_version["id"]):
@@ -588,15 +618,15 @@ async def test_bad_ids_and_bad_input_are_4xx_or_tool_errors(
                 f"/api/projects/{pid}/workflow/proposals/{proposal_id}/{decision}"
             )
             assert resp.status_code == 404
-    for task_id in ("nope", foreign_task.id):
-        resp = await client.post(
-            f"/api/projects/{pid}/workflow/evolve", json={"task_id": task_id}
-        )
-        assert resp.status_code == 404
+    # The removed evolve endpoint is gone.
+    resp = await client.post(f"/api/projects/{pid}/workflow/evolve", json={})
+    assert resp.status_code in (404, 405)
+    for params in ({"flow": "x" * 49}, {"proposal_id": "x" * 65}, {"limit": 0}):
+        resp = await client.get(f"/api/projects/{pid}/flow-reviews", params=params)
+        assert resp.status_code == 422, params
     for method, url, body in (
         ("PUT", f"/api/projects/{pid}/workflow", {"template_id": "fast_track", "reason": too_long}),
         ("PATCH", f"/api/projects/{pid}/config", {"config": {}, "reason": too_long}),
-        ("POST", f"/api/projects/{pid}/workflow/evolve", {"apply": True, "reason": too_long}),
         (
             "POST",
             f"/api/projects/{other.id}/workflow/proposals/{foreign_proposal['id']}/reject",
@@ -629,8 +659,8 @@ async def test_bad_ids_and_bad_input_are_4xx_or_tool_errors(
             "conclave_decide_workflow_proposal",
             {"project_id": other.id, "proposal_id": foreign_proposal["id"], "decision": "maybe"},
         ),
-        ("conclave_evolve_workflow", {"project_id": pid, "task_id": "nope"}),
-        ("conclave_evolve_workflow", {"project_id": pid, "task_id": foreign_task.id}),
+        ("conclave_list_flow_reviews", {"project_id": "nope"}),
+        ("conclave_evolve_workflow", {"project_id": pid}),  # removed: an unknown tool
         (
             "conclave_set_workflow",
             {"project_id": pid, "workflow": _template("fast_track"), "reason": too_long},
@@ -654,7 +684,7 @@ async def test_bad_ids_and_bad_input_are_4xx_or_tool_errors(
     assert len(await _versions(client, other.id)) == 1
 
 
-# --- the post-task hook, end to end ---------------------------------------------
+# --- the flow review after a task, end to end ----------------------------------
 
 
 async def _init_repo(path: Path) -> None:
@@ -667,109 +697,11 @@ async def _init_repo(path: Path) -> None:
     await run_git(path, "commit", "-m", "initial commit")
 
 
-@pytest.mark.parametrize("mode", ["off", "suggest", "auto"])
-async def test_a_failed_task_follows_the_evolution_mode(
-    mode: str, db: Database, tmp_path: Path
-) -> None:
-    repo_path = tmp_path / "repo"
-    await _init_repo(repo_path)
-    config: dict[str, Any] = {
-        "execution": {"baseline_test_command": "test -f FEATURE.txt"},
-        "agent_overrides": {"developer": {"max_retries": 1}},
-    }
-    if mode != "suggest":  # suggest is the default
-        config["experimental"] = {"workflow_evolution": mode}
-    project = await repo.create_project(
-        db, name="t", path=str(repo_path), default_branch="main", config=config
-    )
-    task = await repo.create_task(
-        db, project_id=project.id, request="add a feature file", state=TaskState.approved
-    )
-    # The developer never writes the file, so the gate stays red and the task fails.
-    orchestrator = Orchestrator(
-        db, EventBus(db), FakeProvider(developer_writes=False), tmp_path / "home"
-    )
-    claimed = await repo.claim_next_approved(db, project.id)
-    assert claimed is not None
-    assert await orchestrator.process_task(claimed) is False
-
-    stored = await repo.get_project(db, project.id)
-    assert stored is not None
-    events = await repo.list_events(db, project_id=project.id, limit=10_000)
-    workflow_events = [e.type for e in events if e.type.startswith("workflow.")]
-    proposals = await repo.list_workflow_proposals(db, project.id)
-    versions = await repo.list_workflow_versions(db, project.id)
-    if mode == "off":
-        assert workflow_events == [] and proposals == [] and versions == []
-        assert "workflow" not in stored.config
-    elif mode == "suggest":
-        assert workflow_events == ["workflow.evolution_proposed"]
-        assert [(p.state.value, p.reason["task_id"]) for p in proposals] == [
-            ("pending", task.id)
-        ]
-        assert proposals[0].reason["action"] == "grow" and proposals[0].reason["summary"]
-        # A gate that ran the tests and found them red after the review passed: a quality
-        # failure the workflow learns from.
-        gates = [c for c in await repo.list_task_checkpoints(db, task.id) if c.node_id == "gate"]
-        assert [c.artifact.get("cause") for c in gates] == ["tests"]
-        assert proposals[0].reason["gate_failed_after_review"] is True
-        assert proposals[0].reason["task_failed"] is True
-        assert versions == []
-        assert "workflow" not in stored.config
-    else:
-        assert workflow_events == ["workflow.evolved", "workflow.updated"]
-        assert proposals == []
-        assert [v.source.value for v in versions] == ["evolver"]
-        assert versions[0].graph_before is None
-        assert stored.config["workflow"] == versions[0].graph_after
-
-
-async def test_a_rejected_proposal_is_not_proposed_again_after_the_next_task(
-    db: Database, tmp_path: Path
-) -> None:
-    repo_path = tmp_path / "repo"
-    await _init_repo(repo_path)
-    project = await repo.create_project(
-        db,
-        name="t",
-        path=str(repo_path),
-        default_branch="main",
-        config={
-            "execution": {"baseline_test_command": "test -f FEATURE.txt"},
-            "agent_overrides": {"developer": {"max_retries": 1}},
-        },
-    )
-    bus = EventBus(db)
-    orchestrator = Orchestrator(db, bus, FakeProvider(developer_writes=False), tmp_path / "home")
-    for n in range(2):  # each task fails on a red gate after its review passed
-        await repo.create_task(
-            db, project_id=project.id, request=f"add a feature file {n}", state=TaskState.approved
-        )
-        claimed = await repo.claim_next_approved(db, project.id)
-        assert claimed is not None
-        assert await orchestrator.process_task(claimed) is False
-        if n == 0:
-            (proposal,) = await repo.list_workflow_proposals(db, project.id)
-            await decide_workflow_proposal(
-                db, bus, project, proposal, approve=False, reason="not over one red gate"
-            )
-
-    proposals = await repo.list_workflow_proposals(db, project.id)
-    assert [(p.id, p.state.value) for p in proposals] == [(proposal.id, "rejected")]
-    events = await repo.list_events(db, project_id=project.id, limit=10_000)
-    assert [e.type for e in events if e.type.startswith("workflow.")] == [
-        "workflow.evolution_proposed"
-    ]
-    # The second task's hook computed the same growth: the rejection stopped it.
-    hook = await evolve_project_workflow(
-        db, bus, project.id, task_id=claimed.id, automatic=True
-    )
-    assert (hook["action"], hook["suppressed_by"]) == ("grow", proposal.id)
-
-
-async def test_an_infra_gate_failure_teaches_the_workflow_evolver_nothing(
+async def test_an_infra_gate_failure_teaches_the_flow_nothing(
     db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A gate that timed out is no quality failure: the flow review (the derived flow's last
+    step) does not run, and nothing is proposed."""
     repo_path = tmp_path / "repo"
     await _init_repo(repo_path)
     project = await repo.create_project(
@@ -777,7 +709,7 @@ async def test_an_infra_gate_failure_teaches_the_workflow_evolver_nothing(
         name="t",
         path=str(repo_path),
         default_branch="main",
-        config={"execution": {"baseline_test_command": "pytest -q"}},  # suggest (default)
+        config={"execution": {"baseline_test_command": "pytest -q"}},
     )
     task = await repo.create_task(
         db, project_id=project.id, request="add a feature file", state=TaskState.approved
@@ -793,7 +725,8 @@ async def test_an_infra_gate_failure_teaches_the_workflow_evolver_nothing(
         return GateResult(passed=False, exit_code=124, output="", outcome="timed_out")
 
     monkeypatch.setattr("conclave.engine.orchestrator.run_tests", gate_times_out)
-    orchestrator = Orchestrator(db, EventBus(db), FakeProvider(), tmp_path / "home")
+    provider = FakeProvider()
+    orchestrator = Orchestrator(db, EventBus(db), provider, tmp_path / "home")
     claimed = await repo.claim_next_approved(db, project.id)
     assert claimed is not None
 
@@ -808,9 +741,11 @@ async def test_an_infra_gate_failure_teaches_the_workflow_evolver_nothing(
         "failed",
         {"cause": "infra"},
     )
+    assert provider.flow_review_calls == 0
+    assert await repo.list_flow_reviews(db, project.id) == []
     assert await repo.list_workflow_proposals(db, project.id) == []
     events = await repo.list_events(db, project_id=project.id, limit=10_000)
-    assert [e.type for e in events if e.type.startswith("workflow.")] == []
+    assert [e.type for e in events if e.type.startswith(("workflow.", "flow_review."))] == []
 
 
 @pytest.mark.parametrize("surface", ["rest", "mcp"])
@@ -819,94 +754,48 @@ async def test_a_rejection_stands_until_the_workflow_changes(
 ) -> None:
     project = await _project(db, tmp_path)
     pid = project.id
-    rejected = await _propose(client, pid)
+    rejected = await _propose(db, client, pid)
     refused, _ = await _decide(surface, client, daemon, pid, rejected["id"], "reject")
     assert not refused
 
-    async def evolve() -> dict[str, Any]:
-        """The same manual evolve as the rejected proposal's (MCP: the compact answer)."""
-        if surface == "rest":
-            resp = await client.post(
-                f"/api/projects/{pid}/workflow/evolve", json={"task_failed": True}
-            )
-            assert resp.status_code == 200, resp.text
-            body: dict[str, Any] = resp.json()
-            return body
-        is_error, payload = await _mcp(
-            daemon, "conclave_evolve_workflow", {"project_id": pid, "task_failed": True}
-        )
-        assert not is_error and "workflow" not in payload
-        compact: dict[str, Any] = payload
-        return compact
-
-    async def proposed_events() -> int:
-        events = await repo.list_events(db, project_id=pid, limit=10_000)
-        return sum(e.type == "workflow.evolution_proposed" for e in events)
-
-    again = await evolve()
-    assert (again["mode"], again["action"], again["evolved"]) == ("suggest", "grow", False)
-    assert (again["proposal"], again["suppressed_by"]) == (None, rejected["id"])
+    # The same change on the same graph is not stored again: the rejection answers for it.
+    again, created = await _store_proposal(db, client, pid)
+    assert (again["id"], again["state"], created) == (rejected["id"], "rejected", False)
     assert [(p["id"], p["state"]) for p in await _proposals(client, pid)] == [
         (rejected["id"], "rejected")
     ]
-    assert await proposed_events() == 1
 
-    # Any change to the live workflow lifts the rejection: the same input is proposed again.
+    # Any change to the live workflow lifts the rejection: the same change is proposed again.
     resp = await client.put(f"/api/projects/{pid}/workflow", json={"template_id": "fast_track"})
     assert resp.status_code == 200, resp.text
-    fresh = await evolve()
-    assert fresh["suppressed_by"] is None
-    assert fresh["proposal"]["state"] == "pending" and fresh["proposal"]["id"] != rejected["id"]
+    fresh = await _propose(db, client, pid)
+    assert fresh["id"] != rejected["id"]
     assert [p["state"] for p in await _proposals(client, pid)] == ["pending", "rejected"]
-    assert await proposed_events() == 2
 
 
 # --- the setting and the tool schemas -------------------------------------------
 
 
-async def test_the_evolution_setting_defaults_to_suggest_and_is_settable(
+async def test_the_removed_evolution_setting_is_refused(
     db: Database, tmp_path: Path, daemon: Daemon, client: httpx.AsyncClient
 ) -> None:
     schema = (await client.get("/api/config/schema")).json()
-    prop = schema["$defs"]["ExperimentalSettings"]["properties"]["workflow_evolution"]
-    assert prop["enum"] == ["off", "suggest", "auto"] and prop["default"] == "suggest"
+    assert "workflow_evolution" not in schema["$defs"]["ExperimentalSettings"]["properties"]
 
     project = await _project(db, tmp_path)
     url = f"/api/projects/{project.id}/config"
-
-    async def mode() -> str:
-        value: str = (await client.get(url)).json()["experimental"]["workflow_evolution"]
-        return value
-
-    assert await mode() == "suggest"
-    resp = await client.patch(url, json={"config": {"experimental": {"workflow_evolution": "off"}}})
-    assert resp.status_code == 200, resp.text
-    assert await mode() == "off"
-    resp = await client.patch(url, json={"config": {"experimental": {"workflow_evolution": "x"}}})
-    assert resp.status_code == 422
-    is_error, _ = await _mcp(
-        daemon, "conclave_patch_config", {"project_id": project.id, "workflow_evolution": "auto"}
+    assert "workflow_evolution" not in (await client.get(url)).json()["experimental"]
+    resp = await client.patch(
+        url, json={"config": {"experimental": {"workflow_evolution": "suggest"}}}
     )
-    assert not is_error and await mode() == "auto"
+    assert resp.status_code == 422
     is_error, _ = await _mcp(
         daemon,
         "conclave_patch_config",
-        {"project_id": project.id, "config": {"experimental": {"workflow_evolution": "suggest"}}},
+        {"project_id": project.id, "config": {"experimental": {"workflow_evolution": "off"}}},
     )
-    assert not is_error and await mode() == "suggest"
-    assert "experimental" not in ((await repo.get_project(db, project.id)) or project).config
-    is_error, _ = await _mcp(
-        daemon, "conclave_patch_config", {"project_id": project.id, "workflow_evolution": "x"}
-    )
-    assert is_error and await mode() == "suggest"
-
-    await repo.upsert_store_item(  # a global value reaches the project
-        db,
-        kind=StoreItemKind.config_preset,
-        name=GLOBAL_DEFAULTS_PRESET,
-        payload={"experimental": {"workflow_evolution": "off"}},
-    )
-    assert await mode() == "off"
+    assert is_error
+    assert (await repo.get_project(db, project.id)) == project
 
 
 def test_mcp_exposes_the_history_tools_and_their_enums() -> None:
@@ -928,9 +817,12 @@ def test_mcp_exposes_the_history_tools_and_their_enums() -> None:
         "rejected",
     ]
     assert by_name["conclave_revert_workflow"]["required"] == ["project_id", "version_id"]
-    assert by_name["conclave_evolve_workflow"]["properties"]["apply"]["type"] == "boolean"
-    patch = by_name["conclave_patch_config"]["properties"]
-    assert patch["workflow_evolution"]["enum"] == ["off", "suggest", "auto"]
+    assert by_name["conclave_list_workflow_proposals"]["properties"]["flow"]["type"] == "string"
+    reviews = by_name["conclave_list_flow_reviews"]
+    assert reviews["required"] == ["project_id"]
+    assert set(reviews["properties"]) == {"project_id", "flow", "proposal_id", "limit"}
+    assert "conclave_evolve_workflow" not in by_name
+    assert "workflow_evolution" not in by_name["conclave_patch_config"]["properties"]
     for name in (
         "conclave_patch_config",
         "conclave_set_workflow",
@@ -939,7 +831,6 @@ def test_mcp_exposes_the_history_tools_and_their_enums() -> None:
         "conclave_workflow_remove_node",
         "conclave_workflow_upsert_edge",
         "conclave_workflow_remove_edge",
-        "conclave_evolve_workflow",
         "conclave_revert_workflow",
         "conclave_decide_workflow_proposal",
     ):
@@ -1046,38 +937,38 @@ async def test_an_mcp_graph_edit_racing_a_rest_put_ends_in_a_serial_outcome(
     assert edit_then_put or put_then_edit, final
 
 
-async def test_an_mcp_graph_edit_racing_an_evolver_apply_ends_in_a_serial_outcome(
+async def test_an_mcp_graph_edit_racing_a_proposal_approval_ends_in_a_serial_outcome(
     client: httpx.AsyncClient,
     daemon: Daemon,
     db: Database,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Backlog 7: the evolver compared and applied without the graph edit lock, so an apply
-    between an MCP edit's read and its save answered "evolved" and was undone by that save.
-    Whole graphs are compared: the grow flips ``optional`` flags and edges, not node ids."""
+    """Approving a proposal compares the live flow with the proposal's base and applies it
+    under the graph edit lock, so an approval between an MCP edit's read and its save is never
+    undone by that save. Whole graphs are compared: the change flips ``optional`` flags and
+    edges, not node ids."""
     project = await _project(db, tmp_path)
     g0 = (await _live(client, project.id))["workflow"]
+    proposal = await _propose(db, client, project.id)
     edit, release = await _edit_stopped_after_its_read(daemon, project.id, monkeypatch)
-    evolve = asyncio.create_task(
-        client.post(
-            f"/api/projects/{project.id}/workflow/evolve",
-            json={"task_failed": True, "apply": True},
-        )
+    approve = asyncio.create_task(
+        client.post(f"/api/projects/{project.id}/workflow/proposals/{proposal['id']}/approve")
     )
-    await asyncio.wait({evolve}, timeout=0.5)  # time enough for an apply that does not wait
+    await asyncio.wait({approve}, timeout=0.5)  # time enough for an approval that does not wait
     release.set()
-    evolve_resp = await evolve
+    approve_resp = await approve
     is_error, payload = await edit
 
     assert is_error is False, payload
     final = (await _live(client, project.id))["workflow"]
     assert _has_node(final, "sec-x")  # the edit lands in either order
-    if evolve_resp.status_code == 409:  # the edit, then the apply: refused as stale
+    if approve_resp.status_code == 409:  # the edit, then the approval: refused as stale
         assert _without_node(final, "sec-x") == g0
-    else:  # the apply, then the edit
-        assert evolve_resp.status_code == 200, evolve_resp.text
-        body = evolve_resp.json()
-        assert body["evolved"] is True
-        assert body["workflow"] != g0
-        assert _without_node(final, "sec-x") == body["workflow"]
+        assert [p["id"] for p in await _proposals(client, project.id, state="pending")] == [
+            proposal["id"]
+        ]
+    else:  # the approval, then the edit
+        assert approve_resp.status_code == 200, approve_resp.text
+        assert approve_resp.json()["workflow"] == proposal["proposed_graph"]
+        assert _without_node(final, "sec-x") == proposal["proposed_graph"]

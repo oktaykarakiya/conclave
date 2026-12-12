@@ -67,6 +67,11 @@ export const NODE_KIND_COLORS: Record<string, { border: string; badge: string; d
     badge: "bg-amber-950/80 text-amber-300 border-amber-800/60",
     dot: "bg-amber-400",
   },
+  flow_review: {
+    border: "border-fuchsia-500/50",
+    badge: "bg-fuchsia-950/80 text-fuchsia-300 border-fuchsia-800/60",
+    dot: "bg-fuchsia-400",
+  },
 };
 
 /** Shared minimalist text-input class. */

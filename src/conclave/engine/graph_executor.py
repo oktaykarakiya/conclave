@@ -116,6 +116,18 @@ def review_triggered_by(nodes: list[WorkflowNode], diff: str) -> dict[str, list[
     return out
 
 
+def flow_review_node(config: ConclaveConfig) -> WorkflowNode | None:
+    """The flow's enabled flow review step, if it has one (the flow as drawn)."""
+    return next(
+        (
+            n
+            for n in resolve_workflow(config).nodes
+            if n.kind == NodeKind.flow_review and n.enabled
+        ),
+        None,
+    )
+
+
 def derive_post_gate_nodes(config: ConclaveConfig) -> list[WorkflowNode]:
     """Return enabled custom/stage nodes wired after the green-gate (e.g. 'submitter')."""
     if config.workflow is None:
@@ -126,7 +138,7 @@ def derive_post_gate_nodes(config: ConclaveConfig) -> list[WorkflowNode]:
         return []
     selected: list[WorkflowNode] = []
     for node in workflow.nodes:
-        if not node.enabled or node.kind in (NodeKind.gate, NodeKind.merge):
+        if not node.enabled or node.kind in (NodeKind.gate, NodeKind.merge, NodeKind.flow_review):
             continue
         has_incoming_from_gate = any(
             edge.target == node.id

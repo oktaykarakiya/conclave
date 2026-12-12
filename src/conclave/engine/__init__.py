@@ -16,6 +16,7 @@ from .gitio import run_git, run_shell
 from .graph_executor import (
     derive_planner_nodes,
     derive_review_nodes,
+    flow_review_node,
     is_parallel_review,
     resolve_workflow,
     review_triggered_by,
@@ -37,7 +38,6 @@ from .test_integrity import (
     modified_or_deleted_tests,
 )
 from .verdict import ParsedVerdict, check_grounding, parse_verdict
-from .workflow_evolver import evolve_project_workflow
 from .worktree import WorktreeError, WorktreeManager
 
 __all__ = [
@@ -66,7 +66,7 @@ __all__ = [
     "derive_planner_nodes",
     "derive_review_nodes",
     "discover_bug",
-    "evolve_project_workflow",
+    "flow_review_node",
     "get_agent_pipeline",
     "ingest_coverage",
     "integrity_findings",

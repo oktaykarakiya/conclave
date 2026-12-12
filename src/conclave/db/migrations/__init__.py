@@ -902,6 +902,66 @@ async def _conclave_dir_off_for_existing(conn: Any) -> None:
         )
 
 
+# Migration 23 — the flow review: a flow's last step proposes changes per flow (named flows
+# too), and every run is recorded; the rule-based evolver and its setting are gone (a data step
+# removes experimental.workflow_evolution from every stored config, see _without_evolver).
+_SQL_023 = """
+ALTER TABLE workflow_proposals ADD COLUMN flow TEXT NOT NULL DEFAULT 'main';
+CREATE INDEX idx_workflow_proposals_flow ON workflow_proposals(project_id, flow, state);
+
+CREATE TABLE flow_reviews (
+  id           TEXT PRIMARY KEY,
+  project_id   TEXT NOT NULL,
+  flow         TEXT NOT NULL,
+  task_id      TEXT,
+  created_at   TEXT NOT NULL,
+  outcome      TEXT NOT NULL,
+  summary      TEXT NOT NULL DEFAULT '',
+  detail_json  TEXT NOT NULL DEFAULT '{}',
+  proposal_id  TEXT,
+  FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+);
+CREATE INDEX idx_flow_reviews_project ON flow_reviews(project_id, flow, created_at);
+
+INSERT OR IGNORE INTO pending_data_migrations(version) VALUES (23);
+"""
+
+
+def _v23_without_evolution(layer: dict[str, Any]) -> bool:
+    """Remove ``experimental.workflow_evolution`` from one stored config layer, and the
+    ``experimental`` section when that leaves it empty; whether anything changed."""
+    experimental = layer.get("experimental")
+    if not isinstance(experimental, dict) or "workflow_evolution" not in experimental:
+        return False
+    del experimental["workflow_evolution"]
+    if not experimental:
+        del layer["experimental"]
+    return True
+
+
+async def _without_evolver(conn: Any) -> None:
+    """v23: the rule-based workflow evolver is gone, so its setting
+    (``experimental.workflow_evolution``) is removed from each project's stored config and from
+    every config preset, for them to load under ``extra="forbid"``. Idempotent."""
+    cur = await conn.execute("SELECT id, config_json FROM projects")
+    for row in list(await cur.fetchall()):
+        layer = _json_object(row["config_json"])
+        if layer is not None and _v23_without_evolution(layer):
+            await conn.execute(
+                "UPDATE projects SET config_json = ? WHERE id = ?", (json.dumps(layer), row["id"])
+            )
+    cur = await conn.execute(
+        "SELECT id, payload_json FROM store_items WHERE kind = 'config_preset'"
+    )
+    for row in list(await cur.fetchall()):
+        payload = _json_object(row["payload_json"])
+        if payload is not None and _v23_without_evolution(payload):
+            await conn.execute(
+                "UPDATE store_items SET payload_json = ? WHERE id = ?",
+                (json.dumps(payload), row["id"]),
+            )
+
+
 MIGRATIONS: list[Migration] = [
     Migration(version=1, name="initial_schema", sql=_SQL_001),
     Migration(version=2, name="add_ai_enriched_to_repo_knowledge", sql=_SQL_002),
@@ -950,4 +1010,5 @@ MIGRATIONS: list[Migration] = [
         sql=_SQL_022,
         run=_conclave_dir_off_for_existing,
     ),
+    Migration(version=23, name="flow_review", sql=_SQL_023, run=_without_evolver),
 ]

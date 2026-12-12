@@ -31,21 +31,25 @@ from ..config import (
     resolve_agent,
     resolve_project_config,
 )
+from ..config.triggers import change_set_from_diff
 from ..db import CheckpointStatus, Database, Project, Task, TaskState
 from ..db import repositories as repo
 from ..events import EventBus, EventType, build_notification_sink
-from ..flows import MAIN_FLOW, FlowError, flow_name_of, with_flow
+from ..flows import FlowError, flow_name_of, with_flow
 from ..knowledge import propose_lessons
 from ..providers import AgentResult, Provider, QuotaGate, WaitTracker
 from ..providers.sandbox import task_sandbox
 from .baseline import build_baseline_preamble
 from .context_limits import BulkBlock, BulkLimit, FitResult, fit_block, resolve_bulk_limit
+from .flow_changes import is_quality_failure
+from .flow_review import REVIEW_PATHS_KEPT, run_flow_review
 from .gate import GateResult, apply_quarantine, run_tests
 from .gitio import run_git, run_shell
 from .graph_executor import (
     derive_planner_nodes,
     derive_post_gate_nodes,
     derive_review_nodes,
+    flow_review_node,
     is_parallel_review,
     is_pass_through_review,
     resolve_workflow,
@@ -60,7 +64,6 @@ from .test_integrity import (
     integrity_prompt_section,
 )
 from .verdict import ParsedVerdict, check_grounding, parse_verdict
-from .workflow_evolver import evolve_project_workflow
 from .worktree import WorktreeManager
 
 # A single reviewer dispatch can transiently return empty/non-ok (provider hiccup).
@@ -876,7 +879,7 @@ class Orchestrator:
         # transitions the task to failed, cleans the worktree, and lets the worker
         # continue with the next task — never stranding a task in_progress or leaking
         # a worktree.
-        gate_failed_after_review = False
+        rules: ProjectRules | None = None  # read once per task, below
         try:
             _, sha = await run_git(worktree, "rev-parse", "HEAD")
             base_head_sha = sha.strip()
@@ -1060,7 +1063,6 @@ class Orchestrator:
             attempts = max(0, resumed_attempt - 1) if resumed_attempt is not None else 0
             failed = False
             timed_out = False
-            gate_failed_after_review = False
             # Test-integrity findings of the last checked attempt, and the mode they ran under.
             integrity: list[IntegrityFinding] = []
             integrity_mode = "off"
@@ -1679,7 +1681,6 @@ class Orchestrator:
                             )
                             break  # infra failure — abort the attempt
                         elif gate_mark == "real":
-                            gate_failed_after_review = True
                             await repo.save_task_checkpoint(
                                 self._db,
                                 task_id=task.id,
@@ -1885,20 +1886,46 @@ class Orchestrator:
                 f"unhandled exception processing task {task.id}",
             )
         finally:
-            # experimental.workflow_evolution decides: off skips this, suggest (default) stores a
-            # proposal, auto applies the change as a workflow version. It evolves the main flow,
-            # so a task that ran a named flow does not feed it.
-            with contextlib.suppress(Exception):
-                if flow == MAIN_FLOW:
-                    await evolve_project_workflow(
-                        self._db,
-                        self._bus,
-                        project.id,
-                        task_id=task.id,
-                        gate_failed_after_review=gate_failed_after_review,
-                        automatic=True,
-                    )
+            # The flow's last step, when it has one: is the flow still right for this work?
+            # Its proposals wait for the user. Best-effort: it never changes the task's outcome.
+            if flow_refusal is None:
+                await self._maybe_review_flow(project, config, flow, task.id, repo_path, rules)
             await self._task_housekeeping(project.id, task.id, config)
+
+    async def _maybe_review_flow(
+        self,
+        project: Project,
+        config: ConclaveConfig,
+        flow: str,
+        task_id: str,
+        repo_path: Path,
+        rules: ProjectRules | None,
+    ) -> None:
+        """Run the flow's review step after a finished task: one that is done, or that failed
+        on quality after its attempts (not a cancel, nor a failure no flow could prevent). It
+        runs in the project's checkout, read-only, and is wholly best-effort."""
+        node = flow_review_node(config)
+        if node is None:
+            return
+        try:
+            task = await repo.get_task(self._db, task_id)
+            if task is None:
+                return
+            if task.state != TaskState.done and not await is_quality_failure(self._db, task):
+                return
+            runner = AgentRunner(
+                self._db, self._bus, self._provider, project.id, config,
+                quota_gate=self._quota_gate, home=self._home,
+            )
+            # The rule files the task read (once per task), as every dispatch of it gets them,
+            # less the notes on the task's worktree, which is gone by now.
+            await run_flow_review(
+                self._db, self._bus, runner,
+                project=project, config=config, flow=flow, task=task, node=node, cwd=repo_path,
+                rules=replace(rules, extra="") if rules is not None else None,
+            )
+        except Exception:
+            logger.warning("flow review failed after task %s", task_id, exc_info=True)
 
     async def _task_housekeeping(
         self, project_id: str, task_id: str, config: ConclaveConfig
@@ -2661,6 +2688,13 @@ class Orchestrator:
         pipeline = [n.agent or n.id for n in review_nodes]
         # Why each optional reviewer runs: the trigger that matched and the path or size.
         triggered_by = review_triggered_by(review_nodes, effective_diff)
+        # What the review saw, kept on its checkpoint whatever it concludes: the flow review
+        # reads it as evidence (engine/flow_review.py).
+        seen = {
+            "pipeline": pipeline,
+            "triggered_by": triggered_by,
+            "paths": list(change_set_from_diff(effective_diff).paths[:REVIEW_PATHS_KEPT]),
+        }
         await self._bus.emit(
             type=EventType.pipeline_derived, project_id=project_id, task_id=task.id,
             payload={"pipeline": pipeline, "triggered_by": triggered_by},
@@ -2671,7 +2705,7 @@ class Orchestrator:
             node_id="review",
             attempt=attempt,
             status=CheckpointStatus.running,
-            artifact={"pipeline": pipeline, "triggered_by": triggered_by},
+            artifact=seen,
         )
         await self._bus.emit(
             type=EventType.node_started,
@@ -2828,7 +2862,7 @@ class Orchestrator:
                     node_id="review",
                     attempt=attempt,
                     status=CheckpointStatus.failed,
-                    artifact={"passes": passes, "pipeline": pipeline},
+                    artifact={**seen, "passes": passes},
                 )
                 await self._bus.emit(
                     type=EventType.node_completed,
@@ -2934,7 +2968,7 @@ class Orchestrator:
                             node_id="review",
                             attempt=attempt,
                             status=CheckpointStatus.failed,
-                            artifact={"passes": passes, "pipeline": pipeline},
+                            artifact={**seen, "passes": passes},
                         )
                         await self._bus.emit(
                             type=EventType.node_completed,
@@ -2969,7 +3003,7 @@ class Orchestrator:
                 node_id="review",
                 attempt=attempt,
                 status=CheckpointStatus.failed,
-                artifact={"passes": passes, "pipeline": pipeline},
+                artifact={**seen, "passes": passes},
             )
             await self._bus.emit(
                 type=EventType.node_completed,
@@ -3012,11 +3046,7 @@ class Orchestrator:
             node_id="review",
             attempt=attempt,
             status=CheckpointStatus.completed,
-            artifact={
-                "passes": passes,
-                "failures": len(failures),
-                "pipeline": pipeline,
-            },
+            artifact={**seen, "passes": passes, "failures": len(failures)},
         )
         await self._bus.emit(
             type=EventType.node_completed,
@@ -3323,7 +3353,7 @@ class Orchestrator:
         # One transaction: fail the task, record why, and block its descendants together so
         # a crash can't leave the task failed while children stay claimable. Announce only
         # once the transition is durably committed. The workflow evolver reads the summary's
-        # "failed (<reason>) after" prefix (workflow_evolver._ATTEMPTS_RAN_OUT).
+        # "failed (<reason>) after" prefix (flow_changes._ATTEMPTS_RAN_OUT).
         blocked = await repo.finalize_task(
             self._db, task.id, state=TaskState.failed,
             result_summary=f"failed ({reason}) after {attempts} attempt(s){note}",

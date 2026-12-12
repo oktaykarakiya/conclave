@@ -70,6 +70,10 @@ class NodeKind(StrEnum):
     gate = "gate"
     merge = "merge"
     custom = "custom"
+    # The flow's last step: after each finished task it reasons whether the flow should stay as
+    # it is, grow, shrink or is missing something, and proposes a change for the user to decide
+    # (engine/flow_review.py). At most one per flow; never optional, no triggers.
+    flow_review = "flow_review"
 
 
 class EdgeCondition(StrEnum):
@@ -170,6 +174,15 @@ class WorkflowNode(BaseModel):
     def _triggers(cls, value: object) -> object:
         return normalize_triggers(value)
 
+    @model_validator(mode="after")
+    def _flow_review_runs_always(self) -> Self:
+        if self.kind == NodeKind.flow_review and (self.optional or self.triggers):
+            raise ValueError(
+                "a flow review runs after every finished task: it is never optional and has "
+                "no triggers"
+            )
+        return self
+
     @field_validator("model")
     @classmethod
     def _check_model(cls, value: str | None) -> str | None:
@@ -231,6 +244,8 @@ class WorkflowGraph(BaseModel):
             if node.id in node_ids:
                 raise ValueError(f"duplicate node id: {node.id!r}")
             node_ids.add(node.id)
+        if sum(1 for n in self.nodes if n.kind == NodeKind.flow_review) > 1:
+            raise ValueError("a flow has at most one flow review step")
 
         adj: dict[str, list[str]] = {nid: [] for nid in node_ids}
         for edge in self.edges:
@@ -276,7 +291,40 @@ _AGENT_LABELS: dict[str, str] = {
     "test-architect": "Test Architect",
     "pm": "Product Manager",
     "architect-as-planner": "Architect (Planner)",
+    "flow-reviewer": "Flow Review",
 }
+
+FLOW_REVIEWER = "flow-reviewer"
+
+
+def with_flow_review(graph: WorkflowGraph) -> WorkflowGraph:
+    """*graph* ending in a flow review step (after its merge step, else its gate), unless it
+    has one: how the built-in flows end."""
+    if any(n.kind == NodeKind.flow_review for n in graph.nodes):
+        return graph
+    last = next((n for n in graph.nodes if n.kind == NodeKind.merge), None) or next(
+        (n for n in graph.nodes if n.kind == NodeKind.gate), None
+    )
+    node = WorkflowNode(
+        id="flow-review",
+        label="Flow Review",
+        kind=NodeKind.flow_review,
+        agent=FLOW_REVIEWER,
+        position_x=(last.position_x + 240.0) if last else 1320.0,
+        position_y=last.position_y if last else 220.0,
+    )
+    edges = list(graph.edges)
+    if last is not None:
+        edges.append(
+            WorkflowEdge(
+                id=f"e-{last.id}-flow-review",
+                source=last.id,
+                target=node.id,
+                condition=EdgeCondition.always,
+                label="after the task",
+            )
+        )
+    return graph.model_copy(update={"nodes": [*graph.nodes, node], "edges": edges})
 
 
 def _agent_label(name: str) -> str:
@@ -451,13 +499,18 @@ def build_default_workflow(
         ]
     )
 
-    return WorkflowGraph(
-        name="Standard Conclave",
-        description="Plan -> Develop -> Grounded Multi-Agent Review -> Green Gate -> Merge",
-        template_id="standard",
-        parallel_reviewers=parallel_reviewers,
-        nodes=nodes,
-        edges=edges,
+    return with_flow_review(
+        WorkflowGraph(
+            name="Standard Conclave",
+            description=(
+                "Plan -> Develop -> Grounded Multi-Agent Review -> Green Gate -> Merge -> "
+                "Flow Review"
+            ),
+            template_id="standard",
+            parallel_reviewers=parallel_reviewers,
+            nodes=nodes,
+            edges=edges,
+        )
     )
 
 
@@ -784,7 +837,7 @@ def workflow_templates(policy: AgentsPolicy | None = None) -> dict[str, Workflow
     """Return the built-in workflow presets keyed by ``template_id``."""
     return {
         "standard": build_default_workflow(policy),
-        "fast_track": _build_fast_track(),
-        "tdd_loop": _build_tdd_loop(),
-        "deep_audit": _build_deep_audit(),
+        "fast_track": with_flow_review(_build_fast_track()),
+        "tdd_loop": with_flow_review(_build_tdd_loop()),
+        "deep_audit": with_flow_review(_build_deep_audit()),
     }

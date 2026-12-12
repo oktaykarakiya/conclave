@@ -885,9 +885,10 @@ class WorkflowVersion(BaseModel):
 
 
 class WorkflowProposal(BaseModel):
-    """A workflow change the evolver suggests, waiting for a person to approve or reject it.
+    """A change to one flow that its flow review proposes, waiting for the user to approve or
+    reject it (never a pilot on its own).
 
-    ``base_graph`` is the active graph the change was computed from; approving applies
+    ``base_graph`` is the flow's graph the change was computed from; approving applies
     ``proposed_graph`` only while the live graph still equals it.
     """
 
@@ -895,6 +896,7 @@ class WorkflowProposal(BaseModel):
 
     id: str
     project_id: str
+    flow: str = "main"
     created_at: str
     state: WorkflowProposalState = WorkflowProposalState.pending
     reason: dict[str, Any] = Field(default_factory=dict)
@@ -910,6 +912,7 @@ class WorkflowProposal(BaseModel):
         return cls(
             id=row["id"],
             project_id=row["project_id"],
+            flow=row["flow"],
             created_at=row["created_at"],
             # An unknown state must never read as pending, or it could be approved.
             state=_enum(WorkflowProposalState, row["state"], WorkflowProposalState.rejected),
@@ -919,6 +922,50 @@ class WorkflowProposal(BaseModel):
             decided_at=row["decided_at"],
             decision_reason=row["decision_reason"],
             version_id=row["version_id"],
+        )
+
+
+class FlowReviewOutcome(StrEnum):
+    """What one run of a flow review concluded."""
+
+    keep = "keep"  # the flow stays as it is
+    proposed = "proposed"  # it stored a proposal for the user
+    noted = "noted"  # a proposal of this flow waits: it assessed that one, proposed nothing
+    suppressed = "suppressed"  # its change is one the user rejected on this graph
+    unreadable = "unreadable"  # its answer was not the JSON asked for
+    failed = "failed"  # the dispatch failed
+
+
+class FlowReview(BaseModel):
+    """One run of a flow's review step after a finished task. ``detail`` holds what it saw and
+    said: ``evidence``, ``changes`` (applied to the proposal), ``dropped`` (refused, with why),
+    ``missing`` and, while a proposal waits, ``assessment`` of it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    project_id: str
+    flow: str
+    task_id: str | None = None
+    created_at: str
+    outcome: FlowReviewOutcome
+    summary: str = ""
+    detail: dict[str, Any] = Field(default_factory=dict)
+    proposal_id: str | None = None
+
+    @classmethod
+    def from_row(cls, row: Any) -> FlowReview:
+        detail = _loads(row["detail_json"], {})
+        return cls(
+            id=row["id"],
+            project_id=row["project_id"],
+            flow=row["flow"],
+            task_id=row["task_id"],
+            created_at=row["created_at"],
+            outcome=_enum(FlowReviewOutcome, row["outcome"], FlowReviewOutcome.failed),
+            summary=row["summary"],
+            detail=detail if isinstance(detail, dict) else {},
+            proposal_id=row["proposal_id"],
         )
 
 

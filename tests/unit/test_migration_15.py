@@ -46,8 +46,13 @@ def _old_graph(*, model: str | None = _FOREIGN) -> dict[str, Any]:
     graph["nodes"][0]["model"] = model
     graph["nodes"][0]["cli_agent"] = "build"
     graph["nodes"][0]["thinking"] = True
-    graph["nodes"][-1]["pure"] = False
+    _merge_node(graph)["pure"] = False
     return graph
+
+
+def _merge_node(graph: dict[str, Any]) -> dict[str, Any]:
+    merge: dict[str, Any] = next(n for n in graph["nodes"] if n["id"] == "merge")
+    return merge
 
 
 def _new_graph() -> dict[str, Any]:
@@ -390,9 +395,9 @@ async def test_each_changed_row_is_logged_with_the_keys_removed_and_no_other_val
 
 def test_the_old_graph_fixture_holds_what_the_old_models_dumped() -> None:
     graph = _old_graph()
-    first, last = graph["nodes"][0], graph["nodes"][-1]
-    assert (first["id"], last["id"]) == ("developer", "merge")
-    assert {"cli_agent", "thinking"} <= first.keys() and "pure" in last
+    first, merge = graph["nodes"][0], _merge_node(graph)
+    assert first["id"] == "developer"
+    assert {"cli_agent", "thinking"} <= first.keys() and "pure" in merge
     # Unmigrated, it does not load: the reason every stored graph must be cleaned.
     with pytest.raises(ValueError):
         WorkflowGraph.model_validate(copy.deepcopy(graph))

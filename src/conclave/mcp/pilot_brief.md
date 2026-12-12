@@ -14,6 +14,9 @@ full guide once per session before acting.
   `execution.baseline_test_command`) and verify it passes on the target branch first.
 - A change that deletes, removes or skips existing tests is flagged to the reviewers and, by
   default, never auto-merged: read its diff before `conclave_merge_task`.
+- A flow change a flow review proposes is the user's call, never yours: when
+  `conclave_get_project_status` shows `awaiting_user.flow_proposals`, tell the user what it
+  changes and why, wait, and relay their answer (`conclave_decide_workflow_proposal`).
 - Specs decide quality: precise, testable requests beat clever models.
 - Verify, don't assume: check each `agent.result`'s `model_reported` against the model you
   configured, and check the merged result yourself when it matters.

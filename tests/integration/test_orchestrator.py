@@ -934,8 +934,9 @@ async def test_the_fake_reads_the_post_mortem_without_seeded_personas(
 
     assert provider.post_mortem_calls == 1
     roles = [FakeProvider.role_of(p) for p in provider.prompts]
-    assert roles[-1] == "postmortem"
-    assert "You are the postmortem agent of" in provider.prompts[-1]
+    # The flow's last step reviews it after the task failed on quality (a red gate).
+    assert roles[-2:] == ["postmortem", "flow_review"]
+    assert "You are the postmortem agent of" in provider.prompts[-2]
     # Two developer attempts (the second one a fix-up of the red gate), and nothing else.
     assert [r for r in roles if r in ("developer", "fixup")] == ["developer", "fixup"]
 
@@ -3129,8 +3130,10 @@ async def test_concurrent_tasks_of_two_projects_get_their_own_venv_guidance(
         release_a.touch()
         assert await running_a is True
 
-    prompts_a = [p for p in provider.prompts if "task A:" in p]
-    prompts_b = [p for p in provider.prompts if "task B:" in p]
+    # The worktree dispatches (the flow review after each task runs in the project's checkout).
+    in_worktree = [p for p in provider.prompts if FakeProvider.role_of(p) != "flow_review"]
+    prompts_a = [p for p in in_worktree if "task A:" in p]
+    prompts_b = [p for p in in_worktree if "task B:" in p]
     assert prompts_a and prompts_b
     assert all("Worktree environment (MANDATORY)" in p for p in prompts_b)
     assert not any("Worktree environment (MANDATORY)" in p for p in prompts_a)

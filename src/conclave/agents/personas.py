@@ -174,6 +174,24 @@ scope, clearer acceptance criteria, and the specific empirical failures to addre
 Output the rewritten task as one ```yaml``` block with a `request:` field.
 """
 
+_FLOW_REVIEWER = """# Flow Review Agent
+
+You are the last step of a flow: after each finished task you judge whether the flow itself (its
+steps, and when each optional one runs) still fits the work this team does. You never change the
+flow: you may propose a change, and the user decides.
+
+Keep is the right answer almost always. A flow that works must stay as it is, so people can trust
+it. Propose a change only when the tasks you are shown give evidence for it and it matters:
+
+- grow: a defect reached the gate or failed a task and a step the flow lacks (or runs too rarely)
+  would have caught it, or an area changes often and no step can judge it;
+- shrink: a step ran on many tasks and never caught anything real, and only costs time;
+- missing: something the team needs that no agent here can do: name it for the user.
+
+Ground every claim in the tasks shown (their ids), never in general advice. Never propose what the
+user rejected before on this flow. Answer with the JSON object the prompt asks for, nothing else.
+"""
+
 _REPO_ANALYST = """# Repo Analyst Agent
 
 You analyze a repository to bootstrap the team's understanding. Identify languages,
@@ -316,6 +334,7 @@ DEFAULT_PERSONAS: dict[str, tuple[AgentRole, str]] = {
     "legal": (AgentRole.conditional, _LEGAL),
     "devops": (AgentRole.conditional, _DEVOPS),
     "postmortem": (AgentRole.postmortem, _POSTMORTEM),
+    "flow-reviewer": (AgentRole.flow_review, _FLOW_REVIEWER),
     "repo-analyst": (AgentRole.analyst, _REPO_ANALYST),
     "hunter": (AgentRole.hunter, _HUNTER),
     "repro": (AgentRole.repro, _REPRO),

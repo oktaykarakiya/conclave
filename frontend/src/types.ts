@@ -156,7 +156,8 @@ export type NodeKind =
   | "reviewer"
   | "gate"
   | "merge"
-  | "custom";
+  | "custom"
+  | "flow_review";
 
 export type EdgeCondition =
   | "always"
@@ -230,8 +231,25 @@ export interface WorkflowVersion {
 
 export type WorkflowProposalState = "pending" | "approved" | "rejected";
 
-/** Why the evolver proposes a change, with the evidence it used. */
+/** Something a flow review says the team lacks, which no agent of the project does. */
+export interface FlowMissing {
+  what: string;
+  reason: string;
+}
+
+/** A change a flow review asked for that Conclave refused, and why. */
+export interface FlowDropped {
+  change: Record<string, unknown>;
+  why: string;
+}
+
+/** Why a flow review proposes a change, with its evidence. (Proposals of the removed evolver
+ * carry action, promoted/demoted agents and the like instead.) */
 export interface WorkflowProposalReason {
+  evidence?: string[];
+  missing?: FlowMissing[];
+  dropped?: FlowDropped[];
+  tasks_seen?: number;
   action?: string;
   summary?: string;
   changes?: string[];
@@ -245,10 +263,13 @@ export interface WorkflowProposalReason {
   note?: string;
 }
 
-/** A workflow change the evolver suggests, computed from `base_graph`. */
+/** A change to one flow that its flow review proposes, computed from `base_graph`: the user's
+ * decision. */
 export interface WorkflowProposal {
   id: string;
   project_id: string;
+  /** The flow it changes: "main" or a named flow. */
+  flow: string;
   created_at: string;
   state: WorkflowProposalState;
   reason: WorkflowProposalReason;
@@ -451,4 +472,36 @@ export interface SqlQueryResult {
   columns: string[];
   rows: Record<string, unknown>[];
   row_count: number;
+}
+
+/** What one run of a flow review concluded. */
+export type FlowReviewOutcome =
+  | "keep"
+  | "proposed"
+  | "noted"
+  | "suppressed"
+  | "unreadable"
+  | "failed";
+
+/** One run of a flow's review step after a finished task. */
+export interface FlowReview {
+  id: string;
+  project_id: string;
+  flow: string;
+  task_id: string | null;
+  created_at: string;
+  outcome: FlowReviewOutcome;
+  summary: string;
+  detail: {
+    tasks_seen?: number;
+    evidence?: string[];
+    changes?: string[];
+    dropped?: FlowDropped[];
+    missing?: FlowMissing[];
+    /** While a proposal waits: whether this run's task supports it. */
+    assessment?: "supports" | "contradicts" | "neutral";
+    answer?: string;
+  };
+  /** The proposal it made, or the waiting one it assessed. */
+  proposal_id: string | null;
 }

@@ -22,9 +22,11 @@ import pytest_asyncio
 from fake_provider import FakeProvider
 from httpx import ASGITransport
 
-from conclave.db import BugStatus, Database, TaskState
+from conclave.config import WorkflowGraph
+from conclave.db import BugStatus, Database, FlowReviewOutcome, TaskState
 from conclave.db import repositories as repo
 from conclave.engine import run_git
+from conclave.engine.flow_changes import describe_workflow_changes, ensure_reviewer_node
 from conclave.runtime import Daemon
 from conclave.web import create_app
 
@@ -365,6 +367,18 @@ _UNKNOWN_ID_CASES: list[tuple[str, str, str, dict[str, Any]]] = [
     ("DELETE", "/api/projects/nope", "conclave_detach_project", {"project_id": "nope"}),
     ("POST", "/api/projects/nope/pause", "conclave_pause_project", {"project_id": "nope"}),
     ("POST", "/api/projects/nope/resume", "conclave_resume_project", {"project_id": "nope"}),
+    (
+        "GET",
+        "/api/projects/nope/workflow/proposals",
+        "conclave_list_workflow_proposals",
+        {"project_id": "nope"},
+    ),
+    (
+        "GET",
+        "/api/projects/nope/flow-reviews",
+        "conclave_list_flow_reviews",
+        {"project_id": "nope"},
+    ),
 ]
 
 
@@ -518,7 +532,6 @@ async def test_tools_list_describes_the_new_tools_and_the_compact_flags(
         "conclave_get_task": ["include_checkpoints", "include_evidence"],
         "conclave_decide_workflow_proposal": ["include_graphs"],
         "conclave_revert_workflow": ["include_graphs"],
-        "conclave_evolve_workflow": ["include_graphs"],
     }
     for name, names in flags.items():
         props = tools[name]["inputSchema"]["properties"]
@@ -604,8 +617,9 @@ async def test_project_tools_leave_the_stored_config_out_by_default(
     assert await _tool(client, "conclave_list_projects", {"include_config": True}) == rest_rows
 
     status = await _tool(client, "conclave_get_project_status", {"project_id": pid})
-    assert set(status) == {"project", "paused", "mode", "usage"}
+    assert set(status) == {"project", "paused", "mode", "usage", "awaiting_user"}
     assert status["project"] == summary
+    assert status["awaiting_user"] == {"flow_proposals": []}  # nothing waits for the user
     full_status = await _tool(
         client, "conclave_get_project_status", {"project_id": pid, "include_config": True}
     )
@@ -650,32 +664,48 @@ async def test_workflow_decisions_leave_graphs_out_by_default(
         found: dict[str, Any] = row
         return found
 
-    async def evolve(pid: str, **flags: Any) -> dict[str, Any]:
-        """A manual evolve after a failed task: a grow proposal in the default suggest mode."""
-        outcome: dict[str, Any] = await _tool(
-            client, "conclave_evolve_workflow", {"project_id": pid, "task_failed": True, **flags}
+    async def propose(pid: str) -> dict[str, Any]:
+        """A pending proposal of the main flow, as a flow review stores it: the live graph with
+        the devops reviewer running on every task."""
+        base = (await _rest(client, f"/api/projects/{pid}/workflow"))["workflow"]
+        graph = WorkflowGraph.model_validate(base)
+        nodes, edges = list(graph.nodes), list(graph.edges)
+        assert ensure_reviewer_node(nodes, edges, "devops", optional=False)
+        proposed = WorkflowGraph.model_validate(
+            {**base, "nodes": [n.model_dump(mode="json") for n in nodes],
+             "edges": [e.model_dump(mode="json") for e in edges]}
         )
-        return outcome
+        stored, created = await repo.add_workflow_proposal(
+            db,
+            project_id=pid,
+            reason={
+                "summary": "review every task for deployment risk",
+                "changes": ["Run devops on every task"],
+                "graph_changes": describe_workflow_changes(graph, proposed),
+            },
+            proposed_graph=proposed.model_dump(mode="json"),
+            base_graph=base,
+        )
+        row: dict[str, Any] = stored.model_dump(mode="json")
+        row["created"] = created
+        return row
 
-    # Evolve (suggest mode): the outcome without graphs, then with them, equal to REST's.
+    # The proposals list: the same rows over MCP and REST, of every flow or of one.
     first = await project("first")
-    evolved = await evolve(first)
-    assert evolved["mode"] == "suggest" and evolved["proposal"]["state"] == "pending"
-    assert _graphs(evolved) == 0 and '"nodes"' not in json.dumps(evolved)
-    evolved_full = await evolve(first, include_graphs=True)
-    rest_evolved = await client.post(
-        f"/api/projects/{first}/workflow/evolve", json={"task_failed": True}
-    )
-    assert rest_evolved.status_code == 200, rest_evolved.text
-    assert evolved_full == rest_evolved.json()  # the same pending proposal, not stored again
-    assert _graphs(evolved_full) == 3  # workflow, proposed_graph, base_graph
-    assert evolved == {
-        **_strip(evolved_full, "workflow"),
-        "proposal": _strip(evolved_full["proposal"], "proposed_graph", "base_graph"),
-    }
+    proposal = await propose(first)
+    assert proposal["created"] is True and proposal["state"] == "pending"
+    for args, params in (({}, {}), ({"flow": "main"}, {"flow": "main"})):
+        listed = await _tool(
+            client, "conclave_list_workflow_proposals", {"project_id": first, **args}
+        )
+        assert listed == await _rest(client, f"/api/projects/{first}/workflow/proposals", **params)
+        assert [p["id"] for p in listed] == [proposal["id"]]
+    assert await _tool(
+        client, "conclave_list_workflow_proposals", {"project_id": first, "flow": "nightly"}
+    ) == []
 
     # Approve, one line by default.
-    proposal_id = evolved["proposal"]["id"]
+    proposal_id = proposal["id"]
     approved = await _tool(
         client,
         "conclave_decide_workflow_proposal",
@@ -695,13 +725,13 @@ async def test_workflow_decisions_leave_graphs_out_by_default(
 
     # Approve with include_graphs: the full result, equal to the REST rows it changed.
     second = await project("second")
-    pending = await evolve(second)
+    pending = await propose(second)
     approved_full = await _tool(
         client,
         "conclave_decide_workflow_proposal",
         {
             "project_id": second,
-            "proposal_id": pending["proposal"]["id"],
+            "proposal_id": pending["id"],
             "decision": "approve",
             "include_graphs": True,
         },
@@ -711,18 +741,18 @@ async def test_workflow_decisions_leave_graphs_out_by_default(
         "workflow"
     ]
     assert approved_full["version"] == await latest_version(second)
-    assert approved_full["proposal"] == await proposal_row(second, pending["proposal"]["id"])
+    assert approved_full["proposal"] == await proposal_row(second, pending["id"])
     assert approved_full["is_custom"] is True
 
     # Reject: one line by default, the decided proposal with its graphs on request.
     third = await project("third")
-    pending = await evolve(third)
+    pending = await propose(third)
     rejected = await _tool(
         client,
         "conclave_decide_workflow_proposal",
-        {"project_id": third, "proposal_id": pending["proposal"]["id"], "decision": "reject"},
+        {"project_id": third, "proposal_id": pending["id"], "decision": "reject"},
     )
-    row = await proposal_row(third, pending["proposal"]["id"])
+    row = await proposal_row(third, pending["id"])
     assert rejected == {
         "decision": "reject",
         "proposal_id": row["id"],
@@ -731,28 +761,26 @@ async def test_workflow_decisions_leave_graphs_out_by_default(
         "changes": row["reason"]["changes"],
         "version_id": None,
     }
-    again = await evolve(third)
-    # The rejection stands on this workflow; the compact answer still says which one stopped it.
-    assert (again["proposal"], again["suppressed_by"]) == (None, row["id"])
-    assert "workflow" not in again
+    again = await propose(third)
+    # The rejection stands on this workflow: the same change is not stored again.
+    assert (again["id"], again["state"], again["created"]) == (row["id"], "rejected", False)
     resp = await client.put(f"/api/projects/{third}/workflow", json={"template_id": "fast_track"})
     assert resp.status_code == 200, resp.text
-    again = await evolve(third)
-    assert again["proposal"]["id"] != row["id"]  # the workflow changed, so a new one
-    assert again["suppressed_by"] is None
+    again = await propose(third)
+    assert again["created"] is True and again["id"] != row["id"]  # the workflow changed
     rejected_full = await _tool(
         client,
         "conclave_decide_workflow_proposal",
         {
             "project_id": third,
-            "proposal_id": again["proposal"]["id"],
+            "proposal_id": again["id"],
             "decision": "reject",
             "include_graphs": True,
         },
     )
     assert rejected_full == {
         "decision": "reject",
-        "proposal": await proposal_row(third, again["proposal"]["id"]),
+        "proposal": await proposal_row(third, again["id"]),
         "version": None,
     }
     assert _graphs(rejected_full) == 2  # proposed_graph, base_graph
@@ -789,6 +817,36 @@ async def test_workflow_decisions_leave_graphs_out_by_default(
         "is_custom": True,
     }
     assert _graphs(reverted_full) == 3  # workflow, graph_after, graph_before
+
+
+async def test_list_flow_reviews_returns_the_rest_endpoints_json(
+    daemon: Daemon, client: httpx.AsyncClient, db: Database, tmp_path: Path
+) -> None:
+    project = await repo.create_project(db, name="p", path=str(tmp_path), default_branch="main")
+    pid = project.id
+    task = await repo.create_task(db, project_id=pid, request="r", state=TaskState.done)
+    kept = await repo.add_flow_review(
+        db, project_id=pid, flow="main", task_id=task.id, outcome=FlowReviewOutcome.keep,
+        summary="the flow fits", detail={"tasks_seen": 1},
+    )
+    noted = await repo.add_flow_review(
+        db, project_id=pid, flow="nightly", task_id=task.id, outcome=FlowReviewOutcome.noted,
+        summary="supports it", detail={"assessment": "supports"}, proposal_id="prop-1",
+    )
+
+    for args, params, expected in (
+        ({}, {}, [noted.id, kept.id]),
+        ({"flow": "main"}, {"flow": "main"}, [kept.id]),
+        ({"proposal_id": "prop-1"}, {"proposal_id": "prop-1"}, [noted.id]),
+        ({"limit": 1}, {"limit": 1}, [noted.id]),
+        ({"flow": "other"}, {"flow": "other"}, []),
+    ):
+        listed = await _tool(client, "conclave_list_flow_reviews", {"project_id": pid, **args})
+        assert listed == await _rest(client, f"/api/projects/{pid}/flow-reviews", **params)
+        assert [r["id"] for r in listed] == expected, args
+    (row,) = await _tool(client, "conclave_list_flow_reviews", {"project_id": pid, "limit": 0})
+    assert row == noted.model_dump(mode="json")  # a limit under 1 is clamped, as elsewhere
+    assert row["outcome"] == "noted" and row["detail"] == {"assessment": "supports"}
 
 
 async def test_upsert_agent_for_an_unknown_project_is_a_tool_error(

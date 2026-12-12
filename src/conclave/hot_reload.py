@@ -79,7 +79,7 @@ _EXPLICIT_MODULE_RANKS: dict[str, tuple[int, int]] = {
     "conclave.engine.worktree": (10, 6),
     "conclave.engine.pipeline": (10, 7),
     "conclave.engine.graph_executor": (10, 8),
-    "conclave.engine.workflow_evolver": (10, 9),
+    "conclave.engine.flow_changes": (10, 9),
     "conclave.engine.compactor": (10, 10),
     "conclave.engine.project_rules": (10, 10),  # imports no engine module; runner imports it
     "conclave.engine.dispatch_profile": (10, 10),  # imports no engine module; runner imports it
@@ -90,6 +90,7 @@ _EXPLICIT_MODULE_RANKS: dict[str, tuple[int, int]] = {
     "conclave.engine.discovery": (10, 15),
     "conclave.engine.coverage_ingest": (10, 16),
     "conclave.engine.region_scheduler": (10, 17),
+    "conclave.engine.flow_review": (10, 18),  # imports runner and flow_changes
     "conclave.engine.orchestrator": (10, 80),
     "conclave.engine.task_diff": (10, 82),
     "conclave.engine.task_merge": (10, 83),

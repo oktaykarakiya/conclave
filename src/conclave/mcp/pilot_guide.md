@@ -30,14 +30,16 @@ lands. This guide is model-agnostic usage knowledge; read it once per session be
   (`loop_operation` is dropped). `pipeline_derived` (and the review checkpoint's artifact) names
   each optional reviewer that ran with the trigger and path or size that matched
   (`triggered_by`).
-- **Workflow evolution**: after each task the evolver works out how the workflow should change
-  (grow it after a quality failure, i.e. a failed review or a red test gate, or after grounded
-  catches; make quiet non-core reviewers optional after 3 clean tasks). Configuration, infra and
-  other non-quality failures teach it nothing (§8). `experimental.workflow_evolution` decides what
-  happens: `suggest` (default) stores a **proposal** that changes nothing until you approve it,
-  and a proposal you reject stands until the workflow changes; `auto` applies the change, `off`
-  skips the post-task evolution. Every change to a project's workflow, whoever makes it, is
-  recorded as a **version** with its source and reason, and can be reverted (§8).
+- **Flow review**: a flow can end in a **flow review** step (node kind `flow_review`, agent
+  `flow-reviewer`; every built-in flow ends in one). After each finished task (`done`, or failed on
+  quality after its attempts; never after a cancel or a failure no flow could prevent) it reads
+  the flow's last 10 finished tasks (what they changed, which reviewers ran and why, what each
+  caught, red gates, failures) and judges whether the flow should stay as it is (almost always),
+  grow, shrink or lacks something. A change it proposes is a **proposal of that flow for the
+  user to decide** (§8): **as a pilot, never approve or reject one yourself; tell the user and
+  wait for their answer**. Tasks keep running on the flow as it is meanwhile. Every change to the
+  main flow, whoever makes it, is recorded as a **version** with its source and reason, and can
+  be reverted (§8).
 - **Gate** = the project's `execution.baseline_test_command`, run on a baseline before work and
   again after review. Failures the baseline already had reach the planner, the developer and
   every reviewer as pre-existing, so no reviewer blames them on the task's diff. Verdicts from
@@ -516,7 +518,7 @@ raise the threshold so that only longer requests are planned. Prefer several sma
   ...` or `failed (max_iterations) after 3 attempt(s); stopped by max_iterations=1 of on_fail edge
   e-security-developer-fail (security -> developer); last: ...`, and `task.failed` has that
   `reason`. With the defaults `max_retries` is the tightest bound, so raising an edge's
-  `max_iterations` (as the evolver's grow does, up to 6) only allows more retries through it
+  `max_iterations` only allows more retries through it
   when that edge is the tightest bound, e.g. after you raise `max_retries`.
 - Typical timeline: setup + baseline test run, planner, developer, each reviewer in turn, the
   gate, commit. Poll every 15–60 s; long silences during planning or development are normal.
@@ -706,65 +708,68 @@ flows share its agents (personas, models and grants): a flow's nodes choose agen
 efforts per step as main's do. One flow is the project's **default** (`conclave_set_default_flow`;
 `main` until you choose): a task runs the flow named by `conclave_create_task(flow=...)`, else
 the default **when it runs**, so planning, bug-fixer and swarm tasks follow the default too.
-`task.started` names the flow it ran. A task on a named flow does not feed main's workflow
-evolver (its history would propose changes to a graph it never ran), and its flow cannot be
+`task.started` names the flow it ran. A task feeds only its own flow's review (§8), and its flow cannot be
 deleted while it is unfinished (nor can the default). A flow deleted under a task that had not
 started fails it (`flow_missing`). REST: `GET`/`POST /api/projects/{id}/flows`,
 `GET`/`PUT`/`DELETE /api/projects/{id}/flows/{name}`, `PUT /api/projects/{id}/default-flow`.
 
-### Workflow proposals and versions
-- `conclave_list_workflow_proposals(project_id, state: "pending")` lists what the evolver
-  suggests (a `workflow.evolution_proposed` event announces each new one): `reason.summary`,
-  `reason.changes` (one line per change), the evidence (`task_id`, `catching_reviewers`,
-  `task_failed`, `gate_failed_after_review`, `clean_streak`), the `proposed_graph` and the
-  `base_graph` it was computed from. While a proposal is pending, an identical one (the same
-  `proposed_graph` on the same `base_graph`) is not stored again. A rejection stands until the
-  workflow changes: while the live workflow is still a rejected proposal's `base_graph`, the
-  evolver does not propose that change again, after a task or on demand (nothing is stored, no
-  `workflow.evolution_proposed`). Once the workflow changes (any edit, a template, a revert, an
-  approved proposal), it may propose again, the same kind of change included. A different change
-  (another reviewer, grow instead of shrink) is proposed as usual.
-- The evolver learns only from quality failures. `task_failed` means the task ended
-  `failed (max_retries)`, `failed (review_rounds_max)`, `failed (max_iterations)` (§6) or
-  `failed (timeout)` and an attempt failed at review or at a red test gate;
-  `gate_failed_after_review` means a gate ran the tests and found them red after the review
-  passed on the same attempt. A failed gate checkpoint records its `cause` in its artifact:
-  `tests` (red tests), `infra` (`infra_timed_out` and the like), `no_test_command` or `operator`
-  (you failed it at a checkpoint); only `tests`, or no cause (a checkpoint from before causes were
-  recorded), counts. Any other failed task (`no_test_command`, a failed setup, an unhandled
-  exception, a commit or merge failure, attempts that failed only on infra gate runs or developer
-  dispatch errors) is no signal: it neither counts toward the clean streak nor breaks it.
-- `conclave_decide_workflow_proposal(project_id, proposal_id, decision, reason?)`: `approve`
-  applies the proposed graph as a `proposal` version; it is refused while the live workflow
-  differs from `base_graph`, so reject that proposal and run `conclave_evolve_workflow` for a
-  fresh one. `reject` records the decision and leaves the workflow alone. It answers in one
-  line: `decision`, `proposal_id`, `state`, `summary`, `changes` and `version_id` (the version
-  an approval created, `null` on reject); `include_graphs: true` returns the decided proposal and
-  the version with their graphs instead, and on approve the live `workflow` and `is_custom`.
-- `conclave_evolve_workflow(project_id, task_id?)` runs evolution on demand: in `suggest` mode it
-  stores and returns a `proposal`, in `auto` mode it applies the change (an `evolver` version),
-  in `off` mode it only previews; `apply: true` applies the change at once as your decision (an
-  `operator` version). In `suggest` mode, a change you rejected on the same workflow is not
-  stored again: `proposal` is `null` and `suppressed_by` is the rejected proposal's id
-  (`suppressed_by` is `null` in every other answer). Its answer leaves every graph out (the
-  computed `workflow`, the proposal's `proposed_graph` and `base_graph`, the version's
-  `graph_after` and `graph_before`) unless you pass `include_graphs: true`;
-  `conclave_list_workflow_proposals` shows them too.
+### Flow reviews and proposals (the user decides)
+- **A pending proposal is the user's decision, never yours.** When one appears (a
+  `workflow.evolution_proposed` event, `conclave_get_project_status`'s
+  `awaiting_user.flow_proposals`, or `conclave_list_workflow_proposals(state: "pending")`), tell
+  the user what it changes and why (its `reason.summary`, `reason.changes`, `reason.evidence`,
+  `reason.missing`, and how later tasks judged it, below), then wait. Call
+  `conclave_decide_workflow_proposal` only with the decision (and reason) the user gave you.
+- After each finished task of a flow that ends in a flow review step, the step runs once in the
+  project's checkout, read-only, with that step's model and effort. It is told to keep the flow
+  unless the tasks give evidence that a change matters, and it answers in a fixed vocabulary that
+  Conclave applies itself: `add_reviewer` (an existing agent; with `triggers` it is optional),
+  `make_required`, `make_optional`, `set_triggers`, `remove_step`, and `missing` (something the
+  team lacks that no agent does: named, never applied). Conclave refuses what the evidence does
+  not allow and records why (`reason.dropped`): a step is removed or made optional only after it
+  ran on at least 5 of the flow's last 10 tasks without one grounded catch; the developer, gate,
+  merge and flow review steps are never changed; at most 3 changes per proposal.
+- One proposal per flow waits at a time. While it waits, each later review proposes nothing new
+  and only says whether its task supports, contradicts or says nothing about it (a run with
+  outcome `noted` and `detail.assessment`), so the user sees whether the evidence grows. A
+  rejection stands while the flow is the graph it was made on: the same change is not proposed
+  again (outcome `suppressed`). A task on a named flow feeds that flow's review only.
+- `conclave_list_flow_reviews(project_id, flow?, proposal_id?)` lists the runs, newest first:
+  `outcome` (`keep`, `proposed`, `noted`, `suppressed`, `unreadable`, `failed`), `summary`,
+  `detail` (`evidence`, `changes`, `dropped`, `missing`, `assessment`, `tasks_seen`) and
+  `proposal_id`; each run also emits `flow_review.completed`. Its dispatch is the task's (usage,
+  `agent.result`).
+- `conclave_list_workflow_proposals(project_id, state?, flow?)` lists the proposals with the
+  `flow` each changes, the `reason` above, the `proposed_graph` and the `base_graph` it was
+  made from.
+- `conclave_decide_workflow_proposal(project_id, proposal_id, decision, reason?)`, on the user's
+  word: `approve` applies the proposed graph to its flow (main: as a `proposal` version you can
+  revert; a named flow: in place, no version); it is refused while the flow differs from
+  `base_graph` (reject it: the next review proposes again on the flow as it is). `reject` records
+  the decision and leaves the flow alone. It answers in one line: `decision`, `proposal_id`,
+  `state`, `summary`, `changes` and `version_id` (the version an approval created, `null` on
+  reject or for a named flow); `include_graphs: true` returns the decided proposal and the
+  version with their graphs instead, and on approve the live `workflow` and `is_custom`.
+- A flow without a flow review step is never reviewed and gets no proposals; add one with
+  `conclave_workflow_upsert_node` (`kind: "flow_review"`, `agent: "flow-reviewer"`, after the
+  merge step) or in Agent Studio → History.
 - `conclave_list_workflow_versions(project_id, limit?)` shows every change, newest first:
   `source` (`evolver`, `operator`, `template`, `revert`, `proposal`), `reason`, `created_at`,
   `graph_after` and `graph_before` (`null` = the pipeline derived from the agents policy). The
   graph, node and edge tools, templates, Store installs, config patches that change `workflow`
-  and the evolver all record one; pass `reason` to say why. Writes of a workflow graph run one
-  at a time (these, REST's whole-graph `PUT /api/projects/{id}/workflow` and global settings
-  writes), so none undoes another it did not see; the evolver compares and applies under the
-  same lock, so an apply that lost the race is refused as stale.
+  and approved proposals all record one (`evolver` marks versions the removed rule-based
+  evolver made); pass `reason` to say why. Writes of a workflow graph run one at a time (these,
+  REST's whole-graph `PUT /api/projects/{id}/workflow` and global settings writes), so none
+  undoes another it did not see; an approval compares and applies under the same lock, so one
+  that lost the race is refused as stale.
 - `conclave_revert_workflow(project_id, version_id, reason?)` restores that version's
   `graph_after` as a new `revert` version (history is never deleted); a version holding `null`
   restores the derived pipeline. It returns `changed`, `reverted_to`, `version` and `is_custom`
   without graphs; `include_graphs: true` adds the restored `workflow` and the version's graphs.
 - REST: `GET /api/projects/{id}/workflow/versions?limit=`,
   `POST /api/projects/{id}/workflow/versions/{version_id}/revert`,
-  `GET /api/projects/{id}/workflow/proposals?state=`, and
+  `GET /api/projects/{id}/flow-reviews?flow=&proposal_id=`,
+  `GET /api/projects/{id}/workflow/proposals?state=&flow=`, and
   `POST /api/projects/{id}/workflow/proposals/{proposal_id}/approve` (or `/reject`); a refused
   approval is a `409`.
 
@@ -810,7 +815,7 @@ add guidance with `conclave_interject_planning_message`, then `conclave_approve_
   project's `id`, `name`, `path`, `default_branch`, `mode` and `created_at`, without its stored
   `config` (`include_config: true`; `conclave_get_config` shows the effective config).
   `conclave_get_task` leaves out checkpoint artifacts and verdict evidence (`include_checkpoints`,
-  `include_evidence`). `conclave_decide_workflow_proposal`, `conclave_evolve_workflow` and
+  `include_evidence`). `conclave_decide_workflow_proposal` and
   `conclave_revert_workflow` leave out every workflow graph (`include_graphs: true`). Tools that
   change a config or graph still return what they changed, and `conclave_get_workflow`,
   `conclave_list_workflow_versions`, `conclave_list_workflow_proposals` and
@@ -912,15 +917,13 @@ add guidance with `conclave_interject_planning_message`, then `conclave_approve_
   block its built-in ends with.
 - `conclave_compact_session` on a task only records a summary and a size estimate; it never
   changes the request or plan that agents receive.
-- With the default `experimental.workflow_evolution: suggest` the evolver never changes a
-  workflow by itself: its proposals wait for you. After failed tasks, check
-  `conclave_list_workflow_proposals(state: "pending")` and decide them (§8). A rejection stands
-  until the workflow changes, so a rejected proposal does not come back after every task; to
-  make a rejected change after all, run `conclave_evolve_workflow` with the same input (its
-  `task_id`) and `apply: true`.
-- Approving a proposal fails with `isError` when the workflow changed after it was computed (an
-  edit, a template, a revert or another approval); reject it and run `conclave_evolve_workflow`
-  again.
+- A flow review never changes a flow by itself: its proposals wait for the user. Check
+  `conclave_get_project_status`'s `awaiting_user` (or the `workflow.evolution_proposed` events),
+  tell the user, and decide only on their word (§8). A rejection stands while the flow is
+  unchanged, so a rejected proposal does not come back after every task.
+- Approving a proposal fails with `isError` when its flow changed after it was made (an edit, a
+  template, a revert or another approval); reject it, and the next flow review proposes again on
+  the flow as it is.
 - A revert restores a version's `graph_after`. The workflow a project had before its first
   recorded change is only that version's `graph_before`: to get back to the derived pipeline
   when no version holds `null`, apply the `standard` template (itself recorded).
@@ -983,10 +986,10 @@ group for the first time.
 - `conclave_workflow_remove_node` — drop a node and its edges.
 - `conclave_workflow_upsert_edge` — connect or update a directed edge.
 - `conclave_workflow_remove_edge` — remove one directed edge.
-- `conclave_evolve_workflow` — evolve the graph from verdict and gate history (a proposal in
-  `suggest` mode; `apply: true` applies it now).
-- `conclave_list_workflow_proposals` — review the evolver's proposals and their evidence.
-- `conclave_decide_workflow_proposal` — approve (apply) or reject a pending proposal.
+- `conclave_list_flow_reviews` — what each flow review run concluded after a task.
+- `conclave_list_workflow_proposals` — the flow reviews' proposals and their evidence (the
+  user's decision).
+- `conclave_decide_workflow_proposal` — relay the user's approve or reject of a proposal.
 - `conclave_list_workflow_versions` — see every recorded workflow change, newest first.
 - `conclave_revert_workflow` — restore an earlier version's graph as a new version.
 - `conclave_list_flows` — list a project's flows (main and named) and its default.

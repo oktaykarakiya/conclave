@@ -12,6 +12,7 @@ import { diffConfig } from "../configDiff";
 import type {
   AgentPersona,
   EdgeCondition,
+  FlowReview,
   NodeKind,
   OutputContract,
   StoreItem,
@@ -33,6 +34,14 @@ import {
 } from "../grants";
 import { type FlowList, flowErrorText, MAIN_FLOW } from "../flows";
 import { triggerProblem } from "../triggers";
+import {
+  FLOW_REVIEWER,
+  OUTCOME_LABELS,
+  assessmentText,
+  assessmentsOf,
+  hasFlowReview,
+  withFlowReviewStep,
+} from "../flowReview";
 import { isOpencodeModel } from "../modelProviders";
 import { Badge, Button, NODE_KIND_COLORS, Spinner, fmtRelative, input } from "../ui";
 import type { StreamSubscribe } from "../useStream";
@@ -52,6 +61,7 @@ const NODE_KINDS: NodeKind[] = [
   "gate",
   "merge",
   "custom",
+  "flow_review",
 ];
 
 const OUTPUT_CONTRACTS: OutputContract[] = [
@@ -90,7 +100,18 @@ const HISTORY_EVENTS = new Set([
   "workflow.updated",
   "workflow.evolved",
   "workflow.evolution_proposed",
+  "flow_review.completed",
 ]);
+
+/** The badge of a flow review's outcome. */
+const OUTCOME_COLORS: Record<FlowReview["outcome"], string> = {
+  keep: "bg-zinc-800 text-zinc-300 border border-zinc-700",
+  proposed: "bg-amber-950/80 text-amber-300 border border-amber-800/70",
+  noted: "bg-sky-950/80 text-sky-300 border border-sky-800/70",
+  suppressed: "bg-zinc-800 text-zinc-400 border border-zinc-700",
+  unreadable: "bg-rose-950/80 text-rose-300 border border-rose-800/70",
+  failed: "bg-rose-950/80 text-rose-300 border border-rose-800/70",
+};
 
 const VERSION_SOURCE_COLORS: Record<WorkflowVersionSource, string> = {
   evolver: "bg-amber-950/80 text-amber-300 border border-amber-800/70",
@@ -151,6 +172,8 @@ function inferKindAndContract(role: string): {
     case "mandatory":
     case "conditional":
       return { kind: "reviewer", contract: "verdict" };
+    case "flow_review":
+      return { kind: "flow_review", contract: "text" };
     default:
       return { kind: "custom", contract: "text" };
   }
@@ -207,8 +230,12 @@ export function AgentStudioView({
     "inspector" | "personas" | "store" | "knowledge" | "history"
   >("inspector");
 
-  // Workflow history (project only): pending evolver proposals and recorded versions
+  // Flow history (project only): the selected flow's pending proposals (the user's decision),
+  // its recent flow reviews and decided proposals, and the main flow's recorded versions
   const [proposals, setProposals] = useState<WorkflowProposal[]>([]);
+  const [flowReviews, setFlowReviews] = useState<FlowReview[]>([]);
+  const [decidedProposals, setDecidedProposals] = useState<WorkflowProposal[]>([]);
+  const [decisionReasons, setDecisionReasons] = useState<Record<string, string>>({});
   const [versions, setVersions] = useState<WorkflowVersion[]>([]);
   const [historyBusyId, setHistoryBusyId] = useState<string | null>(null);
   const historyRequest = useRef(0);
@@ -353,23 +380,31 @@ export function AgentStudioView({
     const request = ++historyRequest.current;
     if (!projectId) {
       setProposals([]);
+      setFlowReviews([]);
+      setDecidedProposals([]);
       setVersions([]);
       return;
     }
     try {
-      const [pending, recorded] = await Promise.all([
-        api.listWorkflowProposals(projectId, "pending"),
-        api.listWorkflowVersions(projectId),
+      const [pending, recorded, reviews, all] = await Promise.all([
+        api.listWorkflowProposals(projectId, "pending", flowName),
+        flowName === MAIN_FLOW
+          ? api.listWorkflowVersions(projectId)
+          : Promise.resolve<WorkflowVersion[]>([]),
+        api.listFlowReviews(projectId, flowName),
+        api.listWorkflowProposals(projectId, undefined, flowName),
       ]);
       if (request !== historyRequest.current) return;
       setProposals(pending);
       setVersions(recorded);
+      setFlowReviews(reviews);
+      setDecidedProposals(all.filter((p) => p.state !== "pending").slice(0, 5));
     } catch (e) {
       if (request === historyRequest.current) {
         setStatusMessage(e instanceof Error ? e.message : String(e));
       }
     }
-  }, [projectId]);
+  }, [projectId, flowName]);
 
   useEffect(() => {
     void loadHistory();
@@ -1011,13 +1046,6 @@ export function AgentStudioView({
   }
 
   const activeTemplateId = graph.template_id ?? (isCustom ? "custom" : "standard");
-  const experimentalCfg = config.experimental;
-  const evolutionMode =
-    experimentalCfg &&
-    typeof experimentalCfg === "object" &&
-    "workflow_evolution" in experimentalCfg
-      ? String(experimentalCfg.workflow_evolution)
-      : "suggest";
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-2.5">
@@ -1282,14 +1310,14 @@ export function AgentStudioView({
                 <button
                   type="button"
                   onClick={() => setInspectorTab("history")}
-                  title="Proposals and the flow's version history"
+                  title="Flow reviews, proposals waiting for your decision, and versions"
                   className={`flex-1 whitespace-nowrap border-b-2 px-1.5 py-2 text-xs font-semibold transition-colors ${
                     inspectorTab === "history"
                       ? "border-indigo-500 text-white"
                       : "border-transparent text-zinc-400 hover:text-zinc-200"
                   }`}
                 >
-                  History{proposals.length > 0 ? ` (${proposals.length})` : ""}
+                  History{proposals.length > 0 ? ` (${proposals.length} waiting)` : ""}
                 </button>
               )}
             </div>
@@ -1376,11 +1404,16 @@ export function AgentStudioView({
                           <select
                             className={input}
                             value={selectedNode.kind}
-                            onChange={(e) =>
-                              updateNode(selectedNode.id, {
-                                kind: e.target.value as NodeKind,
-                              })
-                            }
+                            onChange={(e) => {
+                              const kind = e.target.value as NodeKind;
+                              // A flow review runs after every task: never optional, no triggers.
+                              updateNode(
+                                selectedNode.id,
+                                kind === "flow_review"
+                                  ? { kind, optional: false, triggers: [], agent: FLOW_REVIEWER }
+                                  : { kind },
+                              );
+                            }}
                           >
                             {NODE_KINDS.map((k) => (
                               <option key={k} value={k}>
@@ -1520,19 +1553,21 @@ export function AgentStudioView({
                           />
                           <span>Enabled</span>
                         </label>
-                        <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-200">
-                          <input
-                            type="checkbox"
-                            className="h-3.5 w-3.5 accent-indigo-500"
-                            checked={selectedNode.optional}
-                            onChange={(e) =>
-                              updateNode(selectedNode.id, {
-                                optional: e.target.checked,
-                              })
-                            }
-                          />
-                          <span>Optional (conditional)</span>
-                        </label>
+                        {selectedNode.kind !== "flow_review" && (
+                          <label className="flex cursor-pointer items-center gap-2 text-xs text-zinc-200">
+                            <input
+                              type="checkbox"
+                              className="h-3.5 w-3.5 accent-indigo-500"
+                              checked={selectedNode.optional}
+                              onChange={(e) =>
+                                updateNode(selectedNode.id, {
+                                  optional: e.target.checked,
+                                })
+                              }
+                            />
+                            <span>Optional (conditional)</span>
+                          </label>
+                        )}
                         <label
                           title="Pause background worker at waiting_for_approval after this node finishes"
                           className="flex cursor-pointer items-center gap-2 text-xs text-sky-300"
@@ -1556,8 +1591,18 @@ export function AgentStudioView({
                       </div>
                     </div>
 
+                    {selectedNode.kind === "flow_review" && (
+                      <p className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-2.5 text-[11px] leading-relaxed text-zinc-400">
+                        Runs once after every finished task (done, or failed after its
+                        attempts; never after a cancel). It judges whether this flow still fits
+                        the work and may propose a change, which waits in History for your
+                        decision. Nothing changes until you approve it.
+                      </p>
+                    )}
+
                     {/* Diff Triggers (shown for reviewer/custom or nodes with triggers) */}
-                    {(selectedNode.kind === "reviewer" ||
+                    {selectedNode.kind !== "flow_review" &&
+                      (selectedNode.kind === "reviewer" ||
                       selectedNode.kind === "custom" ||
                       selectedNode.triggers.length > 0) && (
                       <div className="space-y-2 rounded-lg border border-zinc-800 bg-zinc-950/60 p-2.5">
@@ -2155,94 +2200,152 @@ export function AgentStudioView({
                 <KnowledgePanel projectId={projectId} agentNames={agents.map((a) => a.name)} />
               ) : inspectorTab === "history" && projectId ? (
                 <div className="space-y-4">
-                  {flowName !== MAIN_FLOW && (
-                    <p className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-2.5 py-2 text-[11px] text-zinc-400">
-                      Proposals and versions are the main flow's: a named flow keeps no history,
-                      and its tasks do not feed the main flow's evolution.
+                  {!hasFlowReview(graph) ? (
+                    <div className="space-y-2 rounded-lg border border-amber-800/60 bg-amber-950/30 p-2.5 text-[11px] text-amber-200">
+                      <p>
+                        This flow has no Flow Review step, so nothing ever proposes a change to
+                        it. With one, after each finished task it judges whether the flow still
+                        fits and proposes a change for you to decide.
+                      </p>
+                      <Button
+                        size="sm"
+                        onClick={() => {
+                          updateGraph((prev) => withFlowReviewStep(prev));
+                          setInspectorTab("inspector");
+                        }}
+                      >
+                        Add a Flow Review step
+                      </Button>
+                    </div>
+                  ) : (
+                    <p className="text-[11px] leading-relaxed text-zinc-500">
+                      After each finished task, this flow's Flow Review step judges whether the
+                      flow still fits. It keeps the flow unless the tasks show a change matters;
+                      a change it proposes waits here for your decision.
                     </p>
                   )}
+
                   <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-zinc-300">
-                        Pending proposals
-                      </span>
-                      <span className="text-[11px] text-zinc-500">
-                        Evolution: {evolutionMode}
-                      </span>
-                    </div>
-                    {dirty && (
+                    <span className="text-xs font-semibold text-zinc-300">
+                      Waiting for your decision
+                    </span>
+                    {dirty && proposals.length > 0 && (
                       <p className="text-[11px] text-amber-300/90">
-                        Approving or reverting replaces the unsaved changes on the canvas.
+                        Approving replaces the unsaved changes on the canvas.
                       </p>
                     )}
                     {proposals.length === 0 ? (
                       <p className="text-[11px] text-zinc-500">
-                        No pending proposals. In suggest mode the evolver proposes changes here
-                        after tasks; nothing changes until you approve one.
+                        Nothing is waiting. Tasks run on the flow exactly as drawn.
                       </p>
                     ) : (
                       proposals.map((proposal) => {
                         const why = proposal.reason;
-                        const evidence = [
-                          why.task_id ? `task ${why.task_id.slice(0, 8)}` : null,
-                          why.catching_reviewers?.length
-                            ? `caught by ${why.catching_reviewers.join(", ")}`
-                            : null,
-                          why.gate_failed_after_review ? "gate failed after review" : null,
-                          why.action === "shrink" ? `${why.clean_streak ?? 0} clean tasks` : null,
-                        ].filter((part): part is string => part !== null);
+                        const since = assessmentsOf(flowReviews, proposal.id);
+                        const reasonId = `decision-reason-${proposal.id}`;
                         return (
                           <div
                             key={proposal.id}
-                            className="space-y-2 rounded-lg border border-zinc-800/90 bg-zinc-950/70 p-2.5"
+                            className="space-y-2 rounded-lg border border-amber-800/60 bg-zinc-950/70 p-2.5"
                           >
                             <div className="flex items-center justify-between gap-2">
                               <Badge
-                                text={why.action ?? "change"}
-                                color={
-                                  why.action === "grow"
-                                    ? "bg-amber-950/80 text-amber-300 border border-amber-800/70"
-                                    : "bg-sky-950/80 text-sky-300 border border-sky-800/70"
-                                }
+                                text="Proposed change"
+                                color="bg-amber-950/80 text-amber-300 border border-amber-800/70"
                               />
                               <span
                                 className="text-[11px] text-zinc-500"
                                 title={proposal.created_at}
                               >
                                 {fmtRelative(proposal.created_at)}
+                                {why.task_id ? ` · after task ${why.task_id.slice(0, 8)}` : ""}
                               </span>
                             </div>
                             {why.summary && (
-                              <p className="text-[11px] text-zinc-300">{why.summary}</p>
+                              <p className="text-xs leading-relaxed text-zinc-200">{why.summary}</p>
                             )}
                             {(why.changes ?? []).length > 0 && (
-                              <ul className="list-disc space-y-0.5 pl-4 font-mono text-[11px] text-zinc-400">
-                                {(why.changes ?? []).map((change, idx) => (
-                                  <li key={idx}>{change}</li>
-                                ))}
-                              </ul>
+                              <div>
+                                <p className="text-[11px] font-medium text-zinc-400">
+                                  What changes
+                                </p>
+                                <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-zinc-300">
+                                  {(why.changes ?? []).map((change, idx) => (
+                                    <li key={idx}>{change}</li>
+                                  ))}
+                                </ul>
+                              </div>
                             )}
-                            {evidence.length > 0 && (
-                              <p className="text-[11px] text-zinc-500">
-                                Evidence: {evidence.join(" · ")}
-                              </p>
+                            {(why.evidence ?? []).length > 0 && (
+                              <div>
+                                <p className="text-[11px] font-medium text-zinc-400">
+                                  Evidence
+                                  {why.tasks_seen ? ` (from the last ${why.tasks_seen} tasks)` : ""}
+                                </p>
+                                <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-zinc-400">
+                                  {(why.evidence ?? []).map((item, idx) => (
+                                    <li key={idx}>{item}</li>
+                                  ))}
+                                </ul>
+                              </div>
                             )}
-                            {why.note && (
-                              <p className="text-[11px] text-zinc-400">Note: {why.note}</p>
+                            {(why.missing ?? []).length > 0 && (
+                              <div>
+                                <p className="text-[11px] font-medium text-zinc-400">
+                                  It also says the team lacks
+                                </p>
+                                <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-zinc-400">
+                                  {(why.missing ?? []).map((m, idx) => (
+                                    <li key={idx}>
+                                      {m.what}
+                                      {m.reason ? ` — ${m.reason}` : ""}
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
                             )}
-                            <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                            <p className="text-[11px] text-sky-300/90">{assessmentText(since)}</p>
+                            <label htmlFor={reasonId} className="block">
+                              <span className="mb-1 block text-[11px] text-zinc-400">
+                                Your reason (optional, kept with the decision)
+                              </span>
+                              <textarea
+                                id={reasonId}
+                                rows={2}
+                                maxLength={2000}
+                                className={`${input} text-xs`}
+                                value={decisionReasons[proposal.id] ?? ""}
+                                onChange={(e) =>
+                                  setDecisionReasons((prev) => ({
+                                    ...prev,
+                                    [proposal.id]: e.target.value,
+                                  }))
+                                }
+                              />
+                            </label>
+                            <p className="text-[11px] text-zinc-500">
+                              {proposal.flow === MAIN_FLOW
+                                ? "Approving records a version of this flow you can revert. "
+                                : "Approving changes this named flow in place. "}
+                              A rejected change is not proposed again on the flow as it is.
+                            </p>
+                            <div className="flex flex-wrap items-center gap-1.5">
                               <Button
                                 size="sm"
                                 variant="primary"
                                 disabled={historyBusyId !== null}
                                 onClick={() =>
                                   void runHistoryAction(proposal.id, (pid) =>
-                                    api.decideWorkflowProposal(pid, proposal.id, "approve"),
+                                    api.decideWorkflowProposal(
+                                      pid,
+                                      proposal.id,
+                                      "approve",
+                                      decisionReasons[proposal.id]?.trim() || undefined,
+                                    ),
                                   )
                                 }
-                                title="Apply this change to the project's flow"
                               >
-                                {historyBusyId === proposal.id ? "Working…" : "Approve"}
+                                {historyBusyId === proposal.id ? "Working…" : "Approve and apply"}
                               </Button>
                               <Button
                                 size="sm"
@@ -2250,7 +2353,12 @@ export function AgentStudioView({
                                 disabled={historyBusyId !== null}
                                 onClick={() =>
                                   void runHistoryAction(proposal.id, (pid) =>
-                                    api.decideWorkflowProposal(pid, proposal.id, "reject"),
+                                    api.decideWorkflowProposal(
+                                      pid,
+                                      proposal.id,
+                                      "reject",
+                                      decisionReasons[proposal.id]?.trim() || undefined,
+                                    ),
                                   )
                                 }
                               >
@@ -2264,8 +2372,105 @@ export function AgentStudioView({
                   </div>
 
                   <div className="space-y-2">
+                    <span className="text-xs font-semibold text-zinc-300">Recent flow reviews</span>
+                    {flowReviews.length === 0 ? (
+                      <p className="text-[11px] text-zinc-500">
+                        None yet: one appears after each finished task.
+                      </p>
+                    ) : (
+                      <ul className="space-y-1.5">
+                        {flowReviews.slice(0, 10).map((review) => (
+                          <li
+                            key={review.id}
+                            className="space-y-1 rounded-lg border border-zinc-800/90 bg-zinc-950/70 p-2"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <Badge
+                                text={OUTCOME_LABELS[review.outcome]}
+                                color={OUTCOME_COLORS[review.outcome]}
+                              />
+                              <span
+                                className="text-[11px] text-zinc-500"
+                                title={review.created_at}
+                              >
+                                {fmtRelative(review.created_at)}
+                                {review.task_id ? ` · task ${review.task_id.slice(0, 8)}` : ""}
+                              </span>
+                            </div>
+                            {review.summary && (
+                              <p className="text-[11px] leading-relaxed text-zinc-300">
+                                {review.summary}
+                              </p>
+                            )}
+                            {review.outcome === "noted" && review.detail.assessment && (
+                              <p className="text-[11px] text-sky-300/90">
+                                On the proposal waiting then: this task{" "}
+                                {review.detail.assessment === "neutral"
+                                  ? "says nothing about it"
+                                  : review.detail.assessment === "supports"
+                                    ? "supports it"
+                                    : "contradicts it"}
+                                .
+                              </p>
+                            )}
+                            {(review.detail.missing ?? []).length > 0 && (
+                              <p className="text-[11px] text-zinc-400">
+                                Says the team lacks:{" "}
+                                {(review.detail.missing ?? []).map((m) => m.what).join("; ")}
+                              </p>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+
+                  {decidedProposals.length > 0 && (
+                    <div className="space-y-2">
+                      <span className="text-xs font-semibold text-zinc-300">Your decisions</span>
+                      <ul className="space-y-1.5">
+                        {decidedProposals.map((p) => (
+                          <li
+                            key={p.id}
+                            className="space-y-1 rounded-lg border border-zinc-800/90 bg-zinc-950/70 p-2"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <Badge
+                                text={p.state === "approved" ? "Approved" : "Rejected"}
+                                color={
+                                  p.state === "approved"
+                                    ? "bg-emerald-950/80 text-emerald-300 border border-emerald-800/70"
+                                    : "bg-zinc-800 text-zinc-300 border border-zinc-700"
+                                }
+                              />
+                              <span
+                                className="text-[11px] text-zinc-500"
+                                title={p.decided_at ?? p.created_at}
+                              >
+                                {fmtRelative(p.decided_at ?? p.created_at)}
+                              </span>
+                            </div>
+                            {p.reason.summary && (
+                              <p className="text-[11px] text-zinc-300">{p.reason.summary}</p>
+                            )}
+                            {p.decision_reason && (
+                              <p className="text-[11px] text-zinc-400">
+                                Your reason: {p.decision_reason}
+                              </p>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  <div className="space-y-2">
                     <span className="text-xs font-semibold text-zinc-300">Version history</span>
-                    {versions.length === 0 ? (
+                    {flowName !== MAIN_FLOW ? (
+                      <p className="text-[11px] text-zinc-500">
+                        Only the main flow keeps versions; a named flow is changed in place.
+                      </p>
+                    ) : versions.length === 0 ? (
                       <p className="text-[11px] text-zinc-500">
                         No recorded changes yet. Every change to this flow is recorded here
                         and can be reverted.
