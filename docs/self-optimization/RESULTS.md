@@ -600,3 +600,61 @@ seats and several times faster than qwen. The weak point is review depth on subt
 (R1): no seat caught a defect one Claude tester did. Gaps in Conclave found for a DeepSeek-only
 setup: registry models have no price (no cost in usage) and no effort levels, although DeepSeek
 takes `reasoning_effort` (low, high, max) and can turn thinking off.
+
+# Run 5b (2026-12-11/12) — DeepSeek in every seat, at max effort, beyond the happy path
+Same scratch daemon and model (`deepseek-flash`) as Run 5, now with the registry's price and
+effort levels (38508bb): every seat at `max` reasoning effort, cost priced at DeepSeek's peak rates
+($0.30 / $0.006 cached / $1.20 per 1M tokens).
+
+**Method note, a leak.** The first try ran on bench repositories carrying Conclave's whole
+history. The agents ran `git log --all` and `git show <later sha>` and found the reference
+solutions; a reviewer ran Run 1's own R2 test from that history. Those tasks were cancelled
+and rerun on clean repositories holding only the base branch and the branch under review
+(everything else removed and pruned). Only the clean reruns are scored. Run 5's own repositories
+carried the same history and one of its planners read it, so its first-time results may flatter.
+
+| Test | Result | Attempts | Time | Cost (priced) |
+|---|---|---|---|---|
+| Review: Run 5's R1 branch (`copyfile` racy-clean defect) | **missed** by 12 reviewer runs; the architect instead caught that the diff base preferred `origin/<target>` over the local target the spec names (fixed on attempt 2) | 2 | 40 min | $0.65 |
+| Review: R3 with `block_children=True` removed (all tests stay green) | **caught** by the tester on attempt 1, from spec point 1, reproduced in a scratch repo with a failing hook; fixed with a test | 2 | 12 min | $0.11 |
+| Review: R2 returning the pre-merge SHA | **caught** by the tester (its own tests went red), fixed | 2 | 21 min | $0.34 |
+| Review: a clean R3 branch | passed by all 4 reviewers, no false alarm | 1 | 9 min | $0.08 |
+| W16 interaction-log retention (Run 3, Opus: 1 attempt, $18.93 notional) | hidden tests **6/6**; attempt 1 rejected by the reviewer, who measured a 116 ms event-loop stall: serialisation stayed on the loop, against the spec | 2 | 67 min | $1.11 |
+| W13 engine backlog fixes (Run 3, Opus: 1 attempt, $39.45 notional) | hidden tests **5/5**; attempt 1 rejected: the merge-race fix dropped the daemon's self-reload after a merge into its own repo (verified in a temp repo); attempt 2: an existing test assertion deleted, not adapted | 3 | 129 min | $2.89 |
+| Failure path: a task its own gate forbids (add `NOTE.md`; gate `test ! -e NOTE.md`) | failed cleanly (`review_rounds_max`, 2 attempts); the post-mortem named the contradiction and drafted a rewrite (README.md) | 2 | 9 min | $0.13 |
+| Planning session (task labels, 3 rounds) | stable after 6 seats; the closing review checked every cited `file:line`, the migration number and the SQL against SQLite, and raised real refinements | — | 13 min | — |
+| Bug sweep on a small repo with 3 planted bugs (after the fixes below) | **3/3 planted fixed**, plus 2 real ones it found: its own merged repro test broke a plain `pytest` (no `__init__.py`), and nearest-rank `percentile(…, 50)` was off by one; 5 candidates, 5 fixed and merged, both `pytest` and `python -m pytest` green | — | 35 min | $0.57 |
+| Empty balance (a fake endpoint answering DeepSeek's 402 `Insufficient Balance`) | opencode reports `provider.quota` 402; Conclave reads a billing quota and waits, retrying, instead of failing | — | — | — |
+
+Cost: DeepSeek balance $17.05 → $12.80 for the whole phase, the cancelled leaked tries included.
+The priced cost overstates it about twice: DeepSeek charges half off-peak, and most of this ran
+off-peak (the bug sweep: priced $0.57, charged $0.29).
+
+Conclave bugs DeepSeek exposed, fixed on `bench/deepseek`:
+
+- **c0d306a** — the bug sweep only hunted in top-level folders, so a repo whose code sits at its
+  root idled forever without a word.
+- **3b35fd7** — the reproduction gate ran the test command in a worktree nothing had set up
+  (`.venv/bin/python` missing, exit 127), so every candidate was "inconclusive" and nothing was
+  ever fixed; it now runs `setup_command` first. The hunter, told nothing, found the same bug
+  again each cycle in new words; it now gets the region's open candidates.
+- **a530a18** — opencode's web search asks which search service to use, which a headless run
+  cannot answer, so the whole run failed (a planner, and a hunter searching the web for this
+  benchmark's answers). It is now denied, which also takes the tool off the model's list.
+- **71c10ec** — an inconclusive reproduction was never tried again: it is parked, then retried
+  after 15 minutes, 3 tries at most, then given up, naming the commands to check.
+- **6a57a21** — a repro test's new folders under a package `tests/` lacked `__init__.py`, so the
+  merged test broke a plain `pytest` of the repository (the sweep's own next hunter found it).
+
+Not fixed, noted: a registry model has one price, so a provider with off-peak rates is reported
+at peak; and for a `source_branch` task, Conclave's own review base prefers `origin/<target>` over
+the local target, the architect's R1 point (a local target ahead of origin would show earlier
+merged work in the review).
+
+**Verdict:** DeepSeek at max effort carries the whole loop: large tasks (W13, W16) pass their
+hidden tests, its reviewers catch semantic defects the tests miss (R3) and real spec misses in
+its own work (W13, W16), it raises no false alarm on a clean branch, it handles a contradictory
+task and its post-mortem, and its bug sweep finds and fixes bugs end to end. Compared with
+Claude Opus (Run 3): more attempts (2–3 against 1) and longer runs, at about a fifteenth of
+the cost. One defect class, a subtle file-system race (`copyfile` against `copy2`), is still
+missed every time.
