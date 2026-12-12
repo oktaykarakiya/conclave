@@ -60,6 +60,21 @@ export function taskStatus(
 }
 
 /**
+ * The task *task* runs after (`after_task_id`), or null when it runs after none. `title` is that
+ * task's title (its request when untitled) when it is among *tasks*, the loaded list, so the view
+ * can select it; null when it is not loaded, and the view shows the id as plain text.
+ */
+export function runsAfter(
+  task: Pick<Task, "after_task_id">,
+  tasks: readonly Pick<Task, "id" | "title" | "request">[],
+): { id: string; title: string | null } | null {
+  const id = task.after_task_id;
+  if (!id) return null;
+  const found = tasks.find((t) => t.id === id);
+  return { id, title: found ? found.title || found.request : null };
+}
+
+/**
  * Whether the task may still have a change to read (GET /api/tasks/{id}/diff): a running task's
  * worktree, a done task's branch waiting for its merge, or what a failed commit or merge kept. A
  * merged task's branch is deleted, and a task that stopped otherwise had its worktree and branch

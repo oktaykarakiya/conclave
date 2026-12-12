@@ -17,7 +17,7 @@ from typing import Any
 from ..config import resolve_project_config
 from ..db import Database, Project, Task, TaskState
 from ..db import repositories as repo
-from ..events import EventType
+from ..events import EventBus, EventType
 from .gitio import run_git
 from .orchestrator import MergeResult, Orchestrator, _resolve_target_branch
 from .task_diff import _find_task_branch
@@ -84,6 +84,63 @@ async def with_merge_state(db: Database, tasks: list[Task]) -> list[Task]:
         if branches is None or t.branch in branches:
             ready.add(t.id)
     return [t.model_copy(update={"ready_to_merge": True}) if t.id in ready else t for t in tasks]
+
+
+async def waiting_for_merge(db: Database, project_id: str) -> set[str]:
+    """The ids of *project_id*'s ``approved`` tasks that must not start yet for a merge.
+
+    A task waits while its parent or the task it runs after (``after_task_id``) is done but still
+    ready to merge (:func:`with_merge_state`): started now, it would build on a target branch
+    without that work. It starts once that work is merged, by the operator or by auto-merge. A
+    done task with nothing to merge (no branch, its branch merged or deleted) holds nothing up.
+
+    A dependency not yet done counts as waiting too: the claim would skip its dependents anyway,
+    but a swarm's running task can finish, unmerged, between this read and the claim, which this
+    read could no longer see. The worker passes the result to
+    :func:`~conclave.db.repositories.claim_next_approved` as ``skip``. One git call for the
+    project, and none when no approved task has a done dependency with a branch to merge.
+    """
+    approved = await repo.list_tasks(db, project_id, TaskState.approved)
+    needs = {
+        t.id: [dep for dep in (t.parent_task_id, t.after_task_id) if dep] for t in approved
+    }
+    dep_ids = {dep for deps in needs.values() for dep in deps}
+    if not dep_ids:
+        return set()
+    deps = await with_merge_state(db, await repo.get_tasks(db, dep_ids))
+    settled = {t.id for t in deps if t.state == TaskState.done and not t.ready_to_merge}
+    return {tid for tid, deps_of in needs.items() if any(d not in settled for d in deps_of)}
+
+
+# The states cascade approval moves to approved: a task waiting for its first approval, one that
+# failed, one blocked by a task before it, one cancelled.
+CASCADE_APPROVABLE = (TaskState.inbox, TaskState.failed, TaskState.blocked, TaskState.cancelled)
+_CASCADE_MAX = 1000
+
+
+async def cascade_approve(db: Database, bus: EventBus, root: Task) -> list[str]:
+    """Approve *root* and every task below it (its subtasks, breadth first), the ones in
+    :data:`CASCADE_APPROVABLE`; the REST and MCP cascade approval. Cycle-safe, at most 1000
+    tasks. Returns the ids approved, in order; emits ``task.approved`` for each."""
+    approved: list[str] = []
+    visited: set[str] = {root.id}
+    queue = [root]
+    while queue and len(visited) <= _CASCADE_MAX:
+        current = queue.pop(0)
+        if current.state in CASCADE_APPROVABLE:
+            await repo.set_task_state(db, current.id, TaskState.approved)
+            await bus.emit(
+                type=EventType.task_approved,
+                project_id=current.project_id,
+                task_id=current.id,
+                payload={"cascade": True, "root": root.id},
+            )
+            approved.append(current.id)
+        for child in await repo.get_child_tasks(db, current.id):
+            if child.id not in visited:
+                visited.add(child.id)
+                queue.append(child)
+    return approved
 
 
 async def merge_task(

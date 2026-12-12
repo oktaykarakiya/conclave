@@ -62,6 +62,9 @@ export interface Task {
   source_branch?: string | null;
   result_summary: string | null;
   parent_task_id: string | null;
+  /** The task it runs after: it starts once that one is done (and merged, when it has a change
+   * to merge). A planning session's tasks run so, in plan order. */
+  after_task_id?: string | null;
   swarm_id?: string | null;
   /** The flow it runs; null: its project's default. */
   flow?: string | null;

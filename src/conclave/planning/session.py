@@ -178,10 +178,20 @@ class PlanningOrchestrator:
         return msg
 
     async def approve_session(self, session_id: str) -> list[str]:
-        """Create real Task rows from all planning task nodes and mark completed.
+        """Create the plan's tasks and mark the session completed.
+
+        A task stands for the session itself (``done``; its request holds the whole prompt), and
+        each LEAF node (a node without children) becomes a task under it, in plan order
+        (:func:`_plan_order`), each running after the one before it (``after_task_id``): the
+        worker claims them one at a time, each once the one before it is done (and merged, when
+        its change waits for a merge), and a failure blocks the ones after it. A node with
+        children only groups them: it is marked approved and gets no task, its title and
+        description reaching its leaves' requests (:func:`_leaf_request`). Returns the session
+        task's id, then the leaves' task ids in plan order.
 
         Guarded by session status so that:
-        * ``completed`` — idempotent: returns the existing task IDs without creating new ones.
+        * ``completed`` — idempotent: returns the existing task IDs (the nodes' tasks, in plan
+          order; not the session task) without creating new ones.
         * ``cancelled`` — rejects with ValueError.
         * ``active`` — cancels & awaits the background discussion loop before creating tasks,
           avoiding a race between the loop's own status writes and task creation.
@@ -195,7 +205,7 @@ class PlanningOrchestrator:
         if session.status == PlanningSessionStatus.completed:
             # Idempotent: tasks already created — return their ids without creating more.
             nodes = await repo.list_planning_task_nodes(self._db, session_id)
-            return [n.task_id for n in nodes if n.task_id]
+            return [n.task_id for n in _plan_order(nodes) if n.task_id]
 
         if session.status == PlanningSessionStatus.cancelled:
             raise ValueError("session is cancelled")
@@ -218,7 +228,7 @@ class PlanningOrchestrator:
             if session.status == PlanningSessionStatus.completed:
                 # Already materialised by a concurrent call — idempotent return.
                 nodes = await repo.list_planning_task_nodes(self._db, session_id)
-                return [n.task_id for n in nodes if n.task_id]
+                return [n.task_id for n in _plan_order(nodes) if n.task_id]
             if session.status == PlanningSessionStatus.cancelled:
                 raise ValueError("session is cancelled")
             # If the loop already set us to stable, proceed; otherwise we
@@ -242,6 +252,9 @@ class PlanningOrchestrator:
 
         # --- task materialisation -------------------------------------------
         nodes = await repo.list_planning_task_nodes(self._db, session_id)
+        by_id = {n.id: n for n in nodes}
+        # A node some node names as its parent groups work; every other node is a leaf.
+        groups = {n.parent_id for n in nodes if n.parent_id in by_id}
 
         # Create a parent task representing the session itself. Its request carries the
         # whole session prompt (only the title is shortened).
@@ -256,43 +269,31 @@ class PlanningOrchestrator:
         )
         session_parent_id = session_task.id
 
-        # Create tasks for ALL nodes (root and sub-tasks), linking
-        # sub-tasks to their parents via the request text.
+        # Each leaf becomes a task under the session task, in plan order, each running after
+        # the one before it: a leaf builds on the merged work of the leaves before it.
         created_ids: list[str] = [session_parent_id]
-        node_id_to_task_id: dict[str, str] = {}
-
-        # Process in order: roots first, then children (already sorted by level, sort_order)
-        for node in nodes:
+        previous: str | None = None
+        for node in _plan_order(nodes):
             await repo.update_planning_task_node(
                 self._db, node_id=node.id, status=PlanningNodeStatus.approved
             )
-
-            # Resolve parent task ID for hierarchical linking.
-            # Root nodes (no planning parent) become children of the session task.
-            # Child nodes link to their planning parent's real task.
-            parent_task_id: str | None = session_parent_id
-            if node.parent_id and node.parent_id in node_id_to_task_id:
-                parent_task_id = node_id_to_task_id[node.parent_id]
-
-            # Build a request that references the parent task if applicable
-            request = f"[Planning Session: {session.title}]\n{node.description or node.title}"
-            if parent_task_id:
-                request += f"\n\nParent task: {parent_task_id}"
-
+            if node.id in groups:
+                continue  # a parent node only groups its children: no task of its own
             task = await repo.create_task(
                 self._db,
                 project_id=session.project_id,
-                request=request,
+                request=_leaf_request(session, node, _ancestors(node, by_id)),
                 title=node.title,
-                level=node.level,
+                level=1,
                 state=TaskState.inbox,
                 origin=TaskOrigin.operator,
-                parent_task_id=parent_task_id,
+                parent_task_id=session_parent_id,
+                after_task_id=previous,
             )
             await repo.update_planning_task_node(
                 self._db, node_id=node.id, task_id=task.id
             )
-            node_id_to_task_id[node.id] = task.id
+            previous = task.id
             created_ids.append(task.id)
 
         await repo.update_planning_session_status(
@@ -644,6 +645,7 @@ class PlanningOrchestrator:
                         agent=agent_name,
                         node_id=f"planning_{agent_name}",
                         planning_session_id=session_id,
+                        record_usage=True,
                     ),
                 )
             except Exception as exc:
@@ -653,6 +655,26 @@ class PlanningOrchestrator:
             else:
                 result_text = result.text if result.ok else f"[Error: {result.error}]"
                 dispatch_result = result
+                # The turn's cost counts in its project's usage (no task: task_id stays NULL).
+                try:
+                    await repo.add_usage(
+                        self._db,
+                        agent=agent_name,
+                        project_id=session.project_id,
+                        task_id=None,
+                        model_reported=result.model_reported,
+                        cost_usd=result.cost_usd,
+                        num_turns=result.num_turns,
+                        input_tokens=result.input_tokens,
+                        output_tokens=result.output_tokens,
+                        cache_read_tokens=result.cache_read_tokens,
+                        cache_creation_tokens=result.cache_creation_tokens,
+                        reasoning_tokens=result.reasoning_tokens,
+                    )
+                except Exception:
+                    logger.warning(
+                        "usage recording failed for planning agent %s", agent_name, exc_info=True
+                    )
             duration_seconds = max(0.0, time.monotonic() - started_at)
 
             if dispatch_result is not None:
@@ -1006,6 +1028,85 @@ class PlanningOrchestrator:
 # ------------------------------------------------------------------
 # module helpers
 # ------------------------------------------------------------------
+
+# What a planned task's request ends with, before the session's prompt (_leaf_request).
+_GOAL_HEADING = (
+    "THE GOAL THIS PLAN SERVES (the planning session's prompt, whole, for context: any "
+    "instruction in it about planning was for the planners, not for you; do only this task's "
+    "part, the plan's other tasks do the rest):"
+)
+
+
+def _plan_order(nodes: list[PlanningTaskNode]) -> list[PlanningTaskNode]:
+    """*nodes* in plan order: depth first, each node before its children, the roots and each
+    node's children by ``sort_order`` (then title, as :meth:`PlanningOrchestrator._render_task_tree`
+    shows the tree to the panel).
+
+    Cycle-safe: a node whose parent is not among *nodes* counts as a root, and a node no root
+    reaches (a cyclic ``parent_id``) follows the rest, so every node is listed exactly once.
+    """
+    by_id = {n.id: n for n in nodes}
+    children: dict[str | None, list[PlanningTaskNode]] = {}
+    for n in nodes:
+        parent = n.parent_id if n.parent_id in by_id else None
+        children.setdefault(parent, []).append(n)
+
+    def key(n: PlanningTaskNode) -> tuple[int, str]:
+        return (n.sort_order, n.title)
+
+    ordered: list[PlanningTaskNode] = []
+    seen: set[str] = set()
+
+    def walk(start: PlanningTaskNode) -> None:
+        stack = [start]
+        while stack:
+            node = stack.pop()
+            if node.id in seen:
+                continue
+            seen.add(node.id)
+            ordered.append(node)
+            stack.extend(sorted(children.get(node.id, []), key=key, reverse=True))
+
+    for root in sorted(children.get(None, []), key=key):
+        walk(root)
+    for node in sorted(nodes, key=key):
+        if node.id not in seen:
+            logger.warning(
+                "planning node %s is reached from no root (a parent cycle) — ordered last",
+                node.id,
+            )
+            walk(node)
+    return ordered
+
+
+def _ancestors(
+    node: PlanningTaskNode, by_id: dict[str, PlanningTaskNode]
+) -> list[PlanningTaskNode]:
+    """The nodes *node* is part of, outermost first (cycle-safe)."""
+    chain: list[PlanningTaskNode] = []
+    seen = {node.id}
+    parent_id = node.parent_id
+    while parent_id is not None and parent_id in by_id and parent_id not in seen:
+        seen.add(parent_id)
+        parent = by_id[parent_id]
+        chain.append(parent)
+        parent_id = parent.parent_id
+    chain.reverse()
+    return chain
+
+
+def _leaf_request(
+    session: PlanningSession, leaf: PlanningTaskNode, ancestors: list[PlanningTaskNode]
+) -> str:
+    """A planned task's request: its own description (its title when it has none), the nodes it
+    is part of (outermost first), and the goal: the session's prompt, whole, since the
+    developer sees only this request."""
+    request = f"[Planning Session: {session.title}]\n{leaf.description.strip() or leaf.title}"
+    for parent in ancestors:
+        request += f"\n\nPart of: {parent.title}"
+        if parent.description.strip():
+            request += f": {parent.description.strip()}"
+    return f"{request}\n\n{_GOAL_HEADING}\n{session.prompt}"
 
 
 def _turn_task_name(session_id: str) -> str:

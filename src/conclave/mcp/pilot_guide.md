@@ -529,7 +529,8 @@ raise the threshold so that only longer requests are planned. Prefer several sma
   a usage limit has one usage row per run, each that run's own cost (see Usage limits below).
 - `conclave_get_task_usage(task_id)` sums a task's turns and tokens (input, output, cache read,
   cache creation) over its usage rows (`agent_count`, one per agent run), without cost;
-  `conclave_get_project_usage(project_id)` gives a project's `calls` and `total_cost_usd`.
+  `conclave_get_project_usage(project_id)` gives a project's `calls` and `total_cost_usd`, its
+  planning sessions' turns included (§9).
 - Interaction logs (`conclave_list_interactions`, `conclave_get_interaction`,
   `conclave_query_interactions`) are kept for `system.interaction_log_retention_days` (§3). Their
   archive file is written only on request, never per dispatch:
@@ -784,7 +785,40 @@ started fails it (`flow_missing`). REST: `GET`/`POST /api/projects/{id}/flows`,
 specialists that debate and build a task tree, for at most `max_rounds` discussion rounds (1–50,
 default 5; anything else is refused). Follow it with `conclave_get_planning_session`,
 add guidance with `conclave_interject_planning_message`, then `conclave_approve_planning_session`
-(creates the tasks) or `conclave_cancel_planning_session`. Review the tree before approving.
+(creates the tasks) or `conclave_cancel_planning_session`. Review the tree before approving: only
+its leaves are carried out, and a leaf's developer sees nothing of the discussion, so each leaf's
+description must hold every name, signature, behaviour, error message and acceptance criterion
+it needs (interject to ask the planner for that).
+
+What approval creates (`task_ids`, in this order):
+- One task for the session itself, `done`, its request the whole prompt; nothing runs on it.
+- One task per **leaf** node (a node without children), each a subtask of the session task, in
+  plan order: depth first (a parent node's leaves before the next one's), siblings in the order
+  the tree shows them. Each runs after the one before it (`after_task_id`; the Workspace shows
+  "Runs after: <title>"). A node with children only groups: it is marked approved and gets no
+  task.
+- A planned task's request is the leaf's description (its title when it has none), then
+  `Part of: <title>: <description>` for each node it is under, outermost first, then the
+  session's prompt, whole, under THE GOAL THIS PLAN SERVES (marked as context: what it says
+  about planning was for the planners).
+
+The tasks land in the `inbox`: approve them all with `conclave_cascade_approve_task` on the
+session task (the first id), or one by one. Approving the session again returns the planned
+tasks' ids and creates nothing. Then:
+- They run one at a time, in plan order: a task is claimed only once its parent and the task it
+  runs after are `done`.
+- With `execution.auto_merge` off (the default) each must be merged before the next starts: the
+  next one stays queued (`approved`) while the one before it is `ready_to_merge`, and the worker
+  claims it once that change is merged (read the diff, then `conclave_merge_task`; or merged in
+  git by hand). So each task builds on the merged work of those before it. A done task with
+  nothing to merge (no branch) holds nothing up. Any subtask waits for its parent's merge so.
+- A failure (a merge conflict included) or a cancel blocks the tasks after it and its subtasks,
+  transitively (`blocked`): they could never start, and say so. Once you fixed the cause,
+  `conclave_cascade_approve_task` on the session task approves every inbox, failed, blocked or
+  cancelled task under it again. Deleting a planned task makes the ones after it run after the
+  task before it.
+- Planning has a cost: each planning turn adds a usage row to its project (no task), so
+  `conclave_get_project_usage` counts it; `conclave_get_task_usage` holds a task's own runs only.
 
 ## 10. When Conclave works on its own repository
 
@@ -1020,7 +1054,8 @@ group for the first time.
 - `conclave_create_planning_session` — start specialists debating a task tree.
 - `conclave_get_planning_session` — read the transcript and proposed tree.
 - `conclave_interject_planning_message` — add human guidance and trigger a planner turn.
-- `conclave_approve_planning_session` — materialize the tree into executable tasks.
+- `conclave_approve_planning_session` — turn the tree's leaves into inbox tasks that run one
+  after another (§9).
 - `conclave_cancel_planning_session` — stop a session you do not want.
 
 ### Quarantine

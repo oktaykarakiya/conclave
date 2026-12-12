@@ -284,6 +284,10 @@ class Task(BaseModel):
     result_summary: str | None = None
     origin: TaskOrigin = TaskOrigin.operator
     parent_task_id: str | None = None
+    # The task it runs after: claimed only once that one is done (and, when it has a change to
+    # merge, merged), and blocked when that one fails. An approved planning session chains its
+    # tasks so, in plan order.
+    after_task_id: str | None = None
     swarm_id: str | None = None
     # The named flow it runs; None: its project's default flow when it runs.
     flow: str | None = None
@@ -302,6 +306,7 @@ class Task(BaseModel):
         up = row["use_planner"]
         keys = row.keys()
         ptid = row["parent_task_id"] if "parent_task_id" in keys else None
+        after = row["after_task_id"] if "after_task_id" in keys else None
         sid = row["swarm_id"] if "swarm_id" in keys else None
         sbranch = row["source_branch"] if "source_branch" in keys else None
         return cls(
@@ -318,6 +323,7 @@ class Task(BaseModel):
             result_summary=row["result_summary"],
             origin=_enum(TaskOrigin, row["origin"], TaskOrigin.operator),
             parent_task_id=ptid,
+            after_task_id=after,
             swarm_id=sid,
             flow=row["flow"] if "flow" in keys else None,
             created_at=row["created_at"],

@@ -12,6 +12,7 @@ import {
   mergedInto,
   planReused,
   retryLine,
+  runsAfter,
   stageLabel,
   stagesRun,
   taskStatus,
@@ -388,5 +389,29 @@ describe("mergeErrorHint", () => {
       "Nothing is left to merge: main has the change.",
     );
     expect(mergeErrorHint("task branch not found", "b", "main")).toBeNull();
+  });
+});
+
+describe("runsAfter", () => {
+  const loaded = [
+    { id: "a", title: "Add the parser", request: "parse it" },
+    { id: "b", title: "", request: "Wire the parser into the CLI" },
+  ];
+
+  it("is null for a task that runs after none", () => {
+    expect(runsAfter({ after_task_id: null }, loaded)).toBeNull();
+    expect(runsAfter({}, loaded)).toBeNull();
+  });
+
+  it("names a loaded task by its title, else its request", () => {
+    expect(runsAfter({ after_task_id: "a" }, loaded)).toEqual({ id: "a", title: "Add the parser" });
+    expect(runsAfter({ after_task_id: "b" }, loaded)).toEqual({
+      id: "b",
+      title: "Wire the parser into the CLI",
+    });
+  });
+
+  it("gives no title for a task not in the list", () => {
+    expect(runsAfter({ after_task_id: "gone" }, loaded)).toEqual({ id: "gone", title: null });
   });
 });

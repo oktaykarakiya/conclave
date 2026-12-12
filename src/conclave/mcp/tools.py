@@ -68,7 +68,7 @@ from ..engine.task_diff import (
     TaskDiffError,
     compute_task_diff,
 )
-from ..engine.task_merge import TaskMergeError, merge_task, with_merge_state
+from ..engine.task_merge import TaskMergeError, cascade_approve, merge_task, with_merge_state
 from ..events import EventType
 from ..flows import (
     FlowCreate,
@@ -734,7 +734,8 @@ MCP_TOOLS: list[dict[str, Any]] = [
     ),
     _tool(
         "conclave_cascade_approve_task",
-        "Approve a parent task and all of its descendant subtasks in dependency order.",
+        "Approve a parent task and all of its descendant subtasks in dependency order (each one "
+        "in inbox, failed, blocked or cancelled; the REST cascade-approve does the same).",
         {"task_id": _prop("string", "Root task ID.")},
         required=["task_id"],
     ),
@@ -1046,7 +1047,12 @@ MCP_TOOLS: list[dict[str, Any]] = [
     ),
     _tool(
         "conclave_approve_planning_session",
-        "Approve a planning session, materializing its proposed task tree into executable tasks.",
+        "Approve a planning session, materializing its proposed task tree into executable tasks: "
+        "task_ids holds the session's own task (done) first, then one inbox task per leaf node in "
+        "plan order, each a subtask of the session task that runs after the one before it "
+        "(after_task_id); a node with children only groups and gets no task. Approve them all with "
+        "conclave_cascade_approve_task on the session task. Again on a completed session: its "
+        "planned tasks' ids, nothing created.",
         {"session_id": _prop("string", "Planning session ID.")},
         required=["session_id"],
     ),
@@ -1504,8 +1510,9 @@ MCP_TOOLS: list[dict[str, Any]] = [
     _tool(
         "conclave_get_project_usage",
         "Get a project's usage totals (REST GET /api/projects/{project_id}/usage): calls (its "
-        "usage rows, one per agent run) and total_cost_usd (the sum of the costs the engines "
-        "reported; a subscription engine's cost is notional).",
+        "usage rows, one per agent run: its tasks' and its planning sessions' turns) and "
+        "total_cost_usd (the sum of the costs the engines reported; a subscription engine's cost "
+        "is notional).",
         {"project_id": _prop("string", "Project ID.")},
         required=["project_id"],
     ),
@@ -2719,29 +2726,7 @@ async def call_mcp_tool(daemon: Daemon, name: str, args: dict[str, Any]) -> Any:
 
     if name == "conclave_cascade_approve_task":
         task = await _require_task(daemon, _opt_str(args, "task_id"))
-        approved_ids: list[str] = []
-        visited: set[str] = {task.id}
-        queue = [task]
-        while queue and len(visited) <= 1000:
-            cur = queue.pop(0)
-            if cur.state in (
-                TaskState.inbox,
-                TaskState.failed,
-                TaskState.blocked,
-                TaskState.cancelled,
-            ):
-                await repo.set_task_state(daemon.db, cur.id, TaskState.approved)
-                await daemon.bus.emit(
-                    type=EventType.task_approved,
-                    project_id=cur.project_id,
-                    task_id=cur.id,
-                    payload={"cascade": True, "root": task.id},
-                )
-                approved_ids.append(cur.id)
-            for child in await repo.get_child_tasks(daemon.db, cur.id):
-                if child.id not in visited:
-                    visited.add(child.id)
-                    queue.append(child)
+        approved_ids = await cascade_approve(daemon.db, daemon.bus, task)
         return {"approved": True, "task_ids": approved_ids, "count": len(approved_ids)}
 
     if name == "conclave_cancel_task":

@@ -21,6 +21,7 @@ import {
   isTerminal,
   mayHaveChange,
   mergeTarget,
+  runsAfter,
   taskStatus,
 } from "../taskOutcome";
 import type {
@@ -427,6 +428,11 @@ export function WorkspaceView({
   const selectedTask = useMemo(
     () => (selectedTaskId ? tasks.find((t) => t.id === selectedTaskId) ?? null : null),
     [tasks, selectedTaskId],
+  );
+  // The task the selected one runs after (a planning session's tasks run in plan order).
+  const selectedRunsAfter = useMemo(
+    () => (selectedTask ? runsAfter(selectedTask, tasks) : null),
+    [selectedTask, tasks],
   );
 
   const selectedPlan = useMemo(
@@ -1769,6 +1775,29 @@ export function WorkspaceView({
                         </span>
                       )}
                     </div>
+                    {selectedRunsAfter && (
+                      <p
+                        className="mt-1.5 flex min-w-0 items-center gap-1 text-[11px] text-zinc-400"
+                        title="It starts once that task is done, and merged when it has a change to merge"
+                      >
+                        <span className="shrink-0">Runs after:</span>
+                        {selectedRunsAfter.title !== null ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSelected({ kind: "task", id: selectedRunsAfter.id })
+                            }
+                            className={`min-w-0 truncate rounded px-1 text-left text-indigo-300 underline decoration-indigo-500/50 underline-offset-2 hover:text-indigo-200 ${FOCUS_RING}`}
+                          >
+                            {selectedRunsAfter.title}
+                          </button>
+                        ) : (
+                          <span className="min-w-0 truncate font-mono text-zinc-300">
+                            {selectedRunsAfter.id}
+                          </span>
+                        )}
+                      </p>
+                    )}
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
                     {/* A failed task's Retry sits in its outcome banner, with what it reuses. */}
@@ -3503,6 +3532,13 @@ function TaskFeedTreeItem({
     task.state === "inbox" ||
     task.state === "failed" ||
     task.state === "waiting_for_approval";
+  // Approve All (cascade) also on a finished parent whose subtasks wait for approval: an
+  // approved planning session's task is done, its planned tasks in the inbox under it (or
+  // blocked after a failure, approved again once its cause is fixed).
+  const canApproveAll =
+    hasChildren &&
+    (canApprove ||
+      children.some((c) => ["inbox", "failed", "blocked"].includes(c.task.state)));
   const canCancel =
     task.state === "in_progress" ||
     task.state === "waiting_for_approval" ||
@@ -3583,10 +3619,10 @@ function TaskFeedTreeItem({
               {task.state === "failed" ? "Retry" : "Approve"}
             </Button>
           )}
-          {hasChildren && canApprove && (
+          {canApproveAll && (
             <Button
               size="sm"
-              variant="default"
+              variant={canApprove ? "default" : "primary"}
               disabled={busy}
               onClick={(e) => void runAction(e, () => api.cascadeApprove(task.id))}
             >

@@ -191,15 +191,20 @@ async def test_loop_dispatches_bug_fixer_for_autonomous_mode() -> None:
 
 
 async def test_task_queue_tick_claims_and_processes() -> None:
-    """``_task_queue_tick`` claims the next approved task and runs it through the orchestrator."""
+    """``_task_queue_tick`` claims the next approved task and runs it through the orchestrator.
+
+    The claim skips the tasks that wait for a merge (``waiting_for_merge``)."""
     worker = _make_worker()
     task = SimpleNamespace(id="task-9")
+    claim = AsyncMock(return_value=task)
 
-    with patch(
-        "conclave.runtime.repo.claim_next_approved", new=AsyncMock(return_value=task)
+    with (
+        patch("conclave.runtime.waiting_for_merge", new=AsyncMock(return_value={"held"})),
+        patch("conclave.runtime.repo.claim_next_approved", new=claim),
     ):
         await worker._task_queue_tick()
 
+    claim.assert_awaited_once_with(worker._db, "proj-1", skip={"held"})
     worker._orchestrator.process_task.assert_awaited_once()  # type: ignore[attr-defined]
     # The per-task cancel entry is registered and then cleaned (no leak).
     assert "task-9" not in worker._orchestrator._cancel_events
@@ -228,6 +233,7 @@ async def test_task_queue_tick_fails_task_when_process_task_escapes() -> None:
         return 0
 
     with (
+        patch("conclave.runtime.waiting_for_merge", new=AsyncMock(return_value=set())),
         patch("conclave.runtime.repo.claim_next_approved", new=AsyncMock(return_value=task)),
         patch("conclave.runtime.repo.get_task", new=AsyncMock(return_value=stranded)),
         patch("conclave.runtime.repo.finalize_task", new=fake_finalize),
@@ -253,6 +259,7 @@ async def test_task_queue_tick_backstop_respects_terminal_state() -> None:
     finalize = AsyncMock(return_value=0)
 
     with (
+        patch("conclave.runtime.waiting_for_merge", new=AsyncMock(return_value=set())),
         patch("conclave.runtime.repo.claim_next_approved", new=AsyncMock(return_value=task)),
         patch("conclave.runtime.repo.get_task", new=AsyncMock(return_value=already_done)),
         patch("conclave.runtime.repo.finalize_task", new=finalize),

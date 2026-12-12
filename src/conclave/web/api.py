@@ -76,7 +76,7 @@ from ..engine.task_diff import (
     TaskDiffError,
     compute_task_diff,
 )
-from ..engine.task_merge import TaskMergeError, merge_task, with_merge_state
+from ..engine.task_merge import TaskMergeError, cascade_approve, merge_task, with_merge_state
 from ..events import EventType
 from ..events.stream import StreamGap, stream_frames
 from ..flows import FlowError, task_flow
@@ -845,6 +845,8 @@ async def get_needs_human(
 
 @router.get("/projects/{project_id}/usage")
 async def get_usage(project_id: str, daemon: Daemon = Depends(get_daemon)) -> dict[str, Any]:
+    """The project's usage rows (one per agent run: its tasks' and its planning sessions' turns):
+    ``calls`` and ``total_cost_usd``."""
     await _require_project(daemon, project_id)
     return await repo.usage_summary(daemon.db, project_id)
 
@@ -1332,37 +1334,7 @@ async def cascade_approve_task(
     cannot cause an infinite loop.  Each node is approved at most once.
     """
     task = await _require_task(daemon, task_id)
-    approved_ids: list[str] = []
-    visited: set[str] = {task.id}
-    queue = [task]
-    depth = 0
-    _MAX_DEPTH = 1000
-    while queue:
-        depth += 1
-        if depth > _MAX_DEPTH:
-            logger.warning(
-                "cascade_approve_task hit depth cap %d at task %s — tree may be malformed",
-                _MAX_DEPTH, task_id,
-            )
-            break
-        current = queue.pop(0)
-        if current.state in (TaskState.inbox, TaskState.failed):
-            await repo.set_task_state(daemon.db, current.id, TaskState.approved)
-            await daemon.bus.emit(
-                type=EventType.task_approved, task_id=current.id,
-                payload={"cascade": True, "root": task_id},
-            )
-            approved_ids.append(current.id)
-        children = await repo.get_child_tasks(daemon.db, current.id)
-        for child in children:
-            if child.id in visited:
-                logger.warning(
-                    "cascade_approve_task detected cycle at task %s (child of %s) — skipping",
-                    child.id, current.id,
-                )
-                continue
-            visited.add(child.id)
-            queue.append(child)
+    approved_ids = await cascade_approve(daemon.db, daemon.bus, task)
     return {"approved": True, "cascade": True, "task_ids": approved_ids, "count": len(approved_ids)}
 
 

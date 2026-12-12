@@ -934,6 +934,14 @@ ALTER TABLE usage ADD COLUMN reasoning_tokens INTEGER;
 """
 
 
+# The task a task runs after (an approved planning session's tasks run one after another, in plan
+# order): it is claimed only once that task is done, and blocked when that one fails.
+_SQL_025 = """
+ALTER TABLE tasks ADD COLUMN after_task_id TEXT;
+CREATE INDEX idx_tasks_after ON tasks(after_task_id);
+"""
+
+
 def _v23_without_evolution(layer: dict[str, Any]) -> bool:
     """Remove ``experimental.workflow_evolution`` from one stored config layer, and the
     ``experimental`` section when that leaves it empty; whether anything changed."""
@@ -1019,4 +1027,5 @@ MIGRATIONS: list[Migration] = [
     ),
     Migration(version=23, name="flow_review", sql=_SQL_023, run=_without_evolver),
     Migration(version=24, name="usage_reasoning_tokens", sql=_SQL_024),
+    Migration(version=25, name="task_after_task_id", sql=_SQL_025),
 ]

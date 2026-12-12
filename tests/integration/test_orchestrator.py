@@ -1113,6 +1113,11 @@ async def test_merge_conflict_marks_task_failed_and_preserves_branch(
     task = await repo.create_task(
         db, project_id=project.id, request="add a feature file", state=TaskState.approved
     )
+    # A task that runs after it: the conflicted work is not on the target, so it is blocked.
+    after = await repo.create_task(
+        db, project_id=project.id, request="the next step", state=TaskState.approved,
+        after_task_id=task.id,
+    )
 
     orchestrator = Orchestrator(db, EventBus(db), FakeProvider(), tmp_path / "home")
 
@@ -1150,6 +1155,8 @@ async def test_merge_conflict_marks_task_failed_and_preserves_branch(
     fail_events = [e for e in events if e.type == "task.failed"]
     assert len(fail_events) == 1
     assert fail_events[0].payload.get("reason") == "merge_conflict"
+    blocked = await repo.get_task(db, after.id)
+    assert blocked is not None and blocked.state is TaskState.blocked
 
 
 async def test_merge_locks_pruned_after_merge(db: Database, tmp_path: Path) -> None:

@@ -12,7 +12,7 @@ import logging
 import re
 import sqlite3
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
@@ -632,6 +632,7 @@ async def create_task(
     swarm_id: str | None = None,
     source_branch: str | None = None,
     flow: str | None = None,
+    after_task_id: str | None = None,
 ) -> Task:
     tid = new_id()
     ts = now_iso()
@@ -639,11 +640,11 @@ async def create_task(
     norm_source = source_branch.strip() if source_branch and source_branch.strip() else None
     await db.execute(
         "INSERT INTO tasks(id, project_id, title, request, level, state, use_planner, origin, "
-        "parent_task_id, swarm_id, source_branch, flow, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "parent_task_id, after_task_id, swarm_id, source_branch, flow, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             tid, project_id, title, request, level, state.value, up, origin.value,
-            parent_task_id, swarm_id, norm_source, flow, ts, ts,
+            parent_task_id, after_task_id, swarm_id, norm_source, flow, ts, ts,
         ),
     )
     task = await get_task(db, tid)
@@ -664,7 +665,19 @@ async def get_task(db: Database, task_id: str) -> Task | None:
     return Task.from_row(row) if row else None
 
 
-# The SQLite host parameters one merged-state query binds at most (the default limit is 32766).
+async def get_tasks(db: Database, task_ids: Iterable[str]) -> list[Task]:
+    """The tasks among *task_ids* that exist, in no set order. One query per 500 ids."""
+    ids = list(dict.fromkeys(task_ids))
+    found: list[Task] = []
+    for start in range(0, len(ids), _MERGED_QUERY_CHUNK):
+        chunk = ids[start : start + _MERGED_QUERY_CHUNK]
+        marks = ", ".join("?" * len(chunk))
+        rows = await db.fetchall(f"SELECT * FROM tasks WHERE id IN ({marks})", tuple(chunk))
+        found.extend(Task.from_row(r) for r in rows)
+    return found
+
+
+# The SQLite host parameters one query by task ids binds at most (the default limit is 32766).
 _MERGED_QUERY_CHUNK = 500
 # The result summaries a merge writes (orchestrator._finish_success, task_merge.merge_task): the
 # durable trace of a merge once event retention (gc_events) has pruned its events.
@@ -768,6 +781,9 @@ async def delete_task(db: Database, task_id: str) -> bool:
     TOCTOU between the API-layer check and this delete: if the task was claimed
     between the read and the write the DELETE simply won't match (zero rows).
 
+    The tasks that ran after it (``after_task_id``) run after the task it ran after instead,
+    so a chain closes over the gap rather than waiting for a task that is gone.
+
     Returns ``True`` if the task row was deleted, ``False`` if it was
     ``in_progress`` (or didn't exist).
     """
@@ -777,10 +793,17 @@ async def delete_task(db: Database, task_id: str) -> bool:
         await conn.execute("DELETE FROM usage WHERE task_id = ?", (task_id,))
         # Delete the task; attempts, verdicts, and task_checkpoints cascade via FK.
         cur = await conn.execute(
-            "DELETE FROM tasks WHERE id = ? AND state != 'in_progress'",
+            "DELETE FROM tasks WHERE id = ? AND state != 'in_progress' RETURNING after_task_id",
             (task_id,),
         )
-        return cur.rowcount > 0
+        deleted = list(await cur.fetchall())
+        if not deleted:
+            return False
+        await conn.execute(
+            "UPDATE tasks SET after_task_id = ?, updated_at = ? WHERE after_task_id = ?",
+            (deleted[0]["after_task_id"], now_iso(), task_id),
+        )
+        return True
 
 
 async def approve_task(db: Database, task_id: str) -> bool:
@@ -805,19 +828,24 @@ async def approve_task(db: Database, task_id: str) -> bool:
 
 
 async def cancel_task_if_pending(db: Database, task_id: str) -> bool:
-    """Atomically set state to ``cancelled`` only while the task is ``inbox`` or ``approved``.
+    """Atomically set state to ``cancelled`` only while the task is ``inbox`` or ``approved``,
+    and block the tasks that needed it (its subtasks, the tasks after it), which could never
+    start.
 
     Conditional at the row level like :func:`approve_task`: a worker that claims the task
     between a caller's read and this UPDATE keeps its ``in_progress`` row (zero rows match).
     Returns ``True`` if the task was cancelled.
     """
-    async with db._write() as conn:
+    async with db.transaction() as conn:
         cur = await conn.execute(
             "UPDATE tasks SET state = ?, updated_at = ? "
             "WHERE id = ? AND state IN ('inbox', 'approved')",
             (TaskState.cancelled.value, now_iso(), task_id),
         )
-        return cur.rowcount > 0
+        if cur.rowcount == 0:
+            return False
+        await _block_descendants(conn, task_id)
+        return True
 
 
 async def cancel_task_if_waiting(db: Database, task_id: str) -> bool:
@@ -827,13 +855,17 @@ async def cancel_task_if_waiting(db: Database, task_id: str) -> bool:
     and this UPDATE keeps its ``approved`` row (zero rows match), like
     :func:`cancel_task_if_pending`. Returns ``True`` if the task was cancelled.
     """
-    async with db._write() as conn:
+    async with db.transaction() as conn:
         cur = await conn.execute(
             "UPDATE tasks SET state = ?, updated_at = ? "
             "WHERE id = ? AND state = 'waiting_for_approval'",
             (TaskState.cancelled.value, now_iso(), task_id),
         )
-        return cur.rowcount > 0
+        if cur.rowcount == 0:
+            return False
+        # The tasks that needed it could never start.
+        await _block_descendants(conn, task_id)
+        return True
 
 
 async def update_task_fields(
@@ -876,23 +908,33 @@ async def update_task_fields(
 
 
 async def claim_next_approved(
-    db: Database, project_id: str, *, max_parallel: int = 1
+    db: Database,
+    project_id: str,
+    *,
+    max_parallel: int = 1,
+    skip: Iterable[str] = (),
 ) -> Task | None:
     """Atomically pick the oldest claimable ``approved`` task and mark it ``in_progress``.
 
-    Claimability model: a task is claimable iff it has no parent OR its parent has completed
-    successfully (``state = 'done'``). Every other parent state keeps the child unclaimable —
-    both not-yet-terminal (inbox/approved/in_progress), so a subtask can never run before its
-    parent finishes, and terminal-non-success (failed/blocked/cancelled), so a doomed subtree
-    is never executed. The ``parent_task_id IS NULL`` branch is load-bearing: when no 'done'
-    rows exist the inner subquery is empty and ``IN (<empty>)`` is false, which would otherwise
-    stop parentless tasks from ever being claimed.
+    Claimability model: a task is claimable iff its parent (if any) AND the task it runs after
+    (``after_task_id``, if any) have completed successfully (``state = 'done'``). Every other
+    state of either keeps the task unclaimable — both not-yet-terminal (inbox/approved/
+    in_progress), so a subtask never runs before its parent finishes nor a planned task before
+    the one before it, and terminal-non-success (failed/blocked/cancelled), so a doomed subtree
+    or chain is never executed. The ``IS NULL`` branches are load-bearing: when no 'done' rows
+    exist the inner subquery is empty and ``IN (<empty>)`` is false, which would otherwise stop
+    tasks without a parent (or without a task to run after) from ever being claimed.
+
+    The ids in *skip* are never claimed by this call: the worker passes the tasks that wait for
+    a merge first (:func:`conclave.engine.task_merge.waiting_for_merge`), which only git can
+    tell.
 
     Concurrency invariant: at most ``max_parallel`` tasks per project may be ``in_progress``
     simultaneously (default ``1`` enforces single-flight execution; ``> 1`` enables Swarm
     parallelism across dedicated isolated worktrees).
     """
     cap = max(1, int(max_parallel))
+    skipped = json.dumps(sorted(set(skip)))
     async with db._write() as conn:
         cur = await conn.execute(
             "UPDATE tasks SET state = 'in_progress', updated_at = ? "
@@ -908,9 +950,15 @@ async def claim_next_approved(
             "      SELECT id FROM tasks WHERE state = 'done'"
             "    )"
             "  )"
+            "  AND ("
+            "    t.after_task_id IS NULL OR t.after_task_id IN ("
+            "      SELECT id FROM tasks WHERE state = 'done'"
+            "    )"
+            "  )"
+            "  AND t.id NOT IN (SELECT value FROM json_each(?))"
             "  ORDER BY t.created_at LIMIT 1"
             ") RETURNING *",
-            (now_iso(), project_id, cap),
+            (now_iso(), project_id, cap, skipped),
         )
         row = await cur.fetchone()
     return Task.from_row(row) if row else None
@@ -956,8 +1004,12 @@ async def finalize_task(
 async def _block_descendants(conn: aiosqlite.Connection, task_id: str) -> int:
     """BFS that blocks every active descendant of ``task_id`` on an already-open transaction.
 
-    Cycle-safe: a visited-set guards the walk so a cyclic ``parent_task_id`` cannot
-    cause an infinite loop.  Each node is blocked at most once.
+    A descendant is a subtask (``parent_task_id``) or a task that runs after it
+    (``after_task_id``), and theirs in turn: the tasks a planning session chained after a failed
+    one are blocked with it, transitively.
+
+    Cycle-safe: a visited-set guards the walk so a cyclic ``parent_task_id`` or
+    ``after_task_id`` cannot cause an infinite loop.  Each node is blocked at most once.
 
     Operates on a caller-supplied connection so it composes into a larger transaction
     (e.g. :func:`finalize_task`); the caller owns the surrounding BEGIN/COMMIT.
@@ -977,9 +1029,9 @@ async def _block_descendants(conn: aiosqlite.Connection, task_id: str) -> int:
             break
         parent = queue.pop(0)
         cur = await conn.execute(
-            "SELECT id FROM tasks WHERE parent_task_id = ? "
+            "SELECT id FROM tasks WHERE (parent_task_id = ? OR after_task_id = ?) "
             "AND state NOT IN ('done', 'failed', 'cancelled', 'blocked')",
-            (parent,),
+            (parent, parent),
         )
         children = [r["id"] for r in await cur.fetchall()]
         for child_id in children:

@@ -32,6 +32,7 @@ from .config import (
 from .db import Database, Project, ProjectMode, Task, TaskState
 from .db import repositories as repo
 from .engine import AgentRunner, BugFixerController, Orchestrator, SessionBudget, WorktreeManager
+from .engine.task_merge import waiting_for_merge
 from .events import EventBus, EventType
 from .hot_reload import HotReloader
 from .planning.session import PlanningOrchestrator
@@ -264,8 +265,14 @@ class ProjectWorker:
                     await reloader.on_task_complete(daemon_ref)
 
     async def _task_queue_tick(self) -> None:
-        """One task-queue iteration: claim the next approved task and process it, or back off."""
-        task = await repo.claim_next_approved(self._db, self.project_id)
+        """One task-queue iteration: claim the next approved task and process it, or back off.
+
+        A task whose parent or predecessor waits for a merge is not claimed until it is merged
+        (:func:`waiting_for_merge`).
+        """
+        task = await repo.claim_next_approved(
+            self._db, self.project_id, skip=await waiting_for_merge(self._db, self.project_id)
+        )
         if task is None:
             await self._idle_backoff()
             return
@@ -273,11 +280,17 @@ class ProjectWorker:
         await self._run_claimed_task(task)
 
     async def _swarm_queue_tick(self, max_parallel: int) -> None:
-        """Parallel Swarm iteration: claim up to *max_parallel* tasks into isolated worktrees."""
+        """Parallel Swarm iteration: claim up to *max_parallel* tasks into isolated worktrees.
+
+        As in :meth:`_task_queue_tick`, a task that waits for a merge is not claimed.
+        """
         claimed_any = False
         while len(self._active_tasks) < max_parallel and not self._stop.is_set():
             task = await repo.claim_next_approved(
-                self._db, self.project_id, max_parallel=max_parallel
+                self._db,
+                self.project_id,
+                max_parallel=max_parallel,
+                skip=await waiting_for_merge(self._db, self.project_id),
             )
             if task is None:
                 break

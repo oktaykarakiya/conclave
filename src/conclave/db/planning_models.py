@@ -134,7 +134,9 @@ class PlanningTaskNode(BaseModel):
     status: PlanningNodeStatus = PlanningNodeStatus.proposed
     level: int = 0
     sort_order: int = 0
-    task_id: str | None = None  # set after approval when real Task is created
+    # A leaf's task, set when the session is approved (a node with children gets none; a
+    # session approved before migration 25 gave every node a task).
+    task_id: str | None = None
     created_at: str
     updated_at: str
 

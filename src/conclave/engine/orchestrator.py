@@ -3301,8 +3301,10 @@ class Orchestrator:
                     status=CheckpointStatus.failed,
                     artifact={"branch": task_branch, "reason": "merge_conflict"},
                 )
+                # The work is not on the target: the tasks that need it cannot start.
                 await repo.finalize_task(
                     self._db, task.id, state=TaskState.failed, result_summary=summary,
+                    block_children=True,
                 )
                 await self._bus.emit(
                     type=EventType.node_completed,
@@ -3331,8 +3333,10 @@ class Orchestrator:
                     status=CheckpointStatus.failed,
                     artifact={"branch": task_branch, "reason": "merge_error"},
                 )
+                # The work is not on the target: the tasks that need it cannot start.
                 await repo.finalize_task(
                     self._db, task.id, state=TaskState.failed, result_summary=summary,
+                    block_children=True,
                 )
                 await self._bus.emit(
                     type=EventType.node_completed,
@@ -3580,9 +3584,10 @@ class Orchestrator:
         ``finally`` block in :meth:`process_task` is a belt-and-suspenders no-op
         when this already ran.
         """
+        # The tasks that needed it (subtasks, the tasks after it) could never start.
         await repo.finalize_task(
             self._db, task.id, state=TaskState.cancelled,
-            result_summary="cancelled by operator",
+            result_summary="cancelled by operator", block_children=True,
         )
         await self._bus.emit(
             type=EventType.task_cancelled, project_id=task.project_id, task_id=task.id,
