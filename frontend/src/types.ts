@@ -7,6 +7,8 @@ export interface Project {
   path: string;
   default_branch: string;
   mode: string;
+  /** The flow a task runs when it names none; null: main. */
+  default_flow?: string | null;
   created_at: string;
   config?: { execution?: { target_branch?: string } };
 }
@@ -61,6 +63,8 @@ export interface Task {
   result_summary: string | null;
   parent_task_id: string | null;
   swarm_id?: string | null;
+  /** The flow it runs; null: its project's default. */
+  flow?: string | null;
   plan?: Record<string, unknown> | null;
   created_at: string;
   updated_at: string;

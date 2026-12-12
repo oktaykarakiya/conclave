@@ -652,6 +652,22 @@ raise the threshold so that only longer requests are planned. Prefer several sma
   same base commit, the same spec and the same reviewers; score with acceptance tests the agents
   never see, the gate, review rounds, diff quality, cost and time. Merge the better diff.
 
+### Several flows per project
+
+A project can hold several flows: **main**, its own workflow (the config's `workflow`, with its
+versions, proposals and templates, edited with the workflow tools above), and any number of
+**named flows** (`conclave_save_flow`: a graph, or a copy of `main` or another flow; at most 30),
+for example a light flow for docs changes and a full one for risky code. All of a project's
+flows share its agents (personas, models and grants): a flow's nodes choose agents, models and
+efforts per step as main's do. One flow is the project's **default** (`conclave_set_default_flow`;
+`main` until you choose): a task runs the flow named by `conclave_create_task(flow=...)`, else
+the default **when it runs**, so planning, bug-fixer and swarm tasks follow the default too.
+`task.started` names the flow it ran. A task on a named flow does not feed main's workflow
+evolver (its history would propose changes to a graph it never ran), and its flow cannot be
+deleted while it is unfinished (nor can the default). A flow deleted under a task that had not
+started fails it (`flow_missing`). REST: `GET`/`POST /api/projects/{id}/flows`,
+`GET`/`PUT`/`DELETE /api/projects/{id}/flows/{name}`, `PUT /api/projects/{id}/default-flow`.
+
 ### Workflow proposals and versions
 - `conclave_list_workflow_proposals(project_id, state: "pending")` lists what the evolver
   suggests (a `workflow.evolution_proposed` event announces each new one): `reason.summary`,
@@ -929,6 +945,10 @@ group for the first time.
 - `conclave_decide_workflow_proposal` — approve (apply) or reject a pending proposal.
 - `conclave_list_workflow_versions` — see every recorded workflow change, newest first.
 - `conclave_revert_workflow` — restore an earlier version's graph as a new version.
+- `conclave_list_flows` — list a project's flows (main and named) and its default.
+- `conclave_save_flow` — add a named flow (a graph or a copy of another) or change one.
+- `conclave_delete_flow` — delete a named flow no unfinished task runs.
+- `conclave_set_default_flow` — choose the flow a task runs when it names none.
 
 ### Agents
 - `conclave_list_agents` — see global and project-scoped personas.

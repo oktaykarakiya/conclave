@@ -187,6 +187,8 @@ class Project(BaseModel):
     default_branch: str
     mode: ProjectMode = ProjectMode.task_queue
     config: dict[str, Any] = Field(default_factory=dict)
+    # The flow a task runs when it names none (a row of project_flows); None: the main flow.
+    default_flow: str | None = None
     created_at: str
 
     @classmethod
@@ -198,7 +200,33 @@ class Project(BaseModel):
             default_branch=row["default_branch"],
             mode=_enum(ProjectMode, row["mode"], ProjectMode.task_queue),
             config=_loads(row["config_json"], {}),
+            default_flow=row["default_flow"] if "default_flow" in row.keys() else None,
             created_at=row["created_at"],
+        )
+
+
+class ProjectFlow(BaseModel):
+    """A named flow of a project beside its main workflow: a workflow graph a task can run
+    (``Task.flow``). The agents are the project's, shared by all its flows."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    project_id: str
+    name: str
+    description: str = ""
+    graph: dict[str, Any]
+    created_at: str
+    updated_at: str
+
+    @classmethod
+    def from_row(cls, row: Any) -> ProjectFlow:
+        return cls(
+            project_id=row["project_id"],
+            name=row["name"],
+            description=row["description"],
+            graph=_loads(row["graph_json"], {}),
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
         )
 
 
@@ -219,6 +247,8 @@ class Task(BaseModel):
     origin: TaskOrigin = TaskOrigin.operator
     parent_task_id: str | None = None
     swarm_id: str | None = None
+    # The named flow it runs; None: its project's default flow when it runs.
+    flow: str | None = None
     created_at: str
     updated_at: str
     # Whether the task's change was merged into its target branch. No column holds it: the
@@ -251,6 +281,7 @@ class Task(BaseModel):
             origin=_enum(TaskOrigin, row["origin"], TaskOrigin.operator),
             parent_task_id=ptid,
             swarm_id=sid,
+            flow=row["flow"] if "flow" in keys else None,
             created_at=row["created_at"],
             updated_at=row["updated_at"],
         )

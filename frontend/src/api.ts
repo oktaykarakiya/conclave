@@ -32,6 +32,7 @@ import type {
   WorkflowProposalState,
   WorkflowVersion,
 } from "./types";
+import type { FlowDetail, FlowList } from "./flows";
 import type { Credential, McpServer } from "./grants";
 import type { ProviderBody } from "./modelProviders";
 import type { TaskDiff } from "./taskDiff";
@@ -110,6 +111,8 @@ export interface NewTask {
   use_planner: boolean | null;
   auto_approve: boolean;
   source_branch?: string | null;
+  /** The project's flow it runs; omitted: the default. */
+  flow?: string | null;
 }
 
 export interface NewPlanningSession {
@@ -439,6 +442,23 @@ export const api = {
     req<{ deleted: string }>("DELETE", `/api/model-providers/${encodeURIComponent(name)}`),
   checkModelProvider: (name: string) =>
     req<ProviderCheck>("POST", `/api/model-providers/${encodeURIComponent(name)}/check`),
+  listFlows: (pid: string) => req<FlowList>("GET", `/api/projects/${pid}/flows`),
+  getFlow: (pid: string, name: string) =>
+    req<FlowDetail>("GET", `/api/projects/${pid}/flows/${encodeURIComponent(name)}`),
+  createFlow: (
+    pid: string,
+    body: { name: string; description?: string; copy_from?: string; graph?: WorkflowGraph },
+  ) => req<{ name: string }>("POST", `/api/projects/${pid}/flows`, body),
+  updateFlow: (pid: string, name: string, body: { description: string; graph?: WorkflowGraph }) =>
+    req<{ name: string; graph: WorkflowGraph }>(
+      "PUT",
+      `/api/projects/${pid}/flows/${encodeURIComponent(name)}`,
+      body,
+    ),
+  deleteFlow: (pid: string, name: string) =>
+    req<{ deleted: string }>("DELETE", `/api/projects/${pid}/flows/${encodeURIComponent(name)}`),
+  setDefaultFlow: (pid: string, name: string) =>
+    req<{ default: string }>("PUT", `/api/projects/${pid}/default-flow`, { name }),
   listCredentials: () => req<Credential[]>("GET", "/api/credentials"),
   createCredential: (body: Record<string, unknown>) =>
     req<Credential>("POST", "/api/credentials", body),

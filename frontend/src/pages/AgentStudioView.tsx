@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "../api";
 import { AgentGrantsEditor } from "../components/AgentGrantsEditor";
+import { FlowBar } from "../components/FlowBar";
 import { WorkflowCanvas, autoLayoutWorkflow } from "../components/WorkflowCanvas";
 import { diffConfig } from "../configDiff";
 import type {
@@ -26,6 +27,7 @@ import {
   grantsOf,
   grantsProblem,
 } from "../grants";
+import { type FlowList, MAIN_FLOW } from "../flows";
 import { isOpencodeModel } from "../modelProviders";
 import { Badge, Button, NODE_KIND_COLORS, Spinner, fmtRelative, input } from "../ui";
 import type { StreamSubscribe } from "../useStream";
@@ -155,6 +157,10 @@ export function AgentStudioView({
   subscribe?: StreamSubscribe;
 }) {
   const [graph, setGraph] = useState<WorkflowGraph | null>(null);
+  // The flow on the canvas (main: the project's workflow) and the project's flows.
+  const [flowName, setFlowName] = useState<string>(MAIN_FLOW);
+  const [flowList, setFlowList] = useState<FlowList | null>(null);
+  const [flowDescription, setFlowDescription] = useState<string>("");
   const [isCustom, setIsCustom] = useState<boolean>(false);
   const [templates, setTemplates] = useState<Record<string, WorkflowGraph>>({});
   const [agents, setAgents] = useState<AgentPersona[]>([]);
@@ -231,14 +237,22 @@ export function AgentStudioView({
     setLoadError(null);
     try {
       if (projectId) {
-        const [wfEnv, agentList, cfg, storeList] = await Promise.all([
+        const [wfEnv, agentList, cfg, storeList, flows] = await Promise.all([
           api.getWorkflow(projectId),
           api.listAgents(projectId),
           api.getConfig(projectId),
           api.listStore().catch(() => [] as StoreItem[]),
+          api.listFlows(projectId).catch(() => null),
         ]);
-        setGraph(wfEnv.workflow);
-        setIsCustom(wfEnv.is_custom);
+        setFlowList(flows);
+        const named =
+          flowName !== MAIN_FLOW && flows?.flows.some((f) => f.name === flowName)
+            ? await api.getFlow(projectId, flowName)
+            : null;
+        if (flowName !== MAIN_FLOW && !named) setFlowName(MAIN_FLOW);
+        setGraph(named ? named.graph : wfEnv.workflow);
+        setFlowDescription(named?.description ?? "");
+        setIsCustom(named ? true : wfEnv.is_custom);
         setTemplates(wfEnv.templates ?? {});
         setAgents(agentList);
         setConfig(cfg);
@@ -269,7 +283,22 @@ export function AgentStudioView({
     } finally {
       setLoading(false);
     }
+  }, [projectId, flowName]);
+
+  // Another project opens on its main flow.
+  useEffect(() => {
+    setFlowName(MAIN_FLOW);
   }, [projectId]);
+
+  async function reloadFlows(show?: string) {
+    if (!projectId) return;
+    setFlowList(await api.listFlows(projectId));
+    if (show && show !== flowName) {
+      setFlowName(show);
+    } else {
+      await loadAll();
+    }
+  }
 
   useEffect(() => {
     void loadAll();
@@ -580,7 +609,18 @@ export function AgentStudioView({
     setSaveStatus("saving");
     setStatusMessage(null);
     try {
-      if (projectId) {
+      if (projectId && flowName !== MAIN_FLOW) {
+        // A named flow takes the template on the canvas; Save stores it.
+        const preset = templates[templateId];
+        if (preset) {
+          setGraph(preset);
+          setSelectedNodeId(null);
+          setSelectedEdgeId(null);
+          setConnectingFromId(null);
+          setDirty(true);
+        }
+        setSaveStatus("idle");
+      } else if (projectId) {
         const env = await api.putWorkflow(projectId, { template_id: templateId });
         setGraph(env.workflow);
         setIsCustom(env.is_custom);
@@ -619,7 +659,16 @@ export function AgentStudioView({
     setSaveStatus("saving");
     setStatusMessage(null);
     try {
-      if (projectId) {
+      if (projectId && flowName !== MAIN_FLOW) {
+        const saved = await api.updateFlow(projectId, flowName, {
+          description: flowDescription,
+          graph,
+        });
+        setGraph(saved.graph);
+        setDirty(false);
+        setSaveStatus("saved");
+        setFlowList(await api.listFlows(projectId));
+      } else if (projectId) {
         const env = await api.putWorkflow(projectId, { workflow: graph });
         setGraph(env.workflow);
         setIsCustom(env.is_custom);
@@ -916,6 +965,22 @@ export function AgentStudioView({
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-2.5">
+      {projectId && (
+        <FlowBar
+          projectId={projectId}
+          flows={flowList}
+          current={flowName}
+          dirty={dirty}
+          graph={graph}
+          onSwitch={(name) => {
+            setSelectedNodeId(null);
+            setSelectedEdgeId(null);
+            setConnectingFromId(null);
+            setFlowName(name);
+          }}
+          onChanged={reloadFlows}
+        />
+      )}
       {/* Top Toolbar (Minimalist, single row) */}
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-800/90 bg-zinc-900/80 px-3 py-2">
         {/* Left: Workflow Name & Custom/Default Badge + Preset Templates */}
@@ -1958,6 +2023,12 @@ export function AgentStudioView({
                 </div>
               ) : inspectorTab === "history" && projectId ? (
                 <div className="space-y-4">
+                  {flowName !== MAIN_FLOW && (
+                    <p className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-2.5 py-2 text-[11px] text-zinc-400">
+                      Proposals and versions are the main flow's: a named flow keeps no history,
+                      and its tasks do not feed the main flow's evolution.
+                    </p>
+                  )}
                   <div className="space-y-2">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-zinc-300">

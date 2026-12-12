@@ -790,6 +790,22 @@ INSERT OR IGNORE INTO pending_data_migrations(version) VALUES (18);
 
 # Migration 19 — the registries agents are granted from (Settings → Credentials, MCP servers): a
 # credential's value is a `secrets` row (`credential:<name>`), never part of its own.
+# Named flows of a project beside its main workflow (config.workflow): the project's default
+# flow (NULL: main) and the flow each task runs (NULL: its project's default).
+_SQL_021 = """
+CREATE TABLE project_flows (
+    project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name        TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    graph_json  TEXT NOT NULL,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    PRIMARY KEY (project_id, name)
+);
+ALTER TABLE projects ADD COLUMN default_flow TEXT;
+ALTER TABLE tasks ADD COLUMN flow TEXT;
+"""
+
 # A provider's off-peak window (JSON: start, end as HH:MM UTC, factor), '' for none.
 _SQL_020 = """
 ALTER TABLE model_providers ADD COLUMN offpeak_json TEXT NOT NULL DEFAULT '';
@@ -889,4 +905,5 @@ MIGRATIONS: list[Migration] = [
     ),
     Migration(version=19, name="credential_and_mcp_server_registries", sql=_SQL_019),
     Migration(version=20, name="model_provider_offpeak", sql=_SQL_020),
+    Migration(version=21, name="named_flows", sql=_SQL_021),
 ]

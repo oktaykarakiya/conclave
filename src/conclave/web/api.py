@@ -79,6 +79,7 @@ from ..engine.workflow_evolver import (
 )
 from ..events import EventType
 from ..events.stream import StreamGap, stream_frames
+from ..flows import FlowError, task_flow
 from ..observability.parquet_sync import export_interaction_logs_to_parquet
 from ..runtime import (
     Daemon,
@@ -910,7 +911,11 @@ async def list_tasks(
 async def create_task(
     project_id: str, body: TaskCreate, daemon: Daemon = Depends(get_daemon)
 ) -> Task:
-    await _require_project(daemon, project_id)
+    project = await _require_project(daemon, project_id)
+    try:
+        flow = await task_flow(daemon.db, project, body.flow)
+    except FlowError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
     state = TaskState.approved if body.auto_approve else TaskState.inbox
     task = await repo.create_task(
         daemon.db,
@@ -920,6 +925,7 @@ async def create_task(
         use_planner=body.use_planner,
         state=state,
         source_branch=body.source_branch,
+        flow=flow,
     )
     await daemon.bus.emit(
         type=EventType.task_created,
@@ -929,6 +935,7 @@ async def create_task(
             "title": task.title,
             "auto_approve": body.auto_approve,
             "source_branch": task.source_branch,
+            "flow": task.flow,
         },
     )
     return task

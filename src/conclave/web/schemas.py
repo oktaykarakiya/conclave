@@ -107,6 +107,8 @@ class TaskCreate(BaseModel):
     use_planner: bool | None = None
     auto_approve: bool = False
     source_branch: str | None = None
+    # The project's flow it runs (main or a named one); None: the project's default.
+    flow: str | None = Field(default=None, max_length=48)
 
 
 class SteerInput(BaseModel):

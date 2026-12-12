@@ -9,6 +9,8 @@ from importlib import resources
 from pathlib import Path
 from typing import Any, Literal
 
+from pydantic import ValidationError
+
 from .. import __version__
 from ..agents import DEFAULT_PERSONAS
 from ..config import (
@@ -67,6 +69,18 @@ from ..engine.workflow_evolver import (
     revert_workflow,
 )
 from ..events import EventType
+from ..flows import (
+    FlowCreate,
+    FlowError,
+    FlowInput,
+    create_flow,
+    flow_graph,
+    flows_summary,
+    make_default,
+    remove_flow,
+    task_flow,
+    update_flow,
+)
 from ..observability.parquet_sync import export_interaction_logs_to_parquet
 from ..providers import engine_status
 from ..runtime import (
@@ -602,6 +616,11 @@ MCP_TOOLS: list[dict[str, Any]] = [
                 "string",
                 "Optional source branch for PR reviews (e.g. 'origin/feature-login-fix'); "
                 "checks out source_branch and diffs against default_branch/target_branch.",
+            ),
+            "flow": _prop(
+                "string",
+                "The project's flow it runs: 'main' or a named flow (conclave_list_flows). "
+                "Omitted: the project's default flow when it runs.",
             ),
         },
         required=["project_id", "request"],
@@ -1278,6 +1297,51 @@ MCP_TOOLS: list[dict[str, Any]] = [
         },
     ),
     _tool(
+        "conclave_list_flows",
+        "List a project's flows: 'main' (its own workflow, edited with the workflow tools) and "
+        "its named flows, each with its node count; 'default' names the flow a task runs when "
+        "it names none. include_graphs adds each flow's graph.",
+        {
+            "project_id": _prop("string", "Project ID."),
+            "include_graphs": _prop("boolean", "Add each flow's graph.", default=False),
+        },
+        required=["project_id"],
+    ),
+    _tool(
+        "conclave_save_flow",
+        "Add or change a named flow of a project. A new flow takes 'graph' or a copy of "
+        "'copy_from' (main by default); a change replaces its description and, when given, its "
+        "graph. Its agents are the project's. 'main' is the project's own workflow: change it "
+        "with conclave_set_workflow.",
+        {
+            "project_id": _prop("string", "Project ID."),
+            "name": _prop("string", "Flow name: lowercase letters, digits, - and _."),
+            "description": _prop("string", "What the flow is for.", default=""),
+            "graph": {"type": "object", "description": "Its workflow graph (nodes, edges)."},
+            "copy_from": _prop("string", "For a new flow: the flow to copy ('main' or a name)."),
+        },
+        required=["project_id", "name"],
+    ),
+    _tool(
+        "conclave_delete_flow",
+        "Delete a named flow; never main, the default flow, or one an unfinished task runs.",
+        {
+            "project_id": _prop("string", "Project ID."),
+            "name": _prop("string", "Flow name."),
+        },
+        required=["project_id", "name"],
+    ),
+    _tool(
+        "conclave_set_default_flow",
+        "Make a flow ('main' or a named one) the project's default: the flow a task runs when "
+        "it names none (planning, bug-fixer and swarm tasks included).",
+        {
+            "project_id": _prop("string", "Project ID."),
+            "name": _prop("string", "Flow name."),
+        },
+        required=["project_id", "name"],
+    ),
+    _tool(
         "conclave_list_grant_registries",
         "List what agents can be granted: the credentials (name, env_var, description, "
         "has_value; values never leave Conclave) and the MCP servers (name, kind, command or "
@@ -1695,6 +1759,49 @@ async def _emit_projects_updated(daemon: Daemon, projects: list[Project]) -> Non
                 "config": resolved.model_dump(mode="json"),
             },
         )
+
+
+async def _flow_tool(daemon: Daemon, name: str, args: dict[str, Any]) -> Any:
+    """The named-flow tools (list, save, delete, set the default)."""
+    project = await _require_project(daemon, _opt_str(args, "project_id"))
+    flow_name = _opt_str(args, "name").strip()
+    try:
+        if name == "conclave_list_flows":
+            summary = await flows_summary(daemon.db, project)
+            if args.get("include_graphs"):
+                for entry in summary["flows"]:
+                    graph = await flow_graph(daemon.db, project, entry["name"])
+                    entry["graph"] = graph.model_dump(mode="json")
+            return summary
+        if name == "conclave_save_flow":
+            fields = {
+                k: args[k] for k in ("description", "graph", "copy_from") if args.get(k) is not None
+            }
+            existing = await repo.get_flow(daemon.db, project.id, flow_name)
+            try:
+                if existing is None:
+                    flow = await create_flow(
+                        daemon.db, project, FlowCreate.model_validate({"name": flow_name, **fields})
+                    )
+                else:
+                    fields.setdefault("description", existing.description)
+                    flow = await update_flow(
+                        daemon.db, project, flow_name, FlowInput.model_validate(fields)
+                    )
+            except ValidationError as exc:
+                raise McpToolError(
+                    "; ".join(
+                        f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}" for e in exc.errors()
+                    )
+                ) from exc
+            return flow.model_dump(mode="json")
+        if name == "conclave_delete_flow":
+            await remove_flow(daemon.db, project, flow_name)
+            return {"deleted": flow_name}
+        await make_default(daemon.db, project, flow_name)
+        return {"default": flow_name}
+    except FlowError as exc:
+        raise McpToolError(str(exc)) from exc
 
 
 async def _edit_workflow_graph(daemon: Daemon, name: str, args: dict[str, Any]) -> Any:
@@ -2199,6 +2306,14 @@ async def call_mcp_tool(daemon: Daemon, name: str, args: dict[str, Any]) -> Any:
     if name == "conclave_get_config_schema":
         return config_schema()
 
+    if name in (
+        "conclave_list_flows",
+        "conclave_save_flow",
+        "conclave_delete_flow",
+        "conclave_set_default_flow",
+    ):
+        return await _flow_tool(daemon, name, args)
+
     if name == "conclave_list_grant_registries":
         return {
             "credentials": [
@@ -2241,6 +2356,10 @@ async def call_mcp_tool(daemon: Daemon, name: str, args: dict[str, Any]) -> Any:
             # A child runs only once its parent is done, so it would wait forever.
             raise McpToolError(f"parent task not found: {parent_task_id}")
         source_branch = _opt_str(args, "source_branch") or None
+        try:
+            flow = await task_flow(daemon.db, project, _opt_str(args, "flow") or None)
+        except FlowError as exc:
+            raise McpToolError(str(exc)) from exc
         state = TaskState.approved if auto_approve else TaskState.inbox
         task = await repo.create_task(
             daemon.db,
@@ -2251,6 +2370,7 @@ async def call_mcp_tool(daemon: Daemon, name: str, args: dict[str, Any]) -> Any:
             state=state,
             parent_task_id=parent_task_id,
             source_branch=source_branch,
+            flow=flow,
         )
         await daemon.bus.emit(
             type=EventType.task_created,
@@ -2261,6 +2381,7 @@ async def call_mcp_tool(daemon: Daemon, name: str, args: dict[str, Any]) -> Any:
                 "auto_approve": auto_approve,
                 "parent_task_id": task.parent_task_id,
                 "source_branch": task.source_branch,
+                "flow": task.flow,
             },
         )
         return task.model_dump(mode="json")

@@ -6,6 +6,7 @@ import { ApiError, api } from "../api";
 import { BugCandidateActions } from "../components/BugCandidateActions";
 import { MergeDialog } from "../components/MergeDialog";
 import type { DiffState } from "../components/TaskChanges";
+import { type FlowList, hasNamedFlows } from "../flows";
 import { TaskChanges, nothingToMerge } from "../components/TaskChanges";
 import { TaskOutcome } from "../components/TaskOutcome";
 import { WorkflowCanvas } from "../components/WorkflowCanvas";
@@ -187,6 +188,9 @@ export function WorkspaceView({
   const [composerMode, setComposerMode] = useState<ComposerMode>("task");
   const [composerText, setComposerText] = useState("");
   const [sourceBranch, setSourceBranch] = useState("");
+  // The project's flows and the one the next task runs ("": the project's default).
+  const [flows, setFlows] = useState<FlowList | null>(null);
+  const [taskFlow, setTaskFlow] = useState("");
   const [composerFocused, setComposerFocused] = useState(false);
   const [autoRun, setAutoRun] = useState(true);
   const [swarmConcurrency, setSwarmConcurrency] = useState<number>(4);
@@ -319,11 +323,16 @@ export function WorkspaceView({
   // --- Data reloaders ---
   const reloadAll = useCallback(async () => {
     try {
-      const [taskList, planList, bugList] = await Promise.all([
+      const [taskList, planList, bugList, flowList] = await Promise.all([
         api.listTasks(projectId),
         api.listPlanningSessions(projectId),
         api.bugCandidates(projectId),
+        api.listFlows(projectId).catch(() => null),
       ]);
+      setFlows(flowList);
+      setTaskFlow((chosen) =>
+        chosen && flowList?.flows.some((f) => f.name === chosen) ? chosen : "",
+      );
       setTasks(taskList);
       setPlans(planList);
       setBugs(bugList);
@@ -658,6 +667,7 @@ export function WorkspaceView({
           use_planner: null,
           auto_approve: autoRun,
           source_branch: sourceBranch.trim() || null,
+          flow: taskFlow || null,
         });
         setComposerText("");
         setSourceBranch("");
@@ -1199,6 +1209,24 @@ export function WorkspaceView({
           {/* Right Action Controls */}
           {composerMode !== "bug_sweep" && (
             <div className="flex shrink-0 flex-wrap items-center justify-end gap-3 self-end lg:self-center">
+              {composerMode === "task" && hasNamedFlows(flows) && (
+                <label className="flex items-center gap-1.5 text-xs text-zinc-400">
+                  <span className="text-zinc-500">Flow:</span>
+                  <select
+                    value={taskFlow}
+                    onChange={(e) => setTaskFlow(e.target.value)}
+                    aria-label="Flow the task runs"
+                    className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-xs text-zinc-200 outline-none focus:border-indigo-500"
+                  >
+                    <option value="">Default ({flows?.default ?? "main"})</option>
+                    {(flows?.flows ?? []).map((f) => (
+                      <option key={f.name} value={f.name}>
+                        {f.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
               {composerMode === "task" && (
                 <label
                   className="flex items-center gap-1.5 text-xs text-zinc-400"
@@ -1598,6 +1626,14 @@ export function WorkspaceView({
                         text={selectedStatus?.label ?? selectedTask.state}
                         color={STATE_COLORS[selectedStatus?.tone ?? selectedTask.state]}
                       />
+                      {selectedTask.flow && (
+                        <span
+                          title="The flow this task runs"
+                          className="rounded bg-zinc-800/90 px-2 py-0.5 text-[11px] text-zinc-300 ring-1 ring-zinc-700"
+                        >
+                          Flow: {selectedTask.flow}
+                        </span>
+                      )}
                       {selectedTask.source_branch && (
                         <span
                           title={`PR Source Branch: ${selectedTask.source_branch}`}

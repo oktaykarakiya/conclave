@@ -34,6 +34,7 @@ from ..config import (
 from ..db import CheckpointStatus, Database, Project, Task, TaskState
 from ..db import repositories as repo
 from ..events import EventBus, EventType, build_notification_sink
+from ..flows import MAIN_FLOW, FlowError, flow_name_of, with_flow
 from ..providers import AgentResult, Provider, QuotaGate, WaitTracker
 from ..providers.sandbox import task_sandbox
 from .baseline import build_baseline_preamble
@@ -244,14 +245,25 @@ class Orchestrator:
         self._daemon: Any = None
 
     async def _refresh_task_config(
-        self, project_id: str, runner: AgentRunner, current_config: ConclaveConfig
+        self,
+        project_id: str,
+        runner: AgentRunner,
+        current_config: ConclaveConfig,
+        task_flow: str | None = None,
     ) -> ConclaveConfig:
-        """Re-resolve the project's config from SQLite and hot-plug it into *runner*."""
+        """Re-resolve the project's config from SQLite, with the graph of the flow the task
+        runs (*task_flow*), and hot-plug it into *runner*."""
         project = await repo.get_project(self._db, project_id)
         if project is None:
             runner._config = current_config
             return current_config
-        config = await resolve_project_config(self._db, project)
+        try:
+            config = await with_flow(
+                self._db, project, await resolve_project_config(self._db, project), task_flow
+            )
+        except FlowError:
+            # Its flow was deleted mid-run: the task keeps the graph it started with.
+            config = current_config
         runner._config = config
         return config
 
@@ -796,6 +808,12 @@ class Orchestrator:
         if project is None:
             return False
         config = await resolve_project_config(self._db, project)
+        flow = flow_name_of(project, task.flow)
+        flow_refusal: str | None = None
+        try:
+            config = await with_flow(self._db, project, config, task.flow)
+        except FlowError as exc:
+            flow_refusal = str(exc)
         repo_path = Path(project.path)
         self._repo_path = repo_path
         target_branch = _resolve_target_branch(project, config)
@@ -816,8 +834,17 @@ class Orchestrator:
                 "request": task.request[:200],
                 "target_branch": target_branch,
                 "source_branch": task.source_branch,
+                "flow": flow,
             },
         )
+
+        if flow_refusal is not None:
+            await self._fail_early(
+                task, wm, task_branch, f"its flow cannot run: {flow_refusal}",
+                reason="flow_missing",
+            )
+            await self._task_housekeeping(project.id, task.id, config)
+            return False
 
         # The test command is known from the config alone, so a task whose green gate would run
         # no tests stops here: no worktree, setup, baseline or agent dispatch is spent. A config
@@ -967,7 +994,7 @@ class Orchestrator:
             )
             if cancel_event is not None and cancel_event.is_set():
                 return await self._finish_cancelled(task, wm, task_branch)
-            config = await self._refresh_task_config(project.id, runner, config)
+            config = await self._refresh_task_config(project.id, runner, config, task.flow)
             planner = _PlannerOutcome()
             plan_preamble = await self._maybe_plan(
                 runner, task, worktree, knowledge, rules, baseline, config,
@@ -1058,7 +1085,7 @@ class Orchestrator:
             stopped_by: _RetryBound | None = None
 
             while attempts < max_retries:
-                config = await self._refresh_task_config(project.id, runner, config)
+                config = await self._refresh_task_config(project.id, runner, config, task.flow)
                 use_memory = config.experimental.cross_attempt_memory
                 test_command = _test_command(config, None)
                 test_command = await apply_quarantine(self._db, project.id, test_command)
@@ -1377,7 +1404,7 @@ class Orchestrator:
                 if cancel_event is not None and cancel_event.is_set():
                     return await self._finish_cancelled(task, wm, task_branch)
 
-                config = await self._refresh_task_config(project.id, runner, config)
+                config = await self._refresh_task_config(project.id, runner, config, task.flow)
                 budget = config.execution.wall_clock_budget_minutes
                 # Test integrity: which pre-existing tests this attempt deleted, removed or
                 # skipped, read from git (never the fitted prompt diff) before the reviewers run,
@@ -1421,7 +1448,7 @@ class Orchestrator:
                     failed = True
                     break
                 if failed:
-                    config = await self._refresh_task_config(project.id, runner, config)
+                    config = await self._refresh_task_config(project.id, runner, config, task.flow)
                     dev_node_cfg = _find_workflow_node(config, "developer", "developer")
                     if dev_node_cfg is None and config.workflow is not None:
                         dev_node_cfg = next(
@@ -1460,7 +1487,7 @@ class Orchestrator:
                 await run_git(worktree, "checkout-index", "-a", "-f")
                 await run_git(worktree, "clean", "-fd", "-e", ".venv/")
 
-                config = await self._refresh_task_config(project.id, runner, config)
+                config = await self._refresh_task_config(project.id, runner, config, task.flow)
                 test_command = _test_command(config, None)
                 test_command = await apply_quarantine(self._db, project.id, test_command)
                 gate_timeout = resolve_agent(config, "tester").timeout_minutes * 60
@@ -1857,16 +1884,18 @@ class Orchestrator:
             )
         finally:
             # experimental.workflow_evolution decides: off skips this, suggest (default) stores a
-            # proposal, auto applies the change as a workflow version.
+            # proposal, auto applies the change as a workflow version. It evolves the main flow,
+            # so a task that ran a named flow does not feed it.
             with contextlib.suppress(Exception):
-                await evolve_project_workflow(
-                    self._db,
-                    self._bus,
-                    project.id,
-                    task_id=task.id,
-                    gate_failed_after_review=gate_failed_after_review,
-                    automatic=True,
-                )
+                if flow == MAIN_FLOW:
+                    await evolve_project_workflow(
+                        self._db,
+                        self._bus,
+                        project.id,
+                        task_id=task.id,
+                        gate_failed_after_review=gate_failed_after_review,
+                        automatic=True,
+                    )
             await self._task_housekeeping(project.id, task.id, config)
 
     async def _task_housekeeping(

@@ -37,6 +37,7 @@ from .models import (
     ModelProvider,
     OffPeak,
     Project,
+    ProjectFlow,
     ProjectMode,
     ProviderModel,
     QuarantineEntry,
@@ -153,6 +154,67 @@ async def set_project_mode(db: Database, project_id: str, mode: ProjectMode) -> 
 
 async def delete_project(db: Database, project_id: str) -> None:
     await db.execute("DELETE FROM projects WHERE id = ?", (project_id,))
+
+
+# --- named flows ----------------------------------------------------------------
+
+
+async def list_flows(db: Database, project_id: str) -> list[ProjectFlow]:
+    rows = await db.fetchall(
+        "SELECT * FROM project_flows WHERE project_id = ? ORDER BY name ASC", (project_id,)
+    )
+    return [ProjectFlow.from_row(r) for r in rows]
+
+
+async def get_flow(db: Database, project_id: str, name: str) -> ProjectFlow | None:
+    row = await db.fetchone(
+        "SELECT * FROM project_flows WHERE project_id = ? AND name = ?", (project_id, name)
+    )
+    return ProjectFlow.from_row(row) if row else None
+
+
+async def save_flow(
+    db: Database, project_id: str, name: str, *, description: str, graph: dict[str, Any]
+) -> ProjectFlow:
+    """Create or replace the flow *name* of *project_id*."""
+    ts = now_iso()
+    await db.execute(
+        "INSERT INTO project_flows(project_id, name, description, graph_json, created_at, "
+        "updated_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(project_id, name) DO UPDATE SET "
+        "description = excluded.description, graph_json = excluded.graph_json, "
+        "updated_at = excluded.updated_at",
+        (project_id, name, description, json.dumps(graph, sort_keys=True), ts, ts),
+    )
+    saved = await get_flow(db, project_id, name)
+    assert saved is not None
+    return saved
+
+
+async def delete_flow(db: Database, project_id: str, name: str) -> bool:
+    async with db.transaction() as conn:
+        cur = await conn.execute(
+            "DELETE FROM project_flows WHERE project_id = ? AND name = ?", (project_id, name)
+        )
+        return (cur.rowcount or 0) > 0
+
+
+async def set_default_flow(db: Database, project_id: str, name: str | None) -> None:
+    """Make *name* the project's default flow (``None``: the main flow)."""
+    await db.execute("UPDATE projects SET default_flow = ? WHERE id = ?", (name, project_id))
+
+
+async def unfinished_tasks_on_flow(db: Database, project_id: str, name: str) -> int:
+    """How many of the project's tasks name the flow *name* and have not ended."""
+    ended = ("done", "failed", "cancelled")
+    marks = ", ".join("?" for _ in ended)
+    return int(
+        await db.fetchval(
+            f"SELECT COUNT(*) FROM tasks WHERE project_id = ? AND flow = ? "
+            f"AND state NOT IN ({marks})",
+            (project_id, name, *ended),
+        )
+        or 0
+    )
 
 
 # --- workflow versions & proposals --------------------------------------------
@@ -375,6 +437,7 @@ async def create_task(
     parent_task_id: str | None = None,
     swarm_id: str | None = None,
     source_branch: str | None = None,
+    flow: str | None = None,
 ) -> Task:
     tid = new_id()
     ts = now_iso()
@@ -382,11 +445,11 @@ async def create_task(
     norm_source = source_branch.strip() if source_branch and source_branch.strip() else None
     await db.execute(
         "INSERT INTO tasks(id, project_id, title, request, level, state, use_planner, origin, "
-        "parent_task_id, swarm_id, source_branch, created_at, updated_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "parent_task_id, swarm_id, source_branch, flow, created_at, updated_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             tid, project_id, title, request, level, state.value, up, origin.value,
-            parent_task_id, swarm_id, norm_source, ts, ts,
+            parent_task_id, swarm_id, norm_source, flow, ts, ts,
         ),
     )
     task = await get_task(db, tid)
