@@ -175,9 +175,21 @@ class BugFixerController:
         between and within stages. Every dispatch of the cycle, the fix task's included, counts
         the time it waits for a usage limit in ``waits`` (the worker's session tracker).
         """
-        # (a) A candidate whose reproduction was inconclusive and is due again, else discover a
-        # genuinely new `discovered` candidate, or nothing to hunt this turn.
+        # (a) A candidate already waiting (one the operator reopened, or a cycle left before its
+        # gate): a proven one goes straight to its fix, else it is proved. Then one whose
+        # reproduction was inconclusive and is due again; else discover a genuinely new
+        # `discovered` candidate, or nothing to hunt this turn.
+        waiting = await repo.oldest_waiting_candidate(self._db, project.id, BugStatus.reproduced)
+        if waiting is not None and waiting.repro_test_path and waiting.repro_test_body:
+            pinned = ReproTest(path=waiting.repro_test_path, body=waiting.repro_test_body)
+            return await self._fix_reproduced(
+                project, waiting, pinned, config, cancel_event=cancel_event, waits=waits,
+            )
         candidate, tries = await self._due_retry(project)
+        if candidate is None:
+            candidate = await repo.oldest_waiting_candidate(
+                self._db, project.id, BugStatus.discovered
+            )
         if candidate is None:
             candidate = await discover_bug(
                 self._db, self._bus, self._provider, project, config, cancel_event=cancel_event,

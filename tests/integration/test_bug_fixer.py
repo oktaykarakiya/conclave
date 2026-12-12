@@ -672,3 +672,39 @@ async def test_the_fix_request_names_the_package_markers_to_add(
     assert "these empty files" not in bug_fixer_mod._fix_request(
         candidate, "tests/repro/test_x.py", _REPRO_BODY
     )
+
+
+async def test_a_waiting_candidate_is_taken_up_before_hunting(
+    db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A candidate the operator reopened waits in `reproduced` (with its proven test) or
+    `discovered`: the next cycle takes it up, the proven one straight to its fix, without a
+    discovery. Before, nothing took up a waiting candidate."""
+    provider = _BugFixerProvider(fix_succeeds=True)
+    project, config, controller = await _make(db, tmp_path, provider)
+    _patch_discovery(monkeypatch, None)  # a hunt would find nothing
+    candidate = await _seed_candidate(db, project)
+    await db.execute(
+        "UPDATE bug_candidates SET status = 'reproduced', repro_test_path = ?, "
+        "repro_test_body = ?, repro_test_hash = 'h' WHERE id = ?",
+        (_REPRO_PATH, _REPRO_BODY, candidate.id),
+    )
+
+    result = await controller.run_cycle(project, config)
+    assert result.outcome is CycleOutcome.fixed
+    stored = await repo.get_bug_candidate(db, candidate.id)
+    assert stored is not None and stored.status is BugStatus.fixed
+
+
+async def test_a_waiting_discovered_candidate_is_proved(
+    db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider = _BugFixerProvider(fix_succeeds=True)
+    project, config, controller = await _make(db, tmp_path, provider)
+    _patch_discovery(monkeypatch, None)
+    candidate = await _seed_candidate(db, project)  # left `discovered` (e.g. reopened)
+
+    result = await controller.run_cycle(project, config)
+    assert result.outcome is CycleOutcome.fixed
+    stored = await repo.get_bug_candidate(db, candidate.id)
+    assert stored is not None and stored.status is BugStatus.fixed

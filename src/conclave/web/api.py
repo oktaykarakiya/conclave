@@ -13,11 +13,11 @@ import json
 import logging
 from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .. import __version__
 from ..agents import DEFAULT_PERSONAS
@@ -46,6 +46,7 @@ from ..db import (
     BugCandidate,
     CheckpointStatus,
     EventRow,
+    IllegalBugTransition,
     Project,
     QuarantineEntry,
     StoreItem,
@@ -779,6 +780,54 @@ async def get_bug_candidates(
     return await repo.list_bug_candidates(
         daemon.db, project_id, limit=pagination.limit, offset=pagination.offset
     )
+
+
+class BugCandidateAction(BaseModel):
+    """An operator's note on a candidate action (optional)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    note: str | None = Field(default=None, max_length=repo.OPERATOR_NOTE_CHARS)
+
+
+async def _bug_action(
+    daemon: Daemon, candidate_id: str, action: Literal["retry", "close"], note: str | None
+) -> BugCandidate:
+    try:
+        updated = await repo.operator_bug_action(daemon.db, candidate_id, action, note)
+    except IllegalBugTransition as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if updated is None:
+        raise HTTPException(status_code=404, detail="bug candidate not found")
+    await daemon.bus.emit(
+        type=EventType.log,
+        project_id=updated.project_id,
+        payload={
+            "stage": "bug_fixer",
+            "message": updated.decline_reason or action,
+            "candidate_id": updated.id,
+            "status": updated.status.value,
+        },
+    )
+    return updated
+
+
+@router.post("/bug-candidates/{candidate_id}/retry")
+async def retry_bug_candidate(
+    candidate_id: str, body: BugCandidateAction | None = None, daemon: Daemon = Depends(get_daemon)
+) -> BugCandidate:
+    """Send a parked, handed-over or dismissed candidate back to the bug fixer (409 for any
+    other status): to its fix when it has a proven repro test, else to be proved again."""
+    return await _bug_action(daemon, candidate_id, "retry", body.note if body else None)
+
+
+@router.post("/bug-candidates/{candidate_id}/close")
+async def close_bug_candidate(
+    candidate_id: str, body: BugCandidateAction | None = None, daemon: Daemon = Depends(get_daemon)
+) -> BugCandidate:
+    """Close an open candidate (discovered, reproduced, parked or handed over; 409 otherwise):
+    dismissed, with the reason ``closed by the operator``."""
+    return await _bug_action(daemon, candidate_id, "close", body.note if body else None)
 
 
 @router.get("/projects/{project_id}/needs-human")

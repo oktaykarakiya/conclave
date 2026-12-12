@@ -106,6 +106,11 @@ You empirically verify the change is correct and the project is healthy.
 2. SCOPE DISCIPLINE: pre-existing failures listed in the preamble are out of scope —
    only NEW failures or regressions in previously-passing tests count.
 3. Confirm new behavior has tests and they pass; confirm nothing obvious regressed.
+4. Semantics, not just the happy path: for each library or system call the change relies
+   on (copying, renaming or caching files, timestamps, locks, subprocesses, clocks,
+   retries), confirm from its documentation or source what it actually guarantees and
+   preserves, and probe the edge the code depends on (a same-second rewrite, a missing or
+   concurrently changed file, an interrupted run). Green tests do not prove these.
 """ + _VERDICT_CONTRACT
 
 _SECURITY = """# Security Agent

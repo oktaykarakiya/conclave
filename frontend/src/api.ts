@@ -235,6 +235,12 @@ export const api = {
   bugCandidates: (id: string) =>
     req<BugCandidate[]>("GET", `/api/projects/${id}/bug-candidates`),
   needsHuman: (id: string) => req<BugCandidate[]>("GET", `/api/projects/${id}/needs-human`),
+  bugCandidateAction: (candidateId: string, action: "retry" | "close", note?: string) =>
+    req<BugCandidate>(
+      "POST",
+      `/api/bug-candidates/${encodeURIComponent(candidateId)}/${action}`,
+      note ? { note } : undefined,
+    ),
 
   listTasks: (id: string, opts?: string | ListTasksOptions) => {
     const o: ListTasksOptions = typeof opts === "string" ? { state: opts } : opts ?? {};

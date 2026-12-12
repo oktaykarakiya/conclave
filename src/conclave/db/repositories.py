@@ -13,7 +13,7 @@ import re
 import sqlite3
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import aiosqlite
 
@@ -1648,6 +1648,82 @@ async def transition_bug_status(
     assert updated is not None
     return BugCandidate.from_row(updated)
 
+
+
+# The operator's own actions on a candidate (REST/MCP), outside the controller's table: try a
+# parked, handed-over or dismissed candidate again, or close an open one. Never a candidate a fix
+# is running for (`fixing`) or one already fixed.
+OPERATOR_RETRY_FROM = frozenset(
+    {BugStatus.deferred, BugStatus.declined_needs_human, BugStatus.dismissed_false_positive}
+)
+OPERATOR_CLOSE_FROM = frozenset(
+    {
+        BugStatus.discovered,
+        BugStatus.reproduced,
+        BugStatus.deferred,
+        BugStatus.declined_needs_human,
+    }
+)
+OPERATOR_NOTE_CHARS = 500
+
+
+async def operator_bug_action(
+    db: Database, candidate_id: str, action: Literal["retry", "close"], note: str | None = None
+) -> BugCandidate | None:
+    """Apply an operator's *action* to a candidate; ``None`` when there is no such candidate.
+
+    ``retry`` sends it back to the bug fixer, which takes up waiting candidates before hunting:
+    to ``reproduced`` when it carries a proven repro test and was not dismissed (the fix is tried
+    again), else to ``discovered`` (it is proved again). Its reason becomes the operator's, so an
+    earlier inconclusive count starts over. ``close`` marks it ``dismissed_false_positive`` with
+    the reason ``closed by the operator`` (and the note). Raises :class:`IllegalBugTransition`
+    when the candidate's status does not allow the action.
+    """
+    async with db.transaction() as conn:
+        cur = await conn.execute("SELECT * FROM bug_candidates WHERE id = ?", (candidate_id,))
+        row = await cur.fetchone()
+        if row is None:
+            return None
+        current = BugCandidate.from_row(row)
+        said = f": {note.strip()[:OPERATOR_NOTE_CHARS]}" if note and note.strip() else ""
+        if action == "retry":
+            if current.status not in OPERATOR_RETRY_FROM:
+                raise IllegalBugTransition(
+                    f"a {current.status.value} candidate cannot be tried again"
+                )
+            proven = bool(current.repro_test_path and current.repro_test_body)
+            target = (
+                BugStatus.reproduced
+                if proven and current.status != BugStatus.dismissed_false_positive
+                else BugStatus.discovered
+            )
+            reason = f"reopened by the operator{said}"
+        else:
+            if current.status not in OPERATOR_CLOSE_FROM:
+                raise IllegalBugTransition(f"a {current.status.value} candidate cannot be closed")
+            target = BugStatus.dismissed_false_positive
+            reason = f"closed by the operator{said}"
+        await conn.execute(
+            "UPDATE bug_candidates SET status = ?, decline_reason = ?, last_examined_at = ? "
+            "WHERE id = ?",
+            (target.value, reason, now_iso(), candidate_id),
+        )
+        cur = await conn.execute("SELECT * FROM bug_candidates WHERE id = ?", (candidate_id,))
+        updated = await cur.fetchone()
+    assert updated is not None
+    return BugCandidate.from_row(updated)
+
+
+async def oldest_waiting_candidate(
+    db: Database, project_id: str, status: BugStatus
+) -> BugCandidate | None:
+    """The project's candidate in *status* examined longest ago (the bug fixer's queue)."""
+    row = await db.fetchone(
+        "SELECT * FROM bug_candidates WHERE project_id = ? AND status = ? "
+        "ORDER BY last_examined_at ASC LIMIT 1",
+        (project_id, status.value),
+    )
+    return BugCandidate.from_row(row) if row is not None else None
 
 # --- coverage regions (Bug-Fixer region scheduler) --------------------------
 

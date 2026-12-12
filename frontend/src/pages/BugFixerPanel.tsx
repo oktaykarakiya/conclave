@@ -2,8 +2,9 @@ import type React from "react";
 import { useCallback, useEffect, useState } from "react";
 
 import { api } from "../api";
+import { BUG_ACTION_HINT, BUG_ACTION_LABEL, type BugAction, bugActions } from "../bugActions";
 import type { BugCandidate, BugStatus, Project, ProjectMode } from "../types";
-import { Spinner } from "../ui";
+import { Button, Spinner } from "../ui";
 
 // The ledger polls on this cadence (ms) — same rhythm as the Tasks list.
 const POLL_MS = 4000;
@@ -196,7 +197,7 @@ export function BugFixerPanel({ project }: { project: Project }) {
 
       {/* Scroll region: needs-human queue + ledger */}
       <div className="-mr-1 min-h-0 flex-1 space-y-5 overflow-y-auto pr-1">
-        <NeedsHumanSection items={needsHuman} loading={loading} />
+        <NeedsHumanSection items={needsHuman} loading={loading} onChanged={reload} />
 
         <section className="space-y-2">
           <div className="flex items-center justify-between gap-2">
@@ -226,7 +227,7 @@ export function BugFixerPanel({ project }: { project: Project }) {
               </div>
             </div>
           ) : (
-            <LedgerTable rows={candidates} />
+            <LedgerTable rows={candidates} onChanged={reload} />
           )}
         </section>
       </div>
@@ -298,9 +299,11 @@ function ModeToggle({
 function NeedsHumanSection({
   items,
   loading,
+  onChanged,
 }: {
   items: BugCandidate[];
   loading: boolean;
+  onChanged: () => void;
 }) {
   // Hide entirely until we have data — an empty review queue is the happy path
   // and shouldn't take up space.
@@ -317,7 +320,7 @@ function NeedsHumanSection({
       </div>
       <p className="text-xs text-rose-200/70">
         The Bug-Fixer exhausted its auto-fix attempts on these — they're parked for an
-        operator decision.
+        operator decision: try one again (after fixing what its reason names), or close it.
       </p>
       <div className="space-y-2">
         {items.map((c) => (
@@ -352,6 +355,7 @@ function NeedsHumanSection({
                 prefix="Reason: "
               />
             )}
+            <CandidateActions c={c} onDone={onChanged} />
           </div>
         ))}
       </div>
@@ -363,7 +367,7 @@ function NeedsHumanSection({
 /* Ledger table                                                             */
 /* ------------------------------------------------------------------------ */
 
-function LedgerTable({ rows }: { rows: BugCandidate[] }) {
+function LedgerTable({ rows, onChanged }: { rows: BugCandidate[]; onChanged: () => void }) {
   return (
     <div className="overflow-hidden rounded-xl border border-zinc-800">
       {/* Desktop: a real table. Mobile: stacked cards (table layout cramps on
@@ -405,6 +409,8 @@ function LedgerTable({ rows }: { rows: BugCandidate[] }) {
                   text={c.claim}
                   className="mt-1 text-xs text-zinc-400"
                 />
+                <CandidateReason c={c} />
+                <CandidateActions c={c} onDone={onChanged} />
               </td>
             </tr>
           ))}
@@ -430,6 +436,8 @@ function LedgerTable({ rows }: { rows: BugCandidate[] }) {
               {locationLabel(c)}
             </div>
             <CollapsibleText text={c.claim} className="mt-1 text-xs text-zinc-400" />
+            <CandidateReason c={c} />
+            <CandidateActions c={c} onDone={onChanged} />
           </div>
         ))}
       </div>
@@ -440,6 +448,67 @@ function LedgerTable({ rows }: { rows: BugCandidate[] }) {
 /* ------------------------------------------------------------------------ */
 /* Shared bits                                                              */
 /* ------------------------------------------------------------------------ */
+
+/** Why a candidate is parked, dismissed or handed over (the needs-human cards show it already). */
+function CandidateReason({ c }: { c: BugCandidate }) {
+  if (!c.decline_reason || c.status === "declined_needs_human") return null;
+  if (c.status !== "deferred" && c.status !== "dismissed_false_positive") return null;
+  return (
+    <CollapsibleText text={c.decline_reason} className="mt-1 text-xs text-zinc-500" prefix="Reason: " />
+  );
+}
+
+/** The operator's actions on one candidate: try again, close (none while a fix runs). */
+function CandidateActions({ c, onDone }: { c: BugCandidate; onDone: () => void }) {
+  const actions = bugActions(c.status);
+  const [busy, setBusy] = useState<BugAction | null>(null);
+  const [error, setError] = useState("");
+  if (actions.length === 0) return null;
+
+  async function run(action: BugAction) {
+    setBusy(action);
+    setError("");
+    try {
+      await api.bugCandidateAction(c.id, action);
+      onDone();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <div
+      role="group"
+      aria-label={`Actions for ${locationLabel(c)}`}
+      className="mt-2 flex flex-wrap items-center gap-2"
+    >
+      {actions.map((action) => (
+        <Button
+          key={action}
+          size="sm"
+          variant={action === "retry" ? "default" : "ghost"}
+          disabled={busy !== null}
+          title={BUG_ACTION_HINT[action]}
+          className="min-h-[32px]"
+          onClick={(e) => {
+            e.stopPropagation();
+            void run(action);
+          }}
+        >
+          {busy === action && <Spinner size={12} />}
+          {BUG_ACTION_LABEL[action]}
+        </Button>
+      ))}
+      {error && (
+        <span role="alert" className="text-xs text-rose-300">
+          {error}
+        </span>
+      )}
+    </div>
+  );
+}
 
 /**
  * Long free-text with a collapsed preview + "Show more" / "Show less" toggle.

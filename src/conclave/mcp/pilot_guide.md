@@ -782,6 +782,9 @@ add guidance with `conclave_interject_planning_message`, then `conclave_approve_
   after the third try its reason says `given up` and names the commands to check. A sweep that
   only ever parks candidates means the project's setup or test command does not run in a fresh
   worktree. The hunter is told the region's known candidates, so it looks for another bug.
+  The bug fixer takes up waiting candidates before it hunts. To send a parked or handed-over
+  one back (after fixing the setup, say), `conclave_retry_bug_candidate`; to drop one,
+  `conclave_close_bug_candidate` (both also in the Bug-Fixer panel).
 - If a model's `model_reported` differs from the configured one, stop and investigate before
   trusting results (wrong engine, wrong model string, or routing problem).
 - Settings saved under the first opencode engine (before it was removed, and opencode came back
@@ -915,6 +918,9 @@ group for the first time.
 ### Quarantine
 - `conclave_list_bug_candidates` — review candidates from the autonomous bug-fixer ledger.
 - `conclave_list_needs_human` — review the candidates the bug fixer handed to a human.
+- `conclave_retry_bug_candidate` — send a parked, handed-over or dismissed candidate back to the
+  bug fixer (its fix again when it has a proven test, else proved again).
+- `conclave_close_bug_candidate` — close an open candidate (`closed by the operator`).
 - `conclave_list_quarantine` — inspect quarantined test patterns and gate health.
 - `conclave_get_quarantine_integrity` — check gate health: which quarantine entries expired.
 - `conclave_add_quarantine` — quarantine a flaky test pattern until a date.

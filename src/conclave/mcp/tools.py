@@ -7,7 +7,7 @@ import re
 from datetime import date
 from importlib import resources
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from .. import __version__
 from ..agents import DEFAULT_PERSONAS
@@ -37,6 +37,7 @@ from ..config import (
 )
 from ..db import (
     CheckpointStatus,
+    IllegalBugTransition,
     Project,
     ProjectMode,
     StoreItem,
@@ -1045,6 +1046,29 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "limit": _prop("integer", "Max candidates to return (1-500, default 50).", default=50),
         },
         required=["project_id"],
+    ),
+    _tool(
+        "conclave_retry_bug_candidate",
+        "Send a bug candidate that is parked (deferred), handed to a human "
+        "(declined_needs_human) or dismissed back to the bug fixer, which takes it up before "
+        "hunting: to its fix when it has a proven repro test, else to be proved again (REST POST "
+        "/api/bug-candidates/{candidate_id}/retry). Any other status is refused.",
+        {
+            "candidate_id": _prop("string", "Bug candidate ID."),
+            "note": _prop("string", "Optional note, kept in its reason (at most 500 characters)."),
+        },
+        required=["candidate_id"],
+    ),
+    _tool(
+        "conclave_close_bug_candidate",
+        "Close an open bug candidate (discovered, reproduced, deferred or "
+        "declined_needs_human): dismissed, reason 'closed by the operator' (REST POST "
+        "/api/bug-candidates/{candidate_id}/close). A fixing or fixed one is refused.",
+        {
+            "candidate_id": _prop("string", "Bug candidate ID."),
+            "note": _prop("string", "Optional note, kept in its reason (at most 500 characters)."),
+        },
+        required=["candidate_id"],
     ),
     _tool(
         "conclave_list_quarantine",
@@ -2781,6 +2805,38 @@ async def call_mcp_tool(daemon: Daemon, name: str, args: dict[str, Any]) -> Any:
         limit = max(1, min(_opt_int(args, "limit", 50), 500))
         cands = await repo.list_needs_human(daemon.db, project.id, limit=limit)
         return [c.model_dump(mode="json") for c in cands]
+
+    if name in ("conclave_retry_bug_candidate", "conclave_close_bug_candidate"):
+        candidate_id = _opt_str(args, "candidate_id")
+        if not candidate_id:
+            raise McpToolError("candidate_id is required")
+        note = args.get("note")
+        if note is not None and (
+            not isinstance(note, str) or len(note) > repo.OPERATOR_NOTE_CHARS
+        ):
+            raise McpToolError(
+                f"note must be a string of at most {repo.OPERATOR_NOTE_CHARS} characters"
+            )
+        action: Literal["retry", "close"] = (
+            "retry" if name == "conclave_retry_bug_candidate" else "close"
+        )
+        try:
+            acted = await repo.operator_bug_action(daemon.db, candidate_id, action, note)
+        except IllegalBugTransition as exc:
+            raise McpToolError(str(exc)) from exc
+        if acted is None:
+            raise McpToolError(f"bug candidate not found: {candidate_id}")
+        await daemon.bus.emit(
+            type=EventType.log,
+            project_id=acted.project_id,
+            payload={
+                "stage": "bug_fixer",
+                "message": acted.decline_reason or action,
+                "candidate_id": acted.id,
+                "status": acted.status.value,
+            },
+        )
+        return acted.model_dump(mode="json")
 
     if name == "conclave_list_quarantine":
         project = await _require_project(daemon, _opt_str(args, "project_id"))
