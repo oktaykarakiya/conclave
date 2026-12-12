@@ -21,6 +21,7 @@ from httpx import ASGITransport
 
 from conclave.config import (
     GLOBAL_DEFAULTS_PRESET,
+    ConclaveConfig,
     deep_merge,
     load_global_overrides,
     load_layered_config,
@@ -656,10 +657,22 @@ EXPECTED_DELTAS: dict[str, dict[str, Any]] = {
 
 
 def _after_v18(delta: dict[str, Any]) -> dict[str, Any]:
-    """*delta* as the later migration 18 leaves it: the project's Claude Code workers kept on the
-    host (``execution.sandbox_claude_code: false``)."""
-    execution = {**delta.get("execution", {}), "sandbox_claude_code": False}
+    """*delta* as the later migrations leave it: 18 keeps the project's Claude Code workers on
+    the host (``execution.sandbox_claude_code: false``), 22 its repository without a
+    ``.conclave/`` folder (``execution.sync_conclave_dir: false``)."""
+    execution = {
+        **delta.get("execution", {}),
+        "sandbox_claude_code": False,
+        "sync_conclave_dir": False,
+    }
     return {**delta, "execution": execution}
+
+
+def _after_v22(config: ConclaveConfig) -> ConclaveConfig:
+    """*config* with its repository kept without a ``.conclave/`` folder, as migration 22
+    leaves every project attached before it."""
+    execution = config.execution.model_copy(update={"sync_conclave_dir": False})
+    return config.model_copy(update={"execution": execution})
 
 
 async def _connect(path: Path) -> Database:
@@ -736,14 +749,15 @@ async def test_migration_13_rewrites_stored_configs_to_minimal_deltas(
             assert project is not None
             assert project.config == _after_v18(EXPECTED_DELTAS[name]), name
             effective = await resolve_project_config(database, project)
-            assert effective == effective_before[name], name
+            assert effective == _after_v22(effective_before[name]), name
             assert await _merge_branch(database, pid) == legacy_branches[name], name
             assert effective.execution.target_branch == legacy_branches[name], name
         frozen = await repo.get_project(database, ids["frozen"])
         assert frozen is not None
-        assert await resolve_project_config(database, frozen) == load_project_config(
-            LEGACY_ROWS["frozen"]
-        )  # the legacy built-in + stored config too
+        # the legacy built-in + stored config too
+        assert await resolve_project_config(database, frozen) == _after_v22(
+            load_project_config(LEGACY_ROWS["frozen"])
+        )
         rows = await _raw_rows(database)
         for pid in left_alone:  # corrupt or invalid: migration 13 leaves it as it is
             branch, raw = rows_before[pid]

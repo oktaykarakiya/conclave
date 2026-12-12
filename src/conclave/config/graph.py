@@ -136,6 +136,14 @@ class WorkflowNode(BaseModel):
         default_factory=list,
         description="Per-node skills injected into dispatch.",
     )
+    knowledge: list[str] = Field(
+        default_factory=list,
+        max_length=20,
+        description=(
+            "Knowledge items (by name) this step adds for its own dispatch, beside those its "
+            "agent has: e.g. a release checklist for a release step only."
+        ),
+    )
     compact_before_start: bool | None = Field(
         default=None,
         description=(

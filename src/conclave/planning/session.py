@@ -34,6 +34,7 @@ from ..engine.runner import QuotaEvents, effort_clamped_payload
 from ..engine.verdict import parse_verdict
 from ..events import EventBus, EventType
 from ..home import conclave_home
+from ..knowledge import knowledge_for
 from ..observability.parquet_sync import log_agent_interaction
 from ..providers import (
     AgentResult,
@@ -598,6 +599,9 @@ class PlanningOrchestrator:
             persona = await repo.get_agent(self._db, agent_name, session.project_id)
             if persona is not None and persona.persona_md.strip():
                 context_parts.append(f"AGENT PERSONA:\n{persona.persona_md.strip()}")
+            known = await knowledge_for(self._db, session.project_id, agent_name)
+            if known:
+                context_parts.append(f"REPO KNOWLEDGE:\n{known}")
             if project_cwd is not None:
                 # The checkout's rule files, less those this turn's engine loads natively.
                 rules = rules_for_dispatch(

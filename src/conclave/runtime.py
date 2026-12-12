@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from .conclave_dir import SyncResult
 from .config import (
     CLAUDE_CODE_PREFIX,
     OPENCODE_PREFIX,
@@ -58,6 +59,8 @@ async def hot_reload_watch_enabled(db: Database) -> bool:
 
 # How often the daemon deletes expired interaction logs, after the pass at its start.
 INTERACTION_LOG_RETENTION_INTERVAL_SECONDS = 3600.0
+# How often every project's .conclave/ is checked against its settings.
+CONCLAVE_DIR_SWEEP_SECONDS = 60.0
 
 
 async def prune_interaction_logs(db: Database) -> int:
@@ -420,10 +423,47 @@ class Daemon:
         for project in await repo.list_projects(self.db):
             await self.start_worker(project.id)
         if "PYTEST_CURRENT_TEST" not in os.environ:
-            for coro in (self._watch_reload_loop(), self._interaction_log_retention_loop()):
+            for coro in (
+                self._watch_reload_loop(),
+                self._interaction_log_retention_loop(),
+                self._conclave_dir_loop(),
+            ):
                 bg_task = asyncio.create_task(coro)
                 self._bg_tasks.add(bg_task)
                 bg_task.add_done_callback(self._bg_tasks.discard)
+
+    async def sync_conclave_dir(self, project_id: str, message: str = "update") -> SyncResult:
+        """Commit the project's ``.conclave/`` export when it changed (:mod:`conclave_dir`),
+        with a ``log`` event (stage ``repository_folder``) when it committed or failed."""
+        from .conclave_dir import sync_project
+
+        project = await repo.get_project(self.db, project_id)
+        if project is None:
+            return SyncResult("off")
+        result = await sync_project(self.db, self.orchestrator, project, message)
+        if result.status in ("committed", "error"):
+            await self.bus.emit(
+                type=EventType.log,
+                project_id=project_id,
+                payload={
+                    "stage": "repository_folder",
+                    "status": result.status,
+                    "sha": result.sha,
+                    "message": result.message,
+                },
+            )
+        return result
+
+    async def _conclave_dir_loop(self) -> None:
+        """Background loop: keep every project's ``.conclave/`` in step (each minute), for the
+        changes made where no caller synced at once (settings, agents)."""
+        while True:
+            await asyncio.sleep(CONCLAVE_DIR_SWEEP_SECONDS)
+            for project in await repo.list_projects(self.db):
+                try:
+                    await self.sync_conclave_dir(project.id)
+                except Exception:
+                    logger.warning(".conclave/ sweep failed for %s", project.id, exc_info=True)
 
     async def _interaction_log_retention_loop(self) -> None:
         """Background loop: delete the expired interaction logs once an hour."""

@@ -205,6 +205,44 @@ class Project(BaseModel):
         )
 
 
+class KnowledgeItem(BaseModel):
+    """What a project's agents know: a titled Markdown note for every agent (``agents``
+    ``["*"]``) or those named. ``proposed`` items (e.g. a post-mortem's lessons) reach no agent
+    until a person approves them."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    project_id: str
+    name: str
+    title: str
+    body: str
+    agents: list[str] = Field(default_factory=lambda: ["*"])
+    status: Literal["active", "proposed"] = "active"
+    source: str = "operator"
+    task_id: str | None = None
+    created_at: str
+    updated_at: str
+
+    def applies_to(self, agent: str) -> bool:
+        return "*" in self.agents or agent in self.agents
+
+    @classmethod
+    def from_row(cls, row: Any) -> KnowledgeItem:
+        agents = _loads(row["agents_json"], ["*"])
+        return cls(
+            project_id=row["project_id"],
+            name=row["name"],
+            title=row["title"],
+            body=row["body"],
+            agents=[a for a in agents if isinstance(a, str)] if isinstance(agents, list) else ["*"],
+            status="proposed" if row["status"] == "proposed" else "active",
+            source=row["source"],
+            task_id=row["task_id"],
+            created_at=row["created_at"],
+            updated_at=row["updated_at"],
+        )
+
+
 class ProjectFlow(BaseModel):
     """A named flow of a project beside its main workflow: a workflow graph a task can run
     (``Task.flow``). The agents are the project's, shared by all its flows."""

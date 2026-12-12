@@ -24,6 +24,7 @@ from ..db import Database
 from ..db import repositories as repo
 from ..events import EventBus, EventType, build_notification_sink
 from ..home import conclave_home
+from ..knowledge import knowledge_for
 from ..observability.parquet_sync import log_agent_interaction
 from ..providers import (
     AgentResult,
@@ -323,6 +324,14 @@ class AgentRunner:
             else f"You are the {agent} agent of an autonomous software engineering team."
         )
         settings = resolve_agent(self._config, agent)
+        # The project's knowledge for this agent, plus what its step adds for itself.
+        from .graph_executor import resolve_workflow
+
+        step_items = next(
+            (n.knowledge for n in resolve_workflow(self._config).nodes if n.id == node_id), []
+        )
+        known = await knowledge_for(self._db, self._project_id, agent, step_items)
+        repo_knowledge = "\n\n".join(part for part in (repo_knowledge, known) if part)
         model = model_override if model_override is not None else settings.model
         effort: Effort | str | None = (
             effort_override if effort_override is not None else settings.effort

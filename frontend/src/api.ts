@@ -33,6 +33,7 @@ import type {
   WorkflowVersion,
 } from "./types";
 import type { FlowDetail, FlowList } from "./flows";
+import type { KnowledgeItem } from "./knowledge";
 import type { Credential, McpServer } from "./grants";
 import type { ProviderBody } from "./modelProviders";
 import type { TaskDiff } from "./taskDiff";
@@ -442,6 +443,37 @@ export const api = {
     req<{ deleted: string }>("DELETE", `/api/model-providers/${encodeURIComponent(name)}`),
   checkModelProvider: (name: string) =>
     req<ProviderCheck>("POST", `/api/model-providers/${encodeURIComponent(name)}/check`),
+  listKnowledge: (pid: string, status?: "active" | "proposed") =>
+    req<KnowledgeItem[]>(
+      "GET",
+      `/api/projects/${pid}/knowledge${status ? `?status=${status}` : ""}`,
+    ),
+  createKnowledge: (pid: string, body: Record<string, unknown>) =>
+    req<KnowledgeItem>("POST", `/api/projects/${pid}/knowledge`, body),
+  updateKnowledge: (pid: string, name: string, body: Record<string, unknown>) =>
+    req<KnowledgeItem>("PUT", `/api/projects/${pid}/knowledge/${encodeURIComponent(name)}`, body),
+  approveKnowledge: (pid: string, name: string) =>
+    req<KnowledgeItem>(
+      "POST",
+      `/api/projects/${pid}/knowledge/${encodeURIComponent(name)}/approve`,
+    ),
+  deleteKnowledge: (pid: string, name: string) =>
+    req<{ deleted: string }>(
+      "DELETE",
+      `/api/projects/${pid}/knowledge/${encodeURIComponent(name)}`,
+    ),
+  conclaveDirState: (pid: string) =>
+    req<{ enabled: boolean; in_step: boolean }>("GET", `/api/projects/${pid}/conclave-dir`),
+  syncConclaveDir: (pid: string) =>
+    req<{ status: string; message: string; sha: string | null }>(
+      "POST",
+      `/api/projects/${pid}/conclave-dir/sync`,
+    ),
+  importConclaveDir: (pid: string) =>
+    req<{ knowledge: number; flows: number; agents: number; settings: boolean; skipped: string[] }>(
+      "POST",
+      `/api/projects/${pid}/conclave-dir/import`,
+    ),
   listFlows: (pid: string) => req<FlowList>("GET", `/api/projects/${pid}/flows`),
   getFlow: (pid: string, name: string) =>
     req<FlowDetail>("GET", `/api/projects/${pid}/flows/${encodeURIComponent(name)}`),

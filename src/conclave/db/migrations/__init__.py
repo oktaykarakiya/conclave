@@ -790,6 +790,26 @@ INSERT OR IGNORE INTO pending_data_migrations(version) VALUES (18);
 
 # Migration 19 — the registries agents are granted from (Settings → Credentials, MCP servers): a
 # credential's value is a `secrets` row (`credential:<name>`), never part of its own.
+# Knowledge items of a project: what its agents know (all of them, or those named), proposed
+# items waiting for a person, and existing projects keeping their repository untouched.
+_SQL_022 = """
+CREATE TABLE knowledge_items (
+    project_id  TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name        TEXT NOT NULL,
+    title       TEXT NOT NULL,
+    body        TEXT NOT NULL,
+    agents_json TEXT NOT NULL DEFAULT '["*"]',
+    status      TEXT NOT NULL DEFAULT 'active',
+    source      TEXT NOT NULL DEFAULT 'operator',
+    task_id     TEXT,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL,
+    PRIMARY KEY (project_id, name)
+);
+ALTER TABLE projects ADD COLUMN conclave_dir_hash TEXT;
+INSERT OR IGNORE INTO pending_data_migrations(version) VALUES (22);
+"""
+
 # Named flows of a project beside its main workflow (config.workflow): the project's default
 # flow (NULL: main) and the flow each task runs (NULL: its project's default).
 _SQL_021 = """
@@ -864,6 +884,24 @@ async def _claude_code_on_the_host(conn: Any) -> None:
     logger.info("projects keeping Claude Code workers on the host: %d", changed)
 
 
+async def _conclave_dir_off_for_existing(conn: Any) -> None:
+    """v22: store ``execution.sync_conclave_dir: false`` for every project that sets none, so
+    an upgrade commits nothing to any repository's target branch until its operator turns the
+    .conclave/ folder on. Projects attached later inherit the built-in (on)."""
+    cur = await conn.execute("SELECT id, config_json FROM projects")
+    for proj in list(await cur.fetchall()):
+        stored = _json_object(proj["config_json"])
+        if stored is None:
+            continue
+        execution = stored.setdefault("execution", {})
+        if not isinstance(execution, dict) or "sync_conclave_dir" in execution:
+            continue
+        execution["sync_conclave_dir"] = False
+        await conn.execute(
+            "UPDATE projects SET config_json = ? WHERE id = ?", (json.dumps(stored), proj["id"])
+        )
+
+
 MIGRATIONS: list[Migration] = [
     Migration(version=1, name="initial_schema", sql=_SQL_001),
     Migration(version=2, name="add_ai_enriched_to_repo_knowledge", sql=_SQL_002),
@@ -906,4 +944,10 @@ MIGRATIONS: list[Migration] = [
     Migration(version=19, name="credential_and_mcp_server_registries", sql=_SQL_019),
     Migration(version=20, name="model_provider_offpeak", sql=_SQL_020),
     Migration(version=21, name="named_flows", sql=_SQL_021),
+    Migration(
+        version=22,
+        name="knowledge_items",
+        sql=_SQL_022,
+        run=_conclave_dir_off_for_existing,
+    ),
 ]

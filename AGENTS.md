@@ -14,7 +14,7 @@ Conclave — a portable, web-driven autonomous AI coding team that drives the Cl
 ## Quality gate (always run before declaring done)
 
 ```bash
-ruff check src tests && mypy && pytest -q         # Python: 1764 tests (deterministic, zero LLM cost)
+ruff check src tests && mypy && pytest -q         # Python: 1782 tests (deterministic, zero LLM cost)
 cd frontend && npx tsc --noEmit && npm run build  # TypeScript strict + rebuild SPA
 cd frontend && npx vitest run                     # SPA unit tests (pure modules, no DOM)
 ```
@@ -55,7 +55,7 @@ cd frontend && npm run build       # build SPA into src/conclave/web/static/
 
 ## Critical conventions
 
-- **Config is SQLite-backed and edited via the UI** — never introduce YAML/config files.
+- **Config is SQLite-backed and edited via the UI** — never introduce YAML/config files. The one copy outside the database is the repository's `.conclave/` folder (`conclave_dir.py`, `knowledge.py`, migration 22): knowledge items, named flows, project agents and the settings delta, exported from the database (the source) and committed to the target branch by Conclave when `execution.sync_conclave_dir` is on (built-in on; off stored for projects attached before), restored by `import_project`; never secrets or run history. Knowledge reaches each dispatch whole as REPO KNOWLEDGE (`knowledge_for` in `AgentRunner.run` and the planning turn), bounded when saved; a post-mortem's lessons are only proposed.
 - **Config is layered; projects store deltas**: effective = built-in → global (`global-defaults` preset) → project branch (`default_branch` as `execution.target_branch`) → project delta → `agent_overrides`. Resolve with `resolve_project_config` and write with `save_project_config` / `create_project_with_config` / `save_global_config` (`config/resolver.py`), which store only what differs from what the project inherits; never resolve config from `project.config` alone, write it directly, or copy global settings into a project. Every write of a workflow graph runs under `graph_edit_lock(db)` (`config/resolver.py`, lock order: graph, then config, then database): the project and global config writers take it themselves, and code that reads a graph and saves a change of it (the MCP graph tools, the evolver's compare-and-apply) holds it across both and saves with `save_project_workflow(..., graph_locked=True)`, since the lock is not re-entrant.
 - **Never cut irreplaceable prompt content** (task request, plan, reviewer feedback, steer, planning prompt). Only recoverable bulk (diffs, gate/test and setup output) is fitted, via `engine/context_limits.py` under the `context.*` limits, with a visible marker and a `context_truncated` event.
 - **DB migrations are append-only**: add a new entry to the `MIGRATIONS` list in `src/conclave/db/migrations/`. Never edit an already-applied migration. The runner records `schema_version` atomically.

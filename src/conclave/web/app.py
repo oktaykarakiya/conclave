@@ -24,6 +24,7 @@ from .api import router as api_router
 from .claude_code_routes import router as claude_code_router
 from .flow_routes import router as flow_router
 from .grant_routes import router as grant_router
+from .knowledge_routes import router as knowledge_router
 from .mcp_routes import router as mcp_router
 from .provider_routes import router as provider_router
 from .ws import router as ws_router
@@ -387,6 +388,7 @@ def create_app(daemon: Daemon, *, manage_lifecycle: bool = True) -> FastAPI:
     app.include_router(provider_router)
     app.include_router(grant_router)
     app.include_router(flow_router)
+    app.include_router(knowledge_router)
     app.include_router(claude_code_router)
     app.include_router(mcp_router)
     app.include_router(ws_router)

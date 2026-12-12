@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import re
+from dataclasses import asdict
 from datetime import date
 from importlib import resources
 from pathlib import Path
@@ -13,6 +14,7 @@ from pydantic import ValidationError
 
 from .. import __version__
 from ..agents import DEFAULT_PERSONAS
+from ..conclave_dir import export_files, export_hash, import_project
 from ..config import (
     EdgeCondition,
     NodeKind,
@@ -80,6 +82,14 @@ from ..flows import (
     remove_flow,
     task_flow,
     update_flow,
+)
+from ..knowledge import (
+    KnowledgeCreate,
+    KnowledgeError,
+    KnowledgeInput,
+    approve_item,
+    create_item,
+    update_item,
 )
 from ..observability.parquet_sync import export_interaction_logs_to_parquet
 from ..providers import engine_status
@@ -1342,6 +1352,64 @@ MCP_TOOLS: list[dict[str, Any]] = [
         required=["project_id", "name"],
     ),
     _tool(
+        "conclave_list_knowledge",
+        "List a project's knowledge items: what its agents know (each for every agent, '*', or "
+        "those named), with their bodies. status 'proposed' lists the post-mortem lessons "
+        "waiting for a person's decision.",
+        {
+            "project_id": _prop("string", "Project ID."),
+            "status": _prop("string", "active or proposed (omitted: both).",
+                            enum=["active", "proposed"]),
+        },
+        required=["project_id"],
+    ),
+    _tool(
+        "conclave_save_knowledge",
+        "Add or change a knowledge item of a project: a titled Markdown note its agents get in "
+        "every dispatch (agents ['*'] or those named; a workflow node's 'knowledge' adds items "
+        "for its step only). At most 100 items of 20000 characters. Synced to .conclave/.",
+        {
+            "project_id": _prop("string", "Project ID."),
+            "name": _prop("string", "Item name: lowercase letters, digits, - and _."),
+            "title": _prop("string", "Title."),
+            "body": _prop("string", "Markdown body."),
+            "agents": {"type": "array", "items": {"type": "string"},
+                       "description": "Agent names, or ['*'] for every agent (default)."},
+        },
+        required=["project_id", "name", "title", "body"],
+    ),
+    _tool(
+        "conclave_delete_knowledge",
+        "Delete a knowledge item of a project (a proposed one: reject it).",
+        {
+            "project_id": _prop("string", "Project ID."),
+            "name": _prop("string", "Item name."),
+        },
+        required=["project_id", "name"],
+    ),
+    _tool(
+        "conclave_approve_knowledge",
+        "Approve a proposed knowledge item (e.g. a post-mortem's lessons): from now on its "
+        "agents get it. Only on the owner's decision.",
+        {
+            "project_id": _prop("string", "Project ID."),
+            "name": _prop("string", "Item name."),
+        },
+        required=["project_id", "name"],
+    ),
+    _tool(
+        "conclave_conclave_dir",
+        "The repository's .conclave/ folder (knowledge, named flows, project agents, settings): "
+        "'status' says whether the project keeps it and whether it is in step, 'sync' commits a "
+        "change now, 'import' restores the project from it (after a reinstall).",
+        {
+            "project_id": _prop("string", "Project ID."),
+            "action": _prop("string", "status, sync or import.",
+                            enum=["status", "sync", "import"]),
+        },
+        required=["project_id", "action"],
+    ),
+    _tool(
         "conclave_list_grant_registries",
         "List what agents can be granted: the credentials (name, env_var, description, "
         "has_value; values never leave Conclave) and the MCP servers (name, kind, command or "
@@ -1761,6 +1829,63 @@ async def _emit_projects_updated(daemon: Daemon, projects: list[Project]) -> Non
         )
 
 
+async def _knowledge_tool(daemon: Daemon, name: str, args: dict[str, Any]) -> Any:
+    """The knowledge and .conclave/ tools."""
+    project = await _require_project(daemon, _opt_str(args, "project_id"))
+    item_name = _opt_str(args, "name").strip()
+    try:
+        if name == "conclave_list_knowledge":
+            status = _opt_str(args, "status") or None
+            if status not in (None, "active", "proposed"):
+                raise McpToolError("status is active or proposed")
+            items = await repo.list_knowledge(daemon.db, project.id, status)
+            return {"items": [i.model_dump(mode="json") for i in items]}
+        if name == "conclave_save_knowledge":
+            fields = {k: args[k] for k in ("title", "body", "agents") if args.get(k) is not None}
+            try:
+                if await repo.get_knowledge(daemon.db, project.id, item_name) is None:
+                    item = await create_item(
+                        daemon.db, project.id,
+                        KnowledgeCreate.model_validate({"name": item_name, **fields}),
+                    )
+                else:
+                    item = await update_item(
+                        daemon.db, project.id, item_name, KnowledgeInput.model_validate(fields)
+                    )
+            except ValidationError as exc:
+                raise McpToolError(
+                    "; ".join(
+                        f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}" for e in exc.errors()
+                    )
+                ) from exc
+            await daemon.sync_conclave_dir(project.id, f"save knowledge {item.name}")
+            return item.model_dump(mode="json")
+        if name == "conclave_delete_knowledge":
+            if not await repo.delete_knowledge(daemon.db, project.id, item_name):
+                raise McpToolError(f"no knowledge item named {item_name!r}")
+            await daemon.sync_conclave_dir(project.id, f"remove knowledge {item_name}")
+            return {"deleted": item_name}
+        if name == "conclave_approve_knowledge":
+            item = await approve_item(daemon.db, project.id, item_name)
+            await daemon.sync_conclave_dir(project.id, f"approve knowledge {item_name}")
+            return item.model_dump(mode="json")
+        action = _opt_str(args, "action")
+        if action == "sync":
+            return asdict(await daemon.sync_conclave_dir(project.id, "sync"))
+        if action == "import":
+            return asdict(await import_project(daemon.db, project))
+        if action != "status":
+            raise McpToolError("action is status, sync or import")
+        config = await resolve_project_config(daemon.db, project)
+        stored = await daemon.db.fetchval(
+            "SELECT conclave_dir_hash FROM projects WHERE id = ?", (project.id,)
+        )
+        digest = export_hash(await export_files(daemon.db, project))
+        return {"enabled": config.execution.sync_conclave_dir, "in_step": stored == digest}
+    except KnowledgeError as exc:
+        raise McpToolError(str(exc)) from exc
+
+
 async def _flow_tool(daemon: Daemon, name: str, args: dict[str, Any]) -> Any:
     """The named-flow tools (list, save, delete, set the default)."""
     project = await _require_project(daemon, _opt_str(args, "project_id"))
@@ -1794,11 +1919,14 @@ async def _flow_tool(daemon: Daemon, name: str, args: dict[str, Any]) -> Any:
                         f"{'.'.join(str(p) for p in e['loc'])}: {e['msg']}" for e in exc.errors()
                     )
                 ) from exc
+            await daemon.sync_conclave_dir(project.id, f"save flow {flow.name}")
             return flow.model_dump(mode="json")
         if name == "conclave_delete_flow":
             await remove_flow(daemon.db, project, flow_name)
+            await daemon.sync_conclave_dir(project.id, f"delete flow {flow_name}")
             return {"deleted": flow_name}
         await make_default(daemon.db, project, flow_name)
+        await daemon.sync_conclave_dir(project.id, f"default flow {flow_name}")
         return {"default": flow_name}
     except FlowError as exc:
         raise McpToolError(str(exc)) from exc
@@ -2313,6 +2441,15 @@ async def call_mcp_tool(daemon: Daemon, name: str, args: dict[str, Any]) -> Any:
         "conclave_set_default_flow",
     ):
         return await _flow_tool(daemon, name, args)
+
+    if name in (
+        "conclave_list_knowledge",
+        "conclave_save_knowledge",
+        "conclave_delete_knowledge",
+        "conclave_approve_knowledge",
+        "conclave_conclave_dir",
+    ):
+        return await _knowledge_tool(daemon, name, args)
 
     if name == "conclave_list_grant_registries":
         return {

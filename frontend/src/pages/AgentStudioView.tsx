@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { AgentGrantsEditor } from "../components/AgentGrantsEditor";
 import { FlowBar } from "../components/FlowBar";
+import { KnowledgePanel, StepKnowledge } from "../components/KnowledgePanel";
 import { WorkflowCanvas, autoLayoutWorkflow } from "../components/WorkflowCanvas";
 import { diffConfig } from "../configDiff";
 import type {
@@ -176,7 +177,7 @@ export function AgentStudioView({
 
   const [drawerOpen, setDrawerOpen] = useState<boolean>(true);
   const [inspectorTab, setInspectorTab] = useState<
-    "inspector" | "personas" | "store" | "history"
+    "inspector" | "personas" | "store" | "knowledge" | "history"
   >("inspector");
 
   // Workflow history (project only): pending evolver proposals and recorded versions
@@ -1186,6 +1187,20 @@ export function AgentStudioView({
               {projectId && (
                 <button
                   type="button"
+                  onClick={() => setInspectorTab("knowledge")}
+                  title="What the project's agents know"
+                  className={`flex-1 border-b-2 py-2 text-xs font-semibold transition-colors ${
+                    inspectorTab === "knowledge"
+                      ? "border-indigo-500 text-white"
+                      : "border-transparent text-zinc-400 hover:text-zinc-200"
+                  }`}
+                >
+                  Knowledge
+                </button>
+              )}
+              {projectId && (
+                <button
+                  type="button"
                   onClick={() => setInspectorTab("history")}
                   title="Evolver proposals and the workflow's version history"
                   className={`flex-1 border-b-2 py-2 text-xs font-semibold transition-colors ${
@@ -1568,6 +1583,16 @@ export function AgentStudioView({
                             Add
                           </Button>
                         </div>
+                      </div>
+                    )}
+
+                    {projectId && selectedNode.agent && (
+                      <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-2.5">
+                        <StepKnowledge
+                          projectId={projectId}
+                          value={selectedNode.knowledge ?? []}
+                          onChange={(next) => updateNode(selectedNode.id, { knowledge: next })}
+                        />
                       </div>
                     )}
 
@@ -2021,6 +2046,8 @@ export function AgentStudioView({
                     ))}
                   </div>
                 </div>
+              ) : inspectorTab === "knowledge" && projectId ? (
+                <KnowledgePanel projectId={projectId} agentNames={agents.map((a) => a.name)} />
               ) : inspectorTab === "history" && projectId ? (
                 <div className="space-y-4">
                   {flowName !== MAIN_FLOW && (

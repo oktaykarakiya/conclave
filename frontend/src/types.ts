@@ -181,6 +181,8 @@ export interface WorkflowNode {
   model?: string | null;
   effort?: string | null;
   skills?: string[];
+  /** Knowledge items (by name) this step adds for its own dispatch. */
+  knowledge?: string[];
   compact_before_start?: boolean | null;
   pause_after?: boolean;
   await_human_approval?: boolean;

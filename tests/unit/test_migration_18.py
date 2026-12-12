@@ -77,11 +77,15 @@ async def test_existing_projects_keep_claude_code_on_the_host(
         assert await db.fetchval("SELECT MAX(version) FROM schema_version") == latest
         assert await db.fetchval("SELECT COUNT(*) FROM pending_data_migrations") == 0
 
-        assert await _stored(db, bare.id) == {"execution": {"sandbox_claude_code": False}}
+        # Migration 22 also keeps each one's repository without a .conclave/ folder.
+        off = {"sync_conclave_dir": False}
+        assert await _stored(db, bare.id) == {"execution": {"sandbox_claude_code": False, **off}}
         assert await _stored(db, tested.id) == {
-            "execution": {"baseline_test_command": "pytest -q", "sandbox_claude_code": False}
+            "execution": {
+                "baseline_test_command": "pytest -q", "sandbox_claude_code": False, **off
+            }
         }
-        assert await _stored(db, chosen.id) == {"execution": {"sandbox_claude_code": True}}
+        assert await _stored(db, chosen.id) == {"execution": {"sandbox_claude_code": True, **off}}
         assert await _stored(db, odd.id) == {"execution": ["not", "an", "object"]}
         assert await _stored(db, corrupt.id) == [1, 2]
         for project, sandboxed in ((bare, False), (tested, False), (chosen, True)):

@@ -35,6 +35,7 @@ from ..db import CheckpointStatus, Database, Project, Task, TaskState
 from ..db import repositories as repo
 from ..events import EventBus, EventType, build_notification_sink
 from ..flows import MAIN_FLOW, FlowError, flow_name_of, with_flow
+from ..knowledge import propose_lessons
 from ..providers import AgentResult, Provider, QuotaGate, WaitTracker
 from ..providers.sandbox import task_sandbox
 from .baseline import build_baseline_preamble
@@ -3371,7 +3372,11 @@ class Orchestrator:
             )
             prompt = (
                 "This task FAILED after exhausting its retries. Analyze why and produce a "
-                "rewritten task specification more likely to succeed, per your system prompt.\n\n"
+                "rewritten task specification more likely to succeed, per your system prompt. "
+                "End with a section headed exactly `LESSONS FOR THE TEAM:` listing the durable, "
+                "repository-specific facts the team should know on any later task (how to run "
+                "or test something, a trap in the code, a convention), or `none`; a person "
+                "reviews them before any agent gets them.\n\n"
                 f"ORIGINAL TASK:\n{task.request}\n\n"
                 f"ATTEMPTS MADE: {attempts}\n"
             )
@@ -3399,6 +3404,21 @@ class Orchestrator:
                 agent="postmortem",
                 payload={"analysis": result.text, "attempts": attempts},
             )
+            proposed = await propose_lessons(
+                self._db, task.project_id, task.id, task.title, result.text
+            )
+            if proposed is not None:
+                await self._bus.emit(
+                    type=EventType.log,
+                    project_id=task.project_id,
+                    task_id=task.id,
+                    agent="postmortem",
+                    payload={
+                        "stage": "knowledge_proposed",
+                        "name": proposed.name,
+                        "message": f"knowledge proposed: {proposed.title}",
+                    },
+                )
         except Exception:
             logger.warning("post-mortem failed for task %s", task.id, exc_info=True)
 

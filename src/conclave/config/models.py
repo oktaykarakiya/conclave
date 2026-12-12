@@ -353,6 +353,15 @@ class ExecutionSettings(BaseModel):
             "off until it is switched on."
         ),
     )
+    sync_conclave_dir: bool = Field(
+        default=True,
+        description=(
+            "Keep the repository's .conclave/ folder in step with the project's knowledge, "
+            "named flows, project agents and settings: Conclave commits each change to the "
+            "target branch itself (one small commit, never pushed), so a reinstall restores "
+            "them from the repository. Never secrets or run history."
+        ),
+    )
     sandbox_tool_paths: list[SandboxToolPath] = Field(
         default_factory=list,
         max_length=20,

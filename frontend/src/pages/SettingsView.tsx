@@ -5,6 +5,7 @@ import { diffConfig, isEmptyDiff, isPlainObject, settingsErrorText } from "../co
 import type { Integrity, Quarantine } from "../types";
 import { ClaudeCodeToken } from "../components/ClaudeCodeToken";
 import { ModelProviders } from "../components/ModelProviders";
+import { ConclaveDirCard } from "../components/ConclaveDirCard";
 import { Credentials, McpServers } from "../components/GrantRegistries";
 import { Badge, Button, Card, Spinner, input } from "../ui";
 
@@ -1088,6 +1089,8 @@ export function SettingsView({
           </div>
         )}
       </Card>
+
+      <ConclaveDirCard projectId={projectId} />
 
       <ClaudeCodeToken />
 

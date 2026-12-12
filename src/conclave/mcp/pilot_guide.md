@@ -652,6 +652,34 @@ raise the threshold so that only longer requests are planned. Prefer several sma
   same base commit, the same spec and the same reviewers; score with acceptance tests the agents
   never see, the gate, review rounds, diff quality, cost and time. Merge the better diff.
 
+### Knowledge and the .conclave/ folder
+
+What a project's agents should know about it (how to run something, a trap in the code, the
+company's conventions) is its **knowledge**: titled Markdown items (`conclave_save_knowledge`; at
+most 100 of 20000 characters), each for every agent (`agents: ["*"]`) or those named. A
+workflow node's `knowledge` (item names) adds items for that step only, e.g. a release checklist
+for a release step. Every dispatch gets its agent's and step's active items whole, in its
+prompt's REPO KNOWLEDGE section (planning turns too); keep them short and durable, since every
+dispatch pays for them. The project's rule files (AGENTS.md, CLAUDE.md, CONCLAVE.md) still reach
+every agent as PROJECT RULES. A failed task's post-mortem ends with `LESSONS FOR THE TEAM`; its
+lessons become a **proposed** item (`lesson-<task>`) that no agent gets until the owner approves
+it (`conclave_approve_knowledge`) or rejects it (`conclave_delete_knowledge`): never decide
+those yourself.
+
+The repository keeps the durable copy in **`.conclave/`** (`execution.sync_conclave_dir`; on for
+projects attached since, off for those attached before, until their owner turns it on): its
+knowledge (`knowledge/<name>.md`), named flows (`flows/<name>.json`), project agents
+(`agents/<name>.md`) and settings (`settings.json`: the project's settings delta and default
+flow). Conclave commits each change to the target branch itself (author Conclave, never
+pushed), within a minute or at once for knowledge and flow edits; nothing in a checkout is
+touched but a fast-forward where the target is checked out (a local change in the way fails the
+sync, retried at the next change, with a `log` event `stage: "repository_folder"`). Conclave's
+database is the source: an edit made to the folder in the repository stands until the project
+changes again, then the export replaces it. After a reinstall, attach the repository and run
+`conclave_conclave_dir(action: "import")` (Settings → Restore from .conclave/), which stores what
+validates and names what it skipped; it never deletes. Never secrets (they are not part of a
+project's settings) and never run history.
+
 ### Several flows per project
 
 A project can hold several flows: **main**, its own workflow (the config's `workflow`, with its
@@ -956,6 +984,11 @@ group for the first time.
 - `conclave_delete_agent` — remove a custom persona or reset a built-in one.
 - `conclave_configure_agent` — set model, effort, tooling, retry settings and grants per agent.
 - `conclave_list_grant_registries` — list the credentials and MCP servers agents can be granted.
+- `conclave_list_knowledge` — list a project's knowledge items (active and proposed).
+- `conclave_save_knowledge` — add or change a knowledge item (for every agent or those named).
+- `conclave_delete_knowledge` — delete a knowledge item, or reject a proposed one.
+- `conclave_approve_knowledge` — approve a proposed item (the owner's decision only).
+- `conclave_conclave_dir` — the repository's `.conclave/` folder: status, sync now, or restore.
 - `conclave_compact_session` — summarize a task's context, or digest old planning turns.
 
 ### Planning

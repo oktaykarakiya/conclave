@@ -33,6 +33,7 @@ from .models import (
     IdempotencyRecord,
     IllegalBugTransition,
     InteractionLog,
+    KnowledgeItem,
     McpServer,
     ModelProvider,
     OffPeak,
@@ -154,6 +155,66 @@ async def set_project_mode(db: Database, project_id: str, mode: ProjectMode) -> 
 
 async def delete_project(db: Database, project_id: str) -> None:
     await db.execute("DELETE FROM projects WHERE id = ?", (project_id,))
+
+
+# --- knowledge items ------------------------------------------------------------
+
+
+async def list_knowledge(
+    db: Database, project_id: str, status: str | None = None
+) -> list[KnowledgeItem]:
+    if status is None:
+        rows = await db.fetchall(
+            "SELECT * FROM knowledge_items WHERE project_id = ? ORDER BY name", (project_id,)
+        )
+    else:
+        rows = await db.fetchall(
+            "SELECT * FROM knowledge_items WHERE project_id = ? AND status = ? ORDER BY name",
+            (project_id, status),
+        )
+    return [KnowledgeItem.from_row(r) for r in rows]
+
+
+async def get_knowledge(db: Database, project_id: str, name: str) -> KnowledgeItem | None:
+    row = await db.fetchone(
+        "SELECT * FROM knowledge_items WHERE project_id = ? AND name = ?", (project_id, name)
+    )
+    return KnowledgeItem.from_row(row) if row else None
+
+
+async def save_knowledge(
+    db: Database,
+    project_id: str,
+    name: str,
+    *,
+    title: str,
+    body: str,
+    agents: Sequence[str],
+    status: str = "active",
+    source: str = "operator",
+    task_id: str | None = None,
+) -> KnowledgeItem:
+    """Create or replace the knowledge item *name* of *project_id*."""
+    ts = now_iso()
+    await db.execute(
+        "INSERT INTO knowledge_items(project_id, name, title, body, agents_json, status, source, "
+        "task_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(project_id, name) DO UPDATE SET title = excluded.title, "
+        "body = excluded.body, agents_json = excluded.agents_json, status = excluded.status, "
+        "source = excluded.source, task_id = excluded.task_id, updated_at = excluded.updated_at",
+        (project_id, name, title, body, json.dumps(list(agents)), status, source, task_id, ts, ts),
+    )
+    saved = await get_knowledge(db, project_id, name)
+    assert saved is not None
+    return saved
+
+
+async def delete_knowledge(db: Database, project_id: str, name: str) -> bool:
+    async with db.transaction() as conn:
+        cur = await conn.execute(
+            "DELETE FROM knowledge_items WHERE project_id = ? AND name = ?", (project_id, name)
+        )
+        return (cur.rowcount or 0) > 0
 
 
 # --- named flows ----------------------------------------------------------------

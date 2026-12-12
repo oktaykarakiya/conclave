@@ -57,6 +57,7 @@ async def _changed(daemon: Daemon, project: Project, message: str) -> None:
         project_id=project.id,
         payload={"stage": "flows", "message": message},
     )
+    await daemon.sync_conclave_dir(project.id, message)
 
 
 @router.get("/flows")
