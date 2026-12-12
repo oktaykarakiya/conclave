@@ -16,11 +16,12 @@ resolve their profile here.
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 
 from ..config import ArgMode, ConclaveConfig, split_opencode_model
 from ..config.models import AgentGrants
-from ..db import Database
+from ..db import Database, OffPeak
 from ..db import repositories as repo
 from ..grants import GrantError, resolve_grants
 from ..providers import (
@@ -106,6 +107,8 @@ async def resolve_dispatch_profile(
             f"{model}: the model provider {provider_name!r} has no model {model_id!r}; add it "
             "in Settings → Model providers, or choose another model"
         )
+    # Priced at the dispatch's start: a run across the window's edge keeps that price.
+    factor = price_factor(provider.offpeak, datetime.now(UTC))
     target = OpencodeTarget(
         provider=provider_name,
         model=model_id,
@@ -116,9 +119,9 @@ async def resolve_dispatch_profile(
         output_limit=entry.output_limit,
         sandbox=spec,
         writable=writable,
-        price_input=entry.price_input,
-        price_cached_input=entry.price_cached_input,
-        price_output=entry.price_output,
+        price_input=_scaled(entry.price_input, factor),
+        price_cached_input=_scaled(entry.price_cached_input, factor),
+        price_output=_scaled(entry.price_output, factor),
         effort=effort if effort in entry.efforts else None,
         grants=granted,
     )
@@ -131,6 +134,18 @@ async def resolve_dispatch_profile(
         opencode=target,
         grants=granted,
     )
+
+
+def price_factor(offpeak: OffPeak | None, now: datetime) -> float:
+    """The factor of a provider's prices at *now* (its off-peak window's, else 1)."""
+    if offpeak is None:
+        return 1.0
+    utc = now.astimezone(UTC)
+    return offpeak.factor_at(utc.hour * 60 + utc.minute)
+
+
+def _scaled(price: float | None, factor: float) -> float | None:
+    return None if price is None else round(price * factor, 6)
 
 
 def _granted_sandbox(spec: SandboxSpec, granted: DispatchGrants) -> SandboxSpec:

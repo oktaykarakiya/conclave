@@ -10,6 +10,7 @@ import {
   emptyForm,
   emptyModelRow,
   fmtContext,
+  fmtOffpeak,
   fmtPrice,
   formOf,
   keyFollowsNewHost,
@@ -22,6 +23,9 @@ import type { ModelProvider, ProviderCheck } from "../types";
 import { Badge, Button, Card, Spinner, input } from "../ui";
 
 type Editing = { mode: "create" } | { mode: "edit"; name: string } | null;
+
+// The shared field style without its full width, for fields inside a sentence.
+const inlineInput = input.replace("w-full", "").trim();
 
 export function ModelProviders() {
   const [providers, setProviders] = useState<ModelProvider[] | null>(null);
@@ -254,6 +258,9 @@ export function ModelProviders() {
                     </Button>
                   </div>
                 </div>
+                {fmtOffpeak(p) && (
+                  <p className="text-[11px] text-zinc-400">Off-peak: {fmtOffpeak(p)}</p>
+                )}
                 <ul className="flex flex-wrap gap-1.5" aria-label={`Models of ${p.name}`}>
                   {p.models.map((m) => (
                     <li
@@ -481,6 +488,43 @@ export function ModelProviders() {
               agent's effort reaches the model only as a level it accepts (sent as
               reasoning_effort); others move to the nearest one it accepts, and none selected
               keeps the model's own default.
+            </p>
+          </fieldset>
+
+          <fieldset className="space-y-2" aria-describedby={`${uid}-offpeak-hint`}>
+            <legend className="text-xs font-medium text-zinc-300">Off-peak pricing (optional)</legend>
+            <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-300">
+              <input
+                className={`${inlineInput} w-16`}
+                value={form.offpeakPercent}
+                onChange={(e) => setForm({ ...form, offpeakPercent: e.target.value })}
+                inputMode="decimal"
+                placeholder="50"
+                aria-label="Off-peak discount in percent"
+              />
+              <span>% off from</span>
+              <input
+                className={`${inlineInput} w-20 font-mono`}
+                value={form.offpeakStart}
+                onChange={(e) => setForm({ ...form, offpeakStart: e.target.value })}
+                placeholder="16:30"
+                aria-label="Off-peak window start, UTC (HH:MM)"
+                spellCheck={false}
+              />
+              <span>to</span>
+              <input
+                className={`${inlineInput} w-20 font-mono`}
+                value={form.offpeakEnd}
+                onChange={(e) => setForm({ ...form, offpeakEnd: e.target.value })}
+                placeholder="00:30"
+                aria-label="Off-peak window end, UTC (HH:MM)"
+                spellCheck={false}
+              />
+              <span>UTC, every day</span>
+            </div>
+            <p id={`${uid}-offpeak-hint`} className="text-[11px] text-zinc-400">
+              For providers that charge less at some hours. A run that starts in the window is
+              priced with the discount for its whole length. Leave the discount empty for none.
             </p>
           </fieldset>
 

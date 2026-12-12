@@ -38,6 +38,10 @@ export interface ProviderForm {
   /** A new key to store; empty keeps the stored one. */
   apiKey: string;
   clearKey: boolean;
+  /** The off-peak discount in percent ("" none), and its daily window in UTC (HH:MM). */
+  offpeakPercent: string;
+  offpeakStart: string;
+  offpeakEnd: string;
 }
 
 export interface ProviderBody {
@@ -55,6 +59,7 @@ export interface ProviderBody {
   }[];
   api_key?: string;
   clear_key?: boolean;
+  offpeak?: { start: string; end: string; factor: number };
 }
 
 export function emptyModelRow(): ProviderModelRow {
@@ -74,7 +79,17 @@ function priceText(value: number | null | undefined): string {
 }
 
 export function emptyForm(): ProviderForm {
-  return { name: "", label: "", baseUrl: "", models: [emptyModelRow()], apiKey: "", clearKey: false };
+  return {
+    name: "",
+    label: "",
+    baseUrl: "",
+    models: [emptyModelRow()],
+    apiKey: "",
+    clearKey: false,
+    offpeakPercent: "",
+    offpeakStart: "",
+    offpeakEnd: "",
+  };
 }
 
 /** The form of a stored provider: its settings, no key (one is never sent back). */
@@ -94,7 +109,38 @@ export function formOf(p: ModelProvider): ProviderForm {
     })),
     apiKey: "",
     clearKey: false,
+    offpeakPercent: p.offpeak ? String(Math.round((1 - p.offpeak.factor) * 100)) : "",
+    offpeakStart: p.offpeak?.start ?? "",
+    offpeakEnd: p.offpeak?.end ?? "",
   };
+}
+
+const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/** The off-peak window of *form* for the body, or why it cannot be saved ("" percent: none). */
+export function offpeakOf(
+  form: Pick<ProviderForm, "offpeakPercent" | "offpeakStart" | "offpeakEnd">,
+): { offpeak?: ProviderBody["offpeak"] } | { error: string } {
+  const percent = form.offpeakPercent.trim();
+  if (!percent) return {};
+  const value = Number(percent);
+  if (!/^\d+(\.\d+)?$/.test(percent) || value <= 0 || value >= 100) {
+    return { error: "The off-peak discount is a percentage above 0 and below 100, e.g. 50." };
+  }
+  const start = form.offpeakStart.trim();
+  const end = form.offpeakEnd.trim();
+  if (!HHMM_RE.test(start) || !HHMM_RE.test(end)) {
+    return { error: "The off-peak window is two UTC times as HH:MM, e.g. 16:30 to 00:30." };
+  }
+  if (start === end) return { error: "The off-peak window's start and end must differ." };
+  return { offpeak: { start, end, factor: Math.round((1 - value / 100) * 10000) / 10000 } };
+}
+
+/** A provider's off-peak window as the list shows it, or "" for none. */
+export function fmtOffpeak(p: Pick<ModelProvider, "offpeak">): string {
+  if (!p.offpeak) return "";
+  const off = Math.round((1 - p.offpeak.factor) * 100);
+  return `${off}% off ${p.offpeak.start}–${p.offpeak.end} UTC`;
 }
 
 /** The model string agents use for *model* of *provider*. */
@@ -264,7 +310,10 @@ export function providerBody(
     models.push(entry);
   }
   if (!creating && keyFollowsNewHost(form, stored)) return { error: KEY_HOST_CHANGED };
+  const window = offpeakOf(form);
+  if ("error" in window) return window;
   const body: ProviderBody = { label: form.label.trim(), base_url: baseUrl, models };
+  if (window.offpeak) body.offpeak = window.offpeak;
   if (creating) body.name = name;
   const key = form.apiKey.trim();
   if (key) {

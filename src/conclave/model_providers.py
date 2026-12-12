@@ -24,7 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from . import __version__
 from .config import PROVIDER_MODEL_RE, PROVIDER_NAME_RE, Effort, resolve_project_config
-from .db import Database, ModelProvider
+from .db import Database, ModelProvider, OffPeak
 from .db import repositories as repo
 from .providers.sandbox import configured_models
 
@@ -103,6 +103,8 @@ class ProviderInput(BaseModel):
     models: list[ProviderModelInput] = Field(min_length=1, max_length=50)
     api_key: str | None = Field(default=None, max_length=4096)
     clear_key: bool = False
+    # Its models' prices are lower in this daily UTC window (None: never).
+    offpeak: OffPeak | None = None
 
     @field_validator("label")
     @classmethod

@@ -609,6 +609,34 @@ class ProviderModel(BaseModel):
     efforts: list[str] = Field(default_factory=list)
 
 
+_HHMM = r"^([01]\d|2[0-3]):[0-5]\d$"
+
+
+class OffPeak(BaseModel):
+    """A provider's daily off-peak window, UTC: from ``start`` to ``end`` (``end`` before
+    ``start`` crosses midnight) its models' prices are multiplied by ``factor``."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    start: str = Field(pattern=_HHMM)
+    end: str = Field(pattern=_HHMM)
+    factor: float = Field(gt=0, lt=1)
+
+    def model_post_init(self, _context: Any) -> None:
+        if self.start == self.end:
+            raise ValueError("the off-peak window's start and end must differ")
+
+    def factor_at(self, minute_of_day: int) -> float:
+        """The price factor at *minute_of_day* (UTC, 0-1439): ``factor`` inside the window
+        (its start included, its end not), else 1."""
+        start = int(self.start[:2]) * 60 + int(self.start[3:])
+        end = int(self.end[:2]) * 60 + int(self.end[3:])
+        inside = start <= minute_of_day < end if start < end else (
+            minute_of_day >= start or minute_of_day < end
+        )
+        return self.factor if inside else 1.0
+
+
 class Credential(BaseModel):
     """A credential of the registry (Settings → Credentials): a named secret an agent granted it
     (``grants.credentials``) gets as the environment variable ``env_var``. Its value is a row of
@@ -691,6 +719,8 @@ class ModelProvider(BaseModel):
     base_url: str
     models: list[ProviderModel] = Field(default_factory=list)
     has_key: bool = False
+    # Its models' prices are lower in this window (e.g. DeepSeek's off-peak); None: never.
+    offpeak: OffPeak | None = None
     created_at: str
     updated_at: str
 
@@ -711,9 +741,21 @@ class ModelProvider(BaseModel):
             base_url=row["base_url"],
             models=models,
             has_key=row["secret_id"] is not None,
+            offpeak=_offpeak(row),
             created_at=row["created_at"],
             updated_at=row["updated_at"],
         )
+
+
+def _offpeak(row: Any) -> OffPeak | None:
+    raw = _loads(row["offpeak_json"], None) if "offpeak_json" in row.keys() else None
+    if not isinstance(raw, dict):
+        return None
+    try:
+        return OffPeak.model_validate(raw)
+    except ValueError:
+        logger.warning("model provider %s: skipped a stored off-peak window", row["name"])
+        return None
 
 
 class WorkflowVersionSource(StrEnum):

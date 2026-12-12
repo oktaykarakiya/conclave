@@ -400,3 +400,31 @@ async def test_prices_and_effort_levels_are_stored_in_order(client: httpx.AsyncC
     )
     listed = (await client.get(_BASE)).json()
     assert listed[0]["models"][0]["efforts"] == ["low", "high", "max"]
+
+
+async def test_an_offpeak_window_is_stored_and_a_bad_one_refused(
+    client: httpx.AsyncClient,
+) -> None:
+    window = {"start": "16:30", "end": "00:30", "factor": 0.5}
+    made = await client.post("/api/model-providers", json=_body(offpeak=window))
+    assert made.status_code == 201 and made.json()["offpeak"] == window
+    listed = (await client.get("/api/model-providers")).json()
+    assert listed[0]["offpeak"] == window
+    update = {k: v for k, v in _body().items() if k not in ("name", "api_key")}
+    assert (await client.put("/api/model-providers/qwen", json=update)).status_code == 200
+    for bad in (
+        {"start": "24:00", "end": "01:00", "factor": 0.5},
+        {"start": "16:30", "end": "16:30", "factor": 0.5},
+        {"start": "16:30", "end": "00:30", "factor": 1},
+        {"start": "16:30", "end": "00:30", "factor": 0},
+        {"start": "16:30", "end": "00:30"},
+    ):
+        refused = await client.put(
+            "/api/model-providers/qwen", json={**update, "offpeak": bad}
+        )
+        assert refused.status_code == 422, bad
+        assert [e["loc"][1] for e in refused.json()["detail"]] == ["offpeak"], bad
+    kept = await client.put("/api/model-providers/qwen", json={**update, "offpeak": window})
+    assert kept.json()["offpeak"] == window
+    cleared = await client.put("/api/model-providers/qwen", json=update)
+    assert cleared.status_code == 200 and cleared.json()["offpeak"] is None

@@ -267,7 +267,9 @@ lands. This guide is model-agnostic usage knowledge; read it once per session be
   OpenAI-compatible chat completions endpoint (vLLM, llama.cpp, a hosted API) with the models it
   serves, their context windows and, optionally, each model's price (USD per million tokens:
   input on a cache miss, input from the cache, output; then usage and `total_cost_usd` show what
-  its runs cost, else they count 0) and the reasoning effort levels it accepts (sent as the
+  its runs cost, else they count 0; a provider's optional off-peak window, a daily UTC span
+  with a discount such as DeepSeek's, prices a run that starts in it at the lower rate for its
+  whole length) and the reasoning effort levels it accepts (sent as the
   request's `reasoning_effort`; e.g. DeepSeek's `deepseek-flash`: low, high, max). `<provider>` is the registry name (lowercase letters,
   digits and `-`); `<model>` is the provider's model id and may hold a `/`. The operator manages
   the registry in Settings → Model providers (REST `GET`/`POST /api/model-providers`, `PUT` and

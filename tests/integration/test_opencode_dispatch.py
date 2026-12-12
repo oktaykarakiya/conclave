@@ -13,17 +13,20 @@ import asyncio
 import json
 import sys
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from conclave.config import ArgMode, ConclaveConfig
-from conclave.db import Database, ProviderModel
+from conclave.db import Database, OffPeak, ProviderModel
 from conclave.db import repositories as repo
+from conclave.engine import dispatch_profile as dispatch_profile_module
 from conclave.engine.dispatch_profile import (
     DispatchProfileError,
     dispatch_effort,
+    price_factor,
     resolve_dispatch_profile,
 )
 from conclave.engine.project_rules import (
@@ -39,6 +42,7 @@ from conclave.providers import (
     opencode_cli,
     sandbox,
 )
+from conclave.providers.opencode_cli import opencode_config
 from conclave.providers.sandbox import SandboxSpec
 
 _FAKE_BWRAP = f"""#!{sys.executable}
@@ -475,3 +479,54 @@ async def test_a_priced_model_gives_its_dispatch_the_price_and_effort(
         effort="xhigh", cwd=None, home=home,
     )
     assert odd.opencode is not None and odd.opencode.effort is None and odd.effort is None
+
+
+@pytest.mark.parametrize(
+    ("hour", "minute", "factor"),
+    [(16, 29, 1.0), (16, 30, 0.5), (23, 59, 0.5), (0, 29, 0.5), (0, 30, 1.0), (9, 0, 1.0)],
+)
+def test_an_offpeak_window_across_midnight_prices_by_the_minute(
+    hour: int, minute: int, factor: float
+) -> None:
+    window = OffPeak(start="16:30", end="00:30", factor=0.5)
+    assert price_factor(window, datetime(2026, 12, 12, hour, minute, tzinfo=UTC)) == factor
+    assert price_factor(None, datetime(2026, 12, 12, hour, minute, tzinfo=UTC)) == 1.0
+
+
+def test_an_offpeak_window_within_a_day_and_another_time_zone() -> None:
+    window = OffPeak(start="01:00", end="03:00", factor=0.25)
+    # 03:30 in UTC+2 is 01:30 UTC: inside.
+    plus2 = timezone(timedelta(hours=2))
+    assert price_factor(window, datetime(2026, 12, 12, 3, 30, tzinfo=plus2)) == 0.25
+    assert price_factor(window, datetime(2026, 12, 12, 3, 0, tzinfo=UTC)) == 1.0
+
+
+async def test_a_dispatch_in_the_offpeak_window_is_priced_lower(
+    db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await _priced_registry(db)
+    provider = await repo.get_model_provider(db, "deepseek")
+    assert provider is not None
+    await repo.save_model_provider(
+        db, name="deepseek", label=provider.label, base_url=provider.base_url,
+        models=provider.models, offpeak=OffPeak(start="16:30", end="00:30", factor=0.5),
+    )
+
+    class _Clock(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> _Clock:
+            return cls(2026, 12, 12, 18, 0, tzinfo=UTC)
+
+    monkeypatch.setattr(dispatch_profile_module, "datetime", _Clock)
+    profile = await resolve_dispatch_profile(
+        db, ConclaveConfig(), project_id="p1", model="opencode/deepseek/deepseek-flash",
+        effort=None, cwd=None, home=tmp_path / "home",
+    )
+    target = profile.opencode
+    assert target is not None
+    assert (target.price_input, target.price_cached_input, target.price_output) == (
+        0.15, 0.003, 0.6,
+    )
+    # The opencode config carries the lower price, so each step reports its real cost.
+    cost = opencode_config(target)["provider"]["conclave-deepseek"]["models"]["deepseek-flash"]
+    assert cost["cost"] == {"input": 0.15, "cache_read": 0.003, "output": 0.6}

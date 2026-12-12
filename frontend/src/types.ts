@@ -352,6 +352,8 @@ export interface ModelProvider {
   base_url: string;
   models: ProviderModel[];
   has_key: boolean;
+  /** Its models' prices are lower in this daily UTC window (factor < 1); null: never. */
+  offpeak?: { start: string; end: string; factor: number } | null;
   created_at: string;
   updated_at: string;
 }

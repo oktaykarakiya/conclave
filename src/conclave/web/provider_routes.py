@@ -45,6 +45,7 @@ async def _save(daemon: Daemon, name: str, body: ProviderInput) -> ModelProvider
         models=[ProviderModel(**m.model_dump()) for m in body.models],
         api_key=body.api_key,
         clear_key=body.clear_key,
+        offpeak=body.offpeak,
     )
 
 

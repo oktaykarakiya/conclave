@@ -3,6 +3,7 @@ import {
   KEY_HOST_CHANGED,
   emptyForm,
   fmtContext,
+  fmtOffpeak,
   fmtPrice,
   formOf,
   isOpencodeModel,
@@ -248,5 +249,46 @@ describe("prices and effort levels", () => {
       "$0.30 in · $0.006 cached · $1.20 out per 1M tokens",
     );
     expect(fmtPrice({ price_input: 0.3 })).toBe("");
+  });
+});
+
+describe("off-peak pricing", () => {
+  it("sends a window as a price factor and none when the discount is empty", () => {
+    const out = providerBody(
+      form({ offpeakPercent: "50", offpeakStart: "16:30", offpeakEnd: "00:30" }),
+      true,
+    );
+    expect("body" in out && out.body.offpeak).toEqual({ start: "16:30", end: "00:30", factor: 0.5 });
+    const none = providerBody(form({ offpeakStart: "16:30", offpeakEnd: "00:30" }), true);
+    expect("body" in none && "offpeak" in none.body).toBe(false);
+  });
+  it("refuses a discount or window that does not fit", () => {
+    for (const over of [
+      { offpeakPercent: "100", offpeakStart: "16:30", offpeakEnd: "00:30" },
+      { offpeakPercent: "0", offpeakStart: "16:30", offpeakEnd: "00:30" },
+      { offpeakPercent: "half", offpeakStart: "16:30", offpeakEnd: "00:30" },
+      { offpeakPercent: "50", offpeakStart: "24:00", offpeakEnd: "00:30" },
+      { offpeakPercent: "50", offpeakStart: "16:30", offpeakEnd: "16:30" },
+      { offpeakPercent: "50", offpeakStart: "", offpeakEnd: "00:30" },
+    ]) {
+      expect("error" in providerBody(form(over), true)).toBe(true);
+    }
+  });
+  it("round-trips a stored window through the form and shows it", () => {
+    const stored = {
+      name: "deepseek",
+      label: "",
+      protocol: "openai-chat",
+      base_url: "https://api.deepseek.com",
+      models: [{ id: "deepseek-flash", context_window: 1048576 }],
+      has_key: true,
+      offpeak: { start: "16:30", end: "00:30", factor: 0.25 },
+      created_at: "",
+      updated_at: "",
+    };
+    const f = formOf(stored);
+    expect([f.offpeakPercent, f.offpeakStart, f.offpeakEnd]).toEqual(["75", "16:30", "00:30"]);
+    expect(fmtOffpeak(stored)).toBe("75% off 16:30–00:30 UTC");
+    expect(fmtOffpeak({ offpeak: null })).toBe("");
   });
 });

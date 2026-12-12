@@ -35,6 +35,7 @@ from .models import (
     InteractionLog,
     McpServer,
     ModelProvider,
+    OffPeak,
     Project,
     ProjectMode,
     ProviderModel,
@@ -2137,11 +2138,13 @@ async def save_model_provider(
     models: list[ProviderModel],
     api_key: str | None = None,
     clear_key: bool = False,
+    offpeak: OffPeak | None = None,
 ) -> ModelProvider:
     """Create or replace the registry provider *name* in one transaction. Its key: *api_key*
     replaces it when given, *clear_key* removes it, else the stored one is kept."""
     ts = now_iso()
     models_json = json.dumps([m.model_dump(exclude_none=True) for m in models])
+    offpeak_json = offpeak.model_dump_json() if offpeak is not None else ""
     secret_name = _PROVIDER_SECRET_PREFIX + name
     async with db.transaction() as conn:
         cur = await conn.execute("SELECT secret_id FROM model_providers WHERE name = ?", (name,))
@@ -2159,14 +2162,15 @@ async def save_model_provider(
         if existing:
             await conn.execute(
                 "UPDATE model_providers SET label = ?, base_url = ?, models_json = ?, "
-                "secret_id = ?, updated_at = ? WHERE name = ?",
-                (label, base_url, models_json, secret_id, ts, name),
+                "offpeak_json = ?, secret_id = ?, updated_at = ? WHERE name = ?",
+                (label, base_url, models_json, offpeak_json, secret_id, ts, name),
             )
         else:
             await conn.execute(
                 "INSERT INTO model_providers(name, label, protocol, base_url, models_json, "
-                "secret_id, created_at, updated_at) VALUES (?, ?, 'openai-chat', ?, ?, ?, ?, ?)",
-                (name, label, base_url, models_json, secret_id, ts, ts),
+                "offpeak_json, secret_id, created_at, updated_at) "
+                "VALUES (?, ?, 'openai-chat', ?, ?, ?, ?, ?, ?)",
+                (name, label, base_url, models_json, offpeak_json, secret_id, ts, ts),
             )
     saved = await get_model_provider(db, name)
     assert saved is not None

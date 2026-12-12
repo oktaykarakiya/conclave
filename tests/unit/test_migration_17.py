@@ -10,10 +10,11 @@ from conclave.db import repositories as repo
 
 async def test_the_registry_table_exists_empty(db: Database) -> None:
     cols = {r["name"] for r in await db.fetchall("PRAGMA table_info(model_providers)")}
-    assert cols == {
+    # Migration 17's columns (later migrations add more, e.g. 20's offpeak_json).
+    assert {
         "name", "label", "protocol", "base_url", "models_json", "secret_id", "created_at",
         "updated_at",
-    }
+    } <= cols
     assert await repo.list_model_providers(db) == []
 
 

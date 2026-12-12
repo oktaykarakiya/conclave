@@ -790,6 +790,11 @@ INSERT OR IGNORE INTO pending_data_migrations(version) VALUES (18);
 
 # Migration 19 — the registries agents are granted from (Settings → Credentials, MCP servers): a
 # credential's value is a `secrets` row (`credential:<name>`), never part of its own.
+# A provider's off-peak window (JSON: start, end as HH:MM UTC, factor), '' for none.
+_SQL_020 = """
+ALTER TABLE model_providers ADD COLUMN offpeak_json TEXT NOT NULL DEFAULT '';
+"""
+
 _SQL_019 = """
 CREATE TABLE credentials (
   name         TEXT PRIMARY KEY,
@@ -883,4 +888,5 @@ MIGRATIONS: list[Migration] = [
         run=_claude_code_on_the_host,
     ),
     Migration(version=19, name="credential_and_mcp_server_registries", sql=_SQL_019),
+    Migration(version=20, name="model_provider_offpeak", sql=_SQL_020),
 ]
