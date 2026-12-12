@@ -58,7 +58,7 @@ import asyncio
 import logging
 import re
 import shlex
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -74,7 +74,7 @@ from ..providers.sandbox import task_sandbox
 from .discovery import discover_bug
 from .orchestrator import Orchestrator
 from .repro import ReproTest, parse_repro_test
-from .repro_gate import ReproOutcome, reproduce_bug
+from .repro_gate import ReproOutcome, package_markers, reproduce_bug
 from .runner import AgentRunner
 from .verdict import parse_verdict
 from .worktree import WorktreeManager
@@ -277,7 +277,10 @@ class BugFixerController:
             self._db,
             project_id=project.id,
             title=self._task_title(candidate),
-            request=_fix_request(candidate, pinned_path, pinned_body),
+            request=_fix_request(
+                candidate, pinned_path, pinned_body,
+                markers=package_markers(Path(project.path), pinned_path),
+            ),
             origin=TaskOrigin.bug_fixer,
             state=TaskState.approved,  # ready to run; the controller drives it, not an operator
         )
@@ -721,13 +724,16 @@ def _repro_prompt(candidate: BugCandidate) -> str:
     return "\n".join(lines)
 
 
-def _fix_request(candidate: BugCandidate, repro_path: str, repro_body: str) -> str:
+def _fix_request(
+    candidate: BugCandidate, repro_path: str, repro_body: str, *, markers: Sequence[str] = ()
+) -> str:
     """Build the developer task request: the bug, the pinned repro test, and the green-gate bar.
 
     The request embeds the proven test VERBATIM at its vetted path and tells the developer to ADD it
     to the worktree before fixing, so the orchestrator's whole-suite green-gate (which it appends
     itself) then collects and runs it. Making that gate pass WITH the repro test present is the
-    fix's acceptance bar — the developer cannot "pass" by leaving the bug unfixed.
+    fix's acceptance bar — the developer cannot "pass" by leaving the bug unfixed. ``markers``
+    are the empty ``__init__.py`` files the test's new folders need (:func:`package_markers`).
     """
     where_bits = [b for b in (candidate.file, candidate.symbol) if b]
     where = " / ".join(where_bits) if where_bits else (candidate.region or "the codebase")
@@ -742,7 +748,14 @@ def _fix_request(candidate: BugCandidate, repro_path: str, repro_body: str) -> s
         f"it:\n\nPATH: {repro_path}\n\n"
         f"```python\n{repro_body}\n```\n\n"
         "STEPS:\n"
-        f"1. Create `{repro_path}` with the exact test body above.\n"
+        f"1. Create `{repro_path}` with the exact test body above"
+        + (
+            ", and these empty files, so its new folders are packages like the folder they sit "
+            "in (else a plain `pytest` cannot import the project's code from the test): "
+            + ", ".join(f"`{m}`" for m in markers)
+            if markers else ""
+        )
+        + ".\n"
         "2. Fix the underlying bug in the source so the behaviour the test asserts is correct.\n"
         "3. Run the authoritative green-gate (given below) and iterate until it passes with NO new "
         "failures versus the pre-existing baseline — the reproduction test MUST pass, and you must "

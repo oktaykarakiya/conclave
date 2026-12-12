@@ -658,3 +658,17 @@ async def test_three_inconclusive_tries_give_up_and_say_what_to_fix(
     assert (await controller.run_cycle(project, config)).outcome is CycleOutcome.idle
     stored = await repo.get_bug_candidate(db, candidate.id)
     assert stored is not None and stored.status is BugStatus.deferred
+
+
+async def test_the_fix_request_names_the_package_markers_to_add(
+    db: Database, tmp_path: Path
+) -> None:
+    project, _config, _controller = await _make(db, tmp_path, _BugFixerProvider())
+    candidate = await _seed_candidate(db, project)
+    with_markers = bug_fixer_mod._fix_request(
+        candidate, "tests/repro/test_x.py", _REPRO_BODY, markers=["tests/repro/__init__.py"]
+    )
+    assert "these empty files" in with_markers and "`tests/repro/__init__.py`" in with_markers
+    assert "these empty files" not in bug_fixer_mod._fix_request(
+        candidate, "tests/repro/test_x.py", _REPRO_BODY
+    )

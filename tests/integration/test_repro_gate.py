@@ -407,3 +407,57 @@ async def test_a_failed_setup_is_infra_and_says_why(db: Database, tmp_path: Path
         for p in logs
     )
     assert not wm.path_for(f"repro-{candidate.id}").exists()
+
+
+@pytest.mark.parametrize(
+    ("layout", "path", "expected"),
+    [
+        # tests/ is a package: each new folder under it must be one too.
+        (["tests/__init__.py"], "tests/repro/test_x.py", ["tests/repro/__init__.py"]),
+        (["tests/__init__.py"], "tests/repro/deep/test_x.py",
+         ["tests/repro/__init__.py", "tests/repro/deep/__init__.py"]),
+        # tests/ is a plain folder (rootdir-style): nothing to add.
+        (["tests/test_a.py"], "tests/repro/test_x.py", []),
+        # No new folder, or the test's top folder is new: nothing to add.
+        (["tests/__init__.py", "tests/repro/x.txt"], "tests/repro/test_x.py", []),
+        ([], "tests/repro/test_x.py", []),
+        (["tests/__init__.py"], "tests/test_x.py", []),
+    ],
+)
+def test_the_markers_a_new_test_folder_needs(
+    tmp_path: Path, layout: list[str], path: str, expected: list[str]
+) -> None:
+    from conclave.engine.repro_gate import package_markers
+
+    for rel in layout:
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text("")
+    assert package_markers(tmp_path, path) == expected
+
+
+async def test_a_repro_under_a_package_tests_folder_is_a_package_too(
+    db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gate's worktree gets the ``__init__.py`` a new folder under a package ``tests/`` needs,
+    so the test is collected as the merged fix will be (Run 5: a merged ``tests/repro/`` without
+    one broke a plain ``pytest`` of the whole repository)."""
+    project, config, wm, candidate = await _make(db, tmp_path)
+    worktree_seen: list[bool] = []
+
+    async def _record(worktree: Path, *_a: object, **_k: object) -> GateResult:
+        worktree_seen.append((worktree / "tests" / "repro" / "__init__.py").is_file())
+        return GateResult(passed=False, exit_code=1, output="AssertionError", outcome="failed")
+
+    repo_path = Path(project.path)
+    (repo_path / "tests").mkdir(exist_ok=True)
+    (repo_path / "tests" / "__init__.py").write_text("")
+    for args in (("add", "-A"), ("commit", "-qm", "tests package")):
+        rc, _ = await run_git(repo_path, *args)
+        assert rc == 0
+    monkeypatch.setattr(repro_gate_mod, "run_tests", _record)
+    await reproduce_bug(
+        db, EventBus(db), project, config, candidate,
+        ReproTest(path="tests/repro/test_target.py", body=_FAILING),
+        wm=wm, test_command="pytest",
+    )
+    assert worktree_seen == [True]

@@ -50,7 +50,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from enum import StrEnum
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from pydantic import BaseModel
@@ -381,9 +381,34 @@ def _write_repro(worktree: Path, safe_path: str, body: str) -> bool:
     target = resolve_repro_test_path(worktree, safe_path)
     if target is None:
         return False
+    markers = package_markers(worktree, safe_path)
     target.parent.mkdir(parents=True, exist_ok=True)
+    for marker in markers:
+        (worktree / marker).touch()
     target.write_text(body, encoding="utf-8")
     return True
+
+
+def package_markers(root: Path, rel_path: str) -> list[str]:
+    """The ``__init__.py`` files the new folders of the test at *rel_path* need under *root*.
+
+    When the test goes into folders that do not exist yet and the nearest existing one is a
+    package (has an ``__init__.py``, as ``tests/`` often is), each new folder must be one too:
+    otherwise pytest imports the test by its own folder (rootdir insertion), the project's code
+    is not importable from there and a plain ``pytest`` fails to collect it (``python -m pytest``,
+    which also puts the working folder on the path, hides it). Else nothing.
+    """
+    folders = PurePosixPath(rel_path).parts[:-1]
+    existing = 0
+    while existing < len(folders) and root.joinpath(*folders[: existing + 1]).is_dir():
+        existing += 1
+    if existing in (0, len(folders)):
+        return []
+    if not root.joinpath(*folders[:existing], "__init__.py").is_file():
+        return []
+    return [
+        "/".join(folders[: depth + 1]) + "/__init__.py" for depth in range(existing, len(folders))
+    ]
 
 
 def _repro_hash(body: str) -> str:
