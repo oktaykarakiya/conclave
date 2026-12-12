@@ -546,6 +546,16 @@ class Daemon:
         worker.paused = paused
         return True
 
+    async def pause_project(self, project_id: str, paused: bool) -> bool:
+        """Pause or resume *project_id*'s worker (``False`` when none runs), with a
+        ``project.paused`` event (``{"paused": ...}``) so every open page shows it."""
+        applied = self.set_paused(project_id, paused)
+        if applied:
+            await self.bus.emit(
+                type=EventType.project_paused, project_id=project_id, payload={"paused": paused}
+            )
+        return applied
+
     def is_paused(self, project_id: str) -> bool:
         worker = self._workers.get(project_id)
         return worker.paused if worker is not None else False

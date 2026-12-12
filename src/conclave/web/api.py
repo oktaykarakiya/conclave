@@ -537,13 +537,13 @@ async def patch_config(
 @router.post("/projects/{project_id}/pause")
 async def pause_project(project_id: str, daemon: Daemon = Depends(get_daemon)) -> dict[str, bool]:
     await _require_project(daemon, project_id)
-    return {"paused": daemon.set_paused(project_id, True)}
+    return {"paused": await daemon.pause_project(project_id, True)}
 
 
 @router.post("/projects/{project_id}/resume")
 async def resume_project(project_id: str, daemon: Daemon = Depends(get_daemon)) -> dict[str, bool]:
     await _require_project(daemon, project_id)
-    return {"running": daemon.set_paused(project_id, False)}
+    return {"running": await daemon.pause_project(project_id, False)}
 
 
 @router.get("/projects/{project_id}/status")

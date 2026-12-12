@@ -77,6 +77,7 @@ class EventType(StrEnum):
     # granular UI / MCP / observability delta events
     project_created = "project.created"
     project_updated = "project.updated"
+    project_paused = "project.paused"
     project_deleted = "project.deleted"
     workflow_updated = "workflow.updated"
     workflow_evolved = "workflow.evolved"

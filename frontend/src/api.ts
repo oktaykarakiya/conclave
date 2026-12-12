@@ -44,7 +44,13 @@ export class ApiError extends Error {
 
   constructor(message: string, status: number) {
     super(message);
+    this.name = "ApiError";
     this.status = status;
+  }
+
+  /** The server's words alone: `String(error)` must not prefix them with "Error:". */
+  override toString(): string {
+    return this.message;
   }
 }
 

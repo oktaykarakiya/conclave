@@ -5,6 +5,8 @@ import type { MergeResult } from "../api";
 import { ApiError, api } from "../api";
 import { BugCandidateActions } from "../components/BugCandidateActions";
 import { MergeDialog } from "../components/MergeDialog";
+import { type ConfirmOptions, errorText, useFeedback } from "../components/feedback";
+import { modeQuestion } from "../components/projectMode";
 import type { DiffState } from "../components/TaskChanges";
 import { type FlowList, hasNamedFlows } from "../flows";
 import { TaskChanges, nothingToMerge } from "../components/TaskChanges";
@@ -177,12 +179,48 @@ export interface Props {
 // WorkspaceView
 // ============================================================================
 
+/** The confirmation before a task is cancelled (its agents stopped). */
+function cancelQuestion(task: Task): ConfirmOptions {
+  return {
+    title: "Cancel this task?",
+    body: (
+      <>
+        <p className="line-clamp-3 break-words text-zinc-200">{task.title || task.request}</p>
+        <p>
+          Its agents are stopped and the task ends cancelled. Its branch stays; Retry starts it
+          again from the beginning.
+        </p>
+      </>
+    ),
+    confirmLabel: "Cancel task",
+    cancelLabel: "Keep running",
+    tone: "danger",
+  };
+}
+
+/** The confirmation before a task is deleted. */
+function deleteQuestion(task: Task): ConfirmOptions {
+  return {
+    title: "Delete this task?",
+    body: (
+      <>
+        <p className="line-clamp-3 break-words text-zinc-200">{task.title || task.request}</p>
+        <p>Its record, events and verdicts are deleted. This cannot be undone.</p>
+      </>
+    ),
+    confirmLabel: "Delete task",
+    cancelLabel: "Keep it",
+    tone: "danger",
+  };
+}
+
 export function WorkspaceView({
   project,
   liveNodeStatuses,
   onOpenView,
 }: Props) {
   const projectId = project.id;
+  const { confirm } = useFeedback();
 
   // --- Composer state ---
   const [composerMode, setComposerMode] = useState<ComposerMode>("task");
@@ -596,6 +634,7 @@ export function WorkspaceView({
   const handleModeSwitch = useCallback(
     async (nextMode: ProjectMode) => {
       if (switchingMode || nextMode === projectMode) return;
+      if (!(await confirm(modeQuestion(nextMode)))) return;
       setSwitchingMode(true);
       setError("");
       const prev = projectMode;
@@ -613,7 +652,7 @@ export function WorkspaceView({
         setSwitchingMode(false);
       }
     },
-    [projectId, projectMode, switchingMode, reloadAll],
+    [projectId, projectMode, switchingMode, reloadAll, confirm],
   );
 
   const handleComposerSubmit = useCallback(async () => {
@@ -868,8 +907,9 @@ export function WorkspaceView({
 
   // Task Inspector quick actions (Approve / Cancel / Delete / Compact Context)
   const handleInspectorTaskAction = useCallback(
-    async (fn: () => Promise<unknown>) => {
+    async (fn: () => Promise<unknown>, ask?: ConfirmOptions) => {
       if (taskActionBusy) return;
+      if (ask && !(await confirm(ask))) return;
       setTaskActionBusy(true);
       setError("");
       try {
@@ -884,7 +924,7 @@ export function WorkspaceView({
         setTaskActionBusy(false);
       }
     },
-    [taskActionBusy, reloadAll, selectedTaskId, loadSelectedTaskDetails],
+    [taskActionBusy, confirm, reloadAll, selectedTaskId, loadSelectedTaskDetails],
   );
 
   const handleCompactTask = useCallback(async () => {
@@ -1014,6 +1054,19 @@ export function WorkspaceView({
 
   const handleCancelPlan = useCallback(async () => {
     if (!selectedPlanId || cancellingPlan) return;
+    const ok = await confirm({
+      title: "Cancel this planning session?",
+      body: (
+        <p>
+          The panel stops, and the tasks it proposed are not created. Its transcript stays in the
+          list.
+        </p>
+      ),
+      confirmLabel: "Cancel session",
+      cancelLabel: "Keep planning",
+      tone: "danger",
+    });
+    if (!ok) return;
     setCancellingPlan(true);
     setError("");
     try {
@@ -1024,7 +1077,7 @@ export function WorkspaceView({
     } finally {
       setCancellingPlan(false);
     }
-  }, [selectedPlanId, cancellingPlan, reloadAll, loadSelectedPlanDetails]);
+  }, [selectedPlanId, cancellingPlan, reloadAll, loadSelectedPlanDetails, confirm]);
 
   // Combined + coalesced trace events for selected task
   const mergedTaskTrace = useMemo(() => {
@@ -1123,19 +1176,19 @@ export function WorkspaceView({
             {composerMode === "bug_sweep" ? (
               <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-800/80 bg-zinc-950/60 px-3 py-1.5">
                 <div className="flex flex-wrap items-center gap-2.5 text-xs">
-                  <span className="font-medium text-zinc-200">Sweep Status:</span>
+                  <span className="font-medium text-zinc-200">Bug Sweep:</span>
                   {projectMode === "autonomous_bug_fixer" ? (
                     <Badge
-                      text="autonomous_bug_fixer · active"
+                      text="On · hunting bugs"
                       color="bg-amber-950/80 text-amber-300 border border-amber-700/70"
                     />
                   ) : (
                     <Badge
-                      text="task_queue · paused"
-                      color="bg-zinc-800 text-zinc-400 border border-zinc-700"
+                      text="Off · the task queue runs"
+                      color="bg-zinc-800 text-zinc-300 border border-zinc-700"
                     />
                   )}
-                  <span className="text-zinc-500 tabular-nums">
+                  <span className="text-zinc-400 tabular-nums">
                     {bugs.length} candidates ·{" "}
                     {bugs.filter((b) => b.status === "fixing").length} fixing ·{" "}
                     {bugs.filter((b) => b.status === "fixed").length} fixed
@@ -1180,20 +1233,32 @@ export function WorkspaceView({
                 }}
                 onChange={(e) => setComposerText(e.target.value)}
                 onKeyDown={(e) => {
-                  if (
-                    (e.key === "Enter" && !e.shiftKey) ||
-                    (e.key === "Enter" && (e.metaKey || e.ctrlKey))
-                  ) {
+                  if (e.key !== "Enter") return;
+                  // A task is one line by default; a swarm (one unit per line) and a plan are
+                  // written over several, so there Enter is a new line and Ctrl/⌘+Enter sends.
+                  const send =
+                    composerMode === "task"
+                      ? !e.shiftKey || e.metaKey || e.ctrlKey
+                      : e.metaKey || e.ctrlKey;
+                  if (send) {
                     e.preventDefault();
                     void handleComposerSubmit();
                   }
                 }}
+                aria-label={
+                  composerMode === "plan"
+                    ? "Initiative to plan"
+                    : composerMode === "swarm"
+                      ? "Swarm objective or work units"
+                      : "Task request"
+                }
+                aria-describedby="composer-keys"
                 placeholder={
                   composerMode === "plan"
-                    ? "Describe an initiative for Planner, Architect, Tester, Security & Senior Reviewer to debate and decompose… (Enter to start)"
+                    ? "Describe an initiative for the planning panel to debate and break into tasks…"
                     : composerMode === "swarm"
-                      ? "Enter a mass-change objective (or one independent work unit per line) to fan out across dedicated parallel worktrees…"
-                      : "Describe a task to implement, fix or refactor… (Enter to submit)"
+                      ? "A mass-change objective, or one independent work unit per line, to fan out across parallel worktrees…"
+                      : "Describe a task to implement, fix or refactor…"
                 }
                 rows={composerFocused || composerText.includes("\n") ? 3 : 1}
                 // Collapsed it is empty: the placeholder keeps to its one row (cut, never wrapped).
@@ -1206,78 +1271,9 @@ export function WorkspaceView({
             )}
           </div>
 
-          {/* Right Action Controls */}
+          {/* Send */}
           {composerMode !== "bug_sweep" && (
-            <div className="flex shrink-0 flex-wrap items-center justify-end gap-3 self-end lg:self-center">
-              {composerMode === "task" && hasNamedFlows(flows) && (
-                <label className="flex items-center gap-1.5 text-xs text-zinc-400">
-                  <span className="text-zinc-500">Flow:</span>
-                  <select
-                    value={taskFlow}
-                    onChange={(e) => setTaskFlow(e.target.value)}
-                    aria-label="Flow the task runs"
-                    className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-xs text-zinc-200 outline-none focus:border-indigo-500"
-                  >
-                    <option value="">Default ({flows?.default ?? "main"})</option>
-                    {(flows?.flows ?? []).map((f) => (
-                      <option key={f.name} value={f.name}>
-                        {f.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
-              {composerMode === "task" && (
-                <label
-                  className="flex items-center gap-1.5 text-xs text-zinc-400"
-                  title="Optional source branch for PR reviews (diffs against target branch)"
-                >
-                  <span className="hidden xl:inline text-zinc-500">PR Branch:</span>
-                  <input
-                    type="text"
-                    value={sourceBranch}
-                    onChange={(e) => setSourceBranch(e.target.value)}
-                    placeholder="PR branch (optional)"
-                    aria-label="PR source branch (optional)"
-                    className="w-40 rounded border border-zinc-800 bg-zinc-950 px-2 py-0.5 font-mono text-[11px] text-zinc-200 outline-none placeholder:text-zinc-600 focus:border-indigo-500"
-                  />
-                </label>
-              )}
-              {composerMode === "swarm" && (
-                <label className="flex items-center gap-1.5 text-xs text-zinc-400">
-                  <span>Sessions:</span>
-                  <select
-                    value={swarmConcurrency}
-                    onChange={(e) => setSwarmConcurrency(Number(e.target.value))}
-                    className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-xs text-zinc-200 outline-none focus:border-indigo-500"
-                  >
-                    {[2, 4, 6, 8, 12].map((n) => (
-                      <option key={n} value={n}>
-                        {n}x parallel
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              )}
-              {(composerMode === "task" || composerMode === "swarm") && (
-                <label
-                  className="flex cursor-pointer items-center gap-1.5 text-xs text-zinc-400 select-none hover:text-zinc-300"
-                  title="Automatically approve and run immediately"
-                >
-                  <input
-                    type="checkbox"
-                    checked={autoRun}
-                    onChange={(e) => setAutoRun(e.target.checked)}
-                    className="h-3.5 w-3.5 rounded accent-indigo-500"
-                  />
-                  Auto-run
-                </label>
-              )}
-              {composerMode === "plan" && (
-                <span className="hidden text-[11px] text-zinc-500 xl:inline">
-                  5-agent panel debate
-                </span>
-              )}
+            <div className="flex shrink-0 items-center justify-end self-end lg:self-start">
               <Button
                 variant="primary"
                 onClick={() => void handleComposerSubmit()}
@@ -1290,9 +1286,11 @@ export function WorkspaceView({
                 ) : composerMode === "plan" ? (
                   "Start Planning"
                 ) : composerMode === "swarm" ? (
-                  `Launch ${swarmConcurrency}x Swarm`
-                ) : (
+                  autoRun ? `Launch ${swarmConcurrency}x Swarm` : "Add Swarm to Inbox"
+                ) : autoRun ? (
                   "Run Task"
+                ) : (
+                  "Add to Inbox"
                 )}
               </Button>
             </div>
@@ -1300,8 +1298,86 @@ export function WorkspaceView({
         </div>
 
         {/* The model the developer runs: read-only here, set in Agent Studio. */}
+        {composerMode !== "bug_sweep" && (
+          <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1.5 px-0.5">
+              {composerMode === "task" && hasNamedFlows(flows) && (
+              <label className="flex items-center gap-1.5 text-xs text-zinc-400">
+                <span className="text-zinc-400">Flow:</span>
+                <select
+                  value={taskFlow}
+                  onChange={(e) => setTaskFlow(e.target.value)}
+                  aria-label="Flow the task runs"
+                  className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-xs text-zinc-200 outline-none focus:border-indigo-500"
+                >
+                  <option value="">Default ({flows?.default ?? "main"})</option>
+                  {(flows?.flows ?? []).map((f) => (
+                    <option key={f.name} value={f.name}>
+                      {f.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {composerMode === "task" && (
+              <label
+                className="flex items-center gap-1.5 text-xs text-zinc-400"
+                title="Optional source branch for PR reviews (diffs against target branch)"
+              >
+                <span className="text-zinc-400">PR branch:</span>
+                <input
+                  type="text"
+                  value={sourceBranch}
+                  onChange={(e) => setSourceBranch(e.target.value)}
+                  placeholder="PR branch (optional)"
+                  aria-label="PR source branch (optional)"
+                  className="w-40 rounded border border-zinc-800 bg-zinc-950 px-2 py-0.5 font-mono text-[11px] text-zinc-200 outline-none placeholder:text-zinc-600 focus:border-indigo-500"
+                />
+              </label>
+            )}
+            {composerMode === "swarm" && (
+              <label className="flex items-center gap-1.5 text-xs text-zinc-400">
+                <span>Sessions:</span>
+                <select
+                  value={swarmConcurrency}
+                  onChange={(e) => setSwarmConcurrency(Number(e.target.value))}
+                  className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 text-xs text-zinc-200 outline-none focus:border-indigo-500"
+                >
+                  {[2, 4, 6, 8, 12].map((n) => (
+                    <option key={n} value={n}>
+                      {n}x parallel
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+            {(composerMode === "task" || composerMode === "swarm") && (
+              <label
+                className="flex cursor-pointer items-center gap-1.5 text-xs text-zinc-300 select-none"
+                title="On: approved and started at once. Off: it waits in the Inbox for your approval."
+              >
+                <input
+                  type="checkbox"
+                  checked={autoRun}
+                  onChange={(e) => setAutoRun(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded accent-indigo-500"
+                />
+                Start at once
+              </label>
+            )}
+            {composerMode === "plan" && (
+              <span className="text-xs text-zinc-400">
+                A panel of agents debates it, then proposes tasks for you to approve.
+              </span>
+            )}
+            <span id="composer-keys" className="text-[11px] text-zinc-400 lg:ml-auto">
+              {composerMode === "task"
+                ? "Enter to send · Shift+Enter for a new line"
+                : "Ctrl/⌘+Enter to send · Enter for a new line"}
+            </span>
+          </div>
+        )}
         {(composerMode === "task" || composerMode === "swarm") && (
-          <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 px-0.5 text-[11px] text-zinc-500">
+          <div className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 px-0.5 text-[11px] text-zinc-400">
             <span>Developer model:</span>
             <span className="font-mono text-indigo-300">
               {effectiveConfig === null
@@ -1325,11 +1401,12 @@ export function WorkspaceView({
             role="alert"
             className="mt-2 flex items-center justify-between gap-2 rounded-lg border border-rose-800/60 bg-rose-950/50 px-3 py-1.5 text-xs text-rose-300"
           >
-            <span className="truncate">{error}</span>
+            <span className="min-w-0 flex-1 break-words">{error}</span>
             <button
               type="button"
               onClick={() => setError("")}
-              className="shrink-0 text-rose-400 hover:text-rose-200"
+              aria-label="Dismiss error"
+              className="shrink-0 rounded px-1 text-rose-300 hover:text-rose-100"
             >
               ✕
             </button>
@@ -1676,8 +1753,9 @@ export function WorkspaceView({
                         variant="default"
                         disabled={taskActionBusy}
                         onClick={() =>
-                          void handleInspectorTaskAction(() =>
-                            api.cancel(selectedTask.id),
+                          void handleInspectorTaskAction(
+                            () => api.cancel(selectedTask.id),
+                            cancelQuestion(selectedTask),
                           )
                         }
                       >
@@ -1691,8 +1769,9 @@ export function WorkspaceView({
                           variant="ghost"
                           disabled={taskActionBusy}
                           onClick={() =>
-                            void handleInspectorTaskAction(() =>
-                              api.deleteTask(selectedTask.id),
+                            void handleInspectorTaskAction(
+                              () => api.deleteTask(selectedTask.id),
+                              deleteQuestion(selectedTask),
                             )
                           }
                         >
@@ -3303,13 +3382,21 @@ function TaskFeedTreeItem({
   const isSelected = selectedTaskId === task.id;
   const indent = Math.min(depth * INDENT_STEP, INDENT_MAX);
 
-  const runAction = async (e: React.MouseEvent, fn: () => Promise<unknown>) => {
+  const { confirm, toast } = useFeedback();
+  const runAction = async (
+    e: React.MouseEvent,
+    fn: () => Promise<unknown>,
+    ask?: ConfirmOptions,
+  ) => {
     e.stopPropagation();
     if (busy) return;
+    if (ask && !(await confirm(ask))) return;
     setBusy(true);
     try {
       await fn();
       await onReload();
+    } catch (err) {
+      toast("error", `${(task.title || task.request).slice(0, 80)}: ${errorText(err)}`);
     } finally {
       setBusy(false);
     }
@@ -3414,7 +3501,9 @@ function TaskFeedTreeItem({
               size="sm"
               variant="default"
               disabled={busy}
-              onClick={(e) => void runAction(e, () => api.cancel(task.id))}
+              onClick={(e) =>
+                void runAction(e, () => api.cancel(task.id), cancelQuestion(task))
+              }
             >
               Cancel
             </Button>
@@ -3424,7 +3513,9 @@ function TaskFeedTreeItem({
               size="sm"
               variant="ghost"
               disabled={busy}
-              onClick={(e) => void runAction(e, () => api.deleteTask(task.id))}
+              onClick={(e) =>
+                void runAction(e, () => api.deleteTask(task.id), deleteQuestion(task))
+              }
             >
               Delete
             </Button>

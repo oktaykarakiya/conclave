@@ -148,6 +148,8 @@ export function Button({
   type = "button",
   title,
   className = "",
+  "data-autofocus": autofocus,
+  "aria-label": ariaLabel,
 }: {
   children: React.ReactNode;
   onClick?: (e: React.MouseEvent<HTMLButtonElement>) => void;
@@ -157,6 +159,9 @@ export function Button({
   type?: "button" | "submit";
   title?: string;
   className?: string;
+  /** Where a dialog (`useModal`) puts focus when it opens. */
+  "data-autofocus"?: boolean;
+  "aria-label"?: string;
 }) {
   const styles: Record<string, string> = {
     default: "bg-zinc-800/90 hover:bg-zinc-700 text-zinc-100 border border-zinc-700/80",
@@ -174,7 +179,9 @@ export function Button({
       onClick={onClick}
       disabled={disabled}
       title={title}
-      className={`inline-flex items-center justify-center gap-1.5 rounded-lg font-medium transition ${FOCUS_RING} disabled:opacity-40 ${sizes[size]} ${styles[variant]} ${className}`}
+      aria-label={ariaLabel}
+      data-autofocus={autofocus ? "" : undefined}
+      className={`inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg font-medium transition ${FOCUS_RING} disabled:opacity-40 ${sizes[size]} ${styles[variant]} ${className}`}
     >
       {children}
     </button>

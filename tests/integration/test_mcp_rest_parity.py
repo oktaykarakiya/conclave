@@ -13,6 +13,7 @@ import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -417,6 +418,37 @@ async def test_known_ids_answer_these_routes_as_before(
     deleted = [e for e in await repo.list_events(db, limit=10_000) if e.type == "project.deleted"]
     assert [e.payload for e in deleted] == [{"project_id": pid}]
     assert await repo.get_project(db, pid) is None
+
+
+async def test_a_pause_and_a_resume_reach_every_open_page(
+    client: httpx.AsyncClient, daemon: Daemon, db: Database, tmp_path: Path
+) -> None:
+    project = await repo.create_project(db, name="p", path=str(tmp_path), default_branch="main")
+    worker = SimpleNamespace(paused=False)
+    daemon._workers[project.id] = worker  # type: ignore[assignment]
+    try:
+        assert (await client.post(f"/api/projects/{project.id}/pause")).json() == {"paused": True}
+        assert worker.paused is True
+        response = await client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "conclave_resume_project",
+                    "arguments": {"project_id": project.id},
+                },
+            },
+        )
+        assert '"running": true' in response.json()["result"]["content"][0]["text"]
+        events = [e for e in await repo.list_events(db, limit=1000) if e.type == "project.paused"]
+        assert [(e.project_id, e.payload) for e in events] == [
+            (project.id, {"paused": True}),
+            (project.id, {"paused": False}),
+        ]
+    finally:
+        daemon._workers.pop(project.id, None)
 
 
 # --- tools/list -----------------------------------------------------------------

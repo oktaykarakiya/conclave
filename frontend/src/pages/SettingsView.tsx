@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { ApiError, api } from "../api";
+import { useFeedback } from "../components/feedback";
 import { diffConfig, isEmptyDiff, isPlainObject, settingsErrorText } from "../configDiff";
 import type { Integrity, Quarantine } from "../types";
 import { ClaudeCodeToken } from "../components/ClaudeCodeToken";
@@ -52,6 +53,7 @@ export function SettingsView({
   focusField?: "baseline_test_command" | "setup_command" | null;
   onFocusHandled?: () => void;
 }) {
+  const { confirm, toast } = useFeedback();
   // `loaded` is the effective config as fetched; saves send only the diff against it.
   const [loaded, setLoaded] = useState<Record<string, unknown>>({});
   const [config, setConfig] = useState<Record<string, unknown>>({});
@@ -304,7 +306,19 @@ export function SettingsView({
     }
   }
 
-  async function handleRemoveQuarantine(qid: string) {
+  async function handleRemoveQuarantine(qid: string, pattern: string) {
+    const ok = await confirm({
+      title: "Stop skipping these tests?",
+      body: (
+        <p>
+          <span className="font-mono text-zinc-200">{pattern}</span> runs in the gate again from
+          the next task: if it still fails, tasks fail with it.
+        </p>
+      ),
+      confirmLabel: "Remove from quarantine",
+      tone: "primary",
+    });
+    if (!ok) return;
     try {
       await api.delQuarantine(qid);
       const [qList, qHealth] = await Promise.all([
@@ -322,6 +336,7 @@ export function SettingsView({
     setDetaching(true);
     try {
       await api.detachProject(projectId);
+      toast("success", "Detached. The repository and its branches are untouched.");
       onProjectDeleted?.();
     } catch (err) {
       // Already detached elsewhere (another tab, MCP) while this page was open: done too.
@@ -945,7 +960,7 @@ export function SettingsView({
                 <Button
                   variant="ghost"
                   size="sm"
-                  onClick={() => handleRemoveQuarantine(q.id)}
+                  onClick={() => void handleRemoveQuarantine(q.id, q.pattern)}
                 >
                   Remove
                 </Button>
@@ -1149,7 +1164,9 @@ export function SettingsView({
         <div>
           <h2 className="text-sm font-semibold text-rose-200">Detach Repository</h2>
           <p className="text-xs text-zinc-500">
-            Stops the project worker, cleans active worktrees, and removes this project from Conclave.
+            Stops the project's worker, removes its running worktrees, and deletes the project from
+            Conclave with its tasks, history, flows and knowledge. The repository and its branches
+            stay as they are.
           </p>
         </div>
         {!confirmDetach ? (

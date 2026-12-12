@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "../api";
+import { type ConfirmOptions, errorText, useFeedback } from "../components/feedback";
 import { AgentGrantsEditor } from "../components/AgentGrantsEditor";
 import { FlowBar } from "../components/FlowBar";
 import { KnowledgePanel, StepKnowledge } from "../components/KnowledgePanel";
@@ -150,6 +151,22 @@ function inferKindAndContract(role: string): {
   }
 }
 
+/** The confirmation before a store item is applied to the project (what it replaces). */
+function installQuestion(item: StoreItem): ConfirmOptions {
+  const replaces =
+    item.kind === "workflow"
+      ? "It replaces this project's main flow (its previous version stays in History)."
+      : item.kind === "config_preset"
+        ? "Its settings replace this project's settings of the same name."
+        : "It replaces this project's agent of the same name.";
+  return {
+    title: `Apply "${item.name}" to this project?`,
+    body: <p>{replaces}</p>,
+    confirmLabel: "Apply",
+    tone: "primary",
+  };
+}
+
 export function AgentStudioView({
   projectId,
   subscribe,
@@ -157,6 +174,7 @@ export function AgentStudioView({
   projectId?: string | null;
   subscribe?: StreamSubscribe;
 }) {
+  const { confirm, toast } = useFeedback();
   const [graph, setGraph] = useState<WorkflowGraph | null>(null);
   // The flow on the canvas (main: the project's workflow) and the project's flows.
   const [flowName, setFlowName] = useState<string>(MAIN_FLOW);
@@ -606,53 +624,43 @@ export function AgentStudioView({
     updateGraph((prev) => autoLayoutWorkflow(prev));
   }
 
-  async function handleSelectTemplate(templateId: string) {
-    setSaveStatus("saving");
-    setStatusMessage(null);
-    try {
-      if (projectId && flowName !== MAIN_FLOW) {
-        // A named flow takes the template on the canvas; Save stores it.
-        const preset = templates[templateId];
-        if (preset) {
-          setGraph(preset);
-          setSelectedNodeId(null);
-          setSelectedEdgeId(null);
-          setConnectingFromId(null);
-          setDirty(true);
-        }
-        setSaveStatus("idle");
-      } else if (projectId) {
-        const env = await api.putWorkflow(projectId, { template_id: templateId });
-        setGraph(env.workflow);
-        setIsCustom(env.is_custom);
-        setTemplates(env.templates ?? templates);
-        setSelectedNodeId(null);
-        setSelectedEdgeId(null);
-        setConnectingFromId(null);
-        setDirty(false);
-        setSaveStatus("saved");
-        const freshCfg = await api.getConfig(projectId);
-        setConfig(freshCfg);
-      } else {
-        const fallback = templates[templateId];
-        if (fallback) {
-          setGraph(fallback);
-          setSelectedNodeId(null);
-          setSelectedEdgeId(null);
-          setConnectingFromId(null);
-          setDirty(false);
-          setSaveStatus("saved");
-        }
-      }
-    } catch (e) {
-      const fallback = templates[templateId];
-      if (fallback) {
-        setGraph(fallback);
-        setDirty(true);
-      }
-      setSaveStatus("error");
-      setStatusMessage(e instanceof Error ? e.message : String(e));
+  /** Put *next* on the canvas as an unsaved draft, asking first when the canvas has unsaved
+   * changes (they are lost). */
+  async function replaceCanvas(next: WorkflowGraph, what: string): Promise<boolean> {
+    if (dirty) {
+      const ok = await confirm({
+        title: "Replace the canvas?",
+        body: <p>The flow on the canvas has unsaved changes. Loading {what} discards them.</p>,
+        confirmLabel: "Discard and load",
+        cancelLabel: "Keep editing",
+        tone: "danger",
+      });
+      if (!ok) return false;
     }
+    setGraph(next);
+    setSelectedNodeId(null);
+    setSelectedEdgeId(null);
+    setConnectingFromId(null);
+    setDirty(true);
+    setSaveStatus("idle");
+    setStatusMessage(`Loaded ${what} on the canvas: Save applies it, nothing changed yet.`);
+    return true;
+  }
+
+  async function handleSelectTemplate(templateId: string) {
+    const preset = templates[templateId];
+    if (!preset) return;
+    if (projectId) {
+      // Every flow, main too, takes a template on the canvas as a draft: Save stores it.
+      await replaceCanvas(preset, `the ${templateId} template`);
+      return;
+    }
+    setGraph(preset);
+    setSelectedNodeId(null);
+    setSelectedEdgeId(null);
+    setConnectingFromId(null);
+    setDirty(false);
+    setSaveStatus("saved");
   }
 
   async function handleSaveWorkflow() {
@@ -911,6 +919,22 @@ export function AgentStudioView({
   }
 
   async function handleDeleteLibraryPersona(persona: AgentPersona) {
+    const scoped = Boolean(persona.project_id && projectId);
+    const ok = await confirm({
+      title: `Delete the agent "${persona.name}"?`,
+      body: (
+        <p>
+          {scoped
+            ? "This project's own version of the agent is deleted; a global agent of the same name, if any, takes its place."
+            : "The agent is deleted for every project that uses it."}{" "}
+          This cannot be undone.
+        </p>
+      ),
+      confirmLabel: "Delete agent",
+      cancelLabel: "Keep it",
+      tone: "danger",
+    });
+    if (!ok) return;
     setLibBusy(true);
     setStatusMessage(null);
     try {
@@ -2251,10 +2275,12 @@ export function AgentStudioView({
                         {item.kind === "workflow" && (
                           <Button
                             size="sm"
-                            onClick={() => {
-                              setGraph(item.payload as unknown as WorkflowGraph);
-                              setDirty(true);
-                            }}
+                            onClick={() =>
+                              void replaceCanvas(
+                                item.payload as unknown as WorkflowGraph,
+                                `"${item.name}"`,
+                              )
+                            }
                           >
                             Load on Canvas
                           </Button>
@@ -2264,13 +2290,15 @@ export function AgentStudioView({
                             size="sm"
                             variant="primary"
                             onClick={async () => {
+                              if (!(await confirm(installQuestion(item)))) return;
                               try {
                                 await api.installStoreItem(projectId, {
                                   item_id: item.id,
                                 });
                                 await loadAll();
+                                toast("success", `Applied "${item.name}" to this project.`);
                               } catch (e) {
-                                setStatusMessage(String(e));
+                                toast("error", `Could not apply "${item.name}": ${errorText(e)}`);
                               }
                             }}
                           >
@@ -2282,13 +2310,26 @@ export function AgentStudioView({
                             size="sm"
                             variant="danger"
                             onClick={async () => {
+                              const ok = await confirm({
+                                title: `Delete "${item.name}" from the store?`,
+                                body: (
+                                  <p>
+                                    Projects that applied it keep what they took. This cannot be
+                                    undone.
+                                  </p>
+                                ),
+                                confirmLabel: "Delete",
+                                cancelLabel: "Keep it",
+                                tone: "danger",
+                              });
+                              if (!ok) return;
                               try {
                                 await api.deleteStoreItem(item.id);
                                 setStoreItems((prev) =>
                                   prev.filter((x) => x.id !== item.id),
                                 );
                               } catch (e) {
-                                setStatusMessage(String(e));
+                                toast("error", `Could not delete "${item.name}": ${errorText(e)}`);
                               }
                             }}
                           >

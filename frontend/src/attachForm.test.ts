@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { ATTACH_COMMAND_MAX_CHARS, attachGateError, attachGateFields } from "./attachForm";
+import {
+  ATTACH_COMMAND_MAX_CHARS,
+  attachGateError,
+  attachGateFields,
+  presetEffects,
+} from "./attachForm";
 
 const gate = (over: Partial<Parameters<typeof attachGateFields>[0]> = {}) => ({
   testCommand: "",
@@ -41,5 +46,21 @@ describe("attachGateFields", () => {
       allow_no_test_command: true,
     });
     expect(attachGateFields(gate())).toEqual({});
+  });
+});
+
+describe("presetEffects", () => {
+  it("names each setting a preset sets, readable", () => {
+    expect(
+      presetEffects({
+        execution: { max_parallel_tasks: 4, parallel_reviewers: true },
+        experimental: { some_new_flag: false, tags: [] },
+      }),
+    ).toEqual([
+      "tasks at once: 4",
+      "parallel reviewers: on",
+      "some new flag: off",
+      "tags: none",
+    ]);
   });
 });

@@ -2260,11 +2260,14 @@ async def call_mcp_tool(daemon: Daemon, name: str, args: dict[str, Any]) -> Any:
 
     if name == "conclave_pause_project":
         project = await _require_project(daemon, _opt_str(args, "project_id"))
-        return {"project_id": project.id, "paused": daemon.set_paused(project.id, True)}
+        return {"project_id": project.id, "paused": await daemon.pause_project(project.id, True)}
 
     if name == "conclave_resume_project":
         project = await _require_project(daemon, _opt_str(args, "project_id"))
-        return {"project_id": project.id, "running": daemon.set_paused(project.id, False)}
+        return {
+            "project_id": project.id,
+            "running": await daemon.pause_project(project.id, False),
+        }
 
     if name == "conclave_set_project_mode":
         project = await _require_project(daemon, _opt_str(args, "project_id"))

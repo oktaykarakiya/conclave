@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "../api";
+import { Drawer } from "../components/feedback";
 import type {
   InteractionLog,
   InteractionMessage,
@@ -927,19 +928,12 @@ export function HistoryView({
 
       {/* Full Transcript Inspector Drawer on the Right */}
       {selectedSessionId && (
-        <div
-          className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-xs"
-          onClick={closeTranscriptDrawer}
-        >
-          <aside
-            className="flex h-full w-full max-w-3xl flex-col border-l border-zinc-800 bg-zinc-950 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
+        <Drawer labelledBy="transcript-title" onClose={closeTranscriptDrawer}>
             {/* Drawer Header */}
             <div className="flex shrink-0 items-start justify-between gap-3 border-b border-zinc-800 px-5 py-3.5">
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="truncate text-sm font-semibold text-zinc-100">
+                  <h3 id="transcript-title" className="truncate text-sm font-semibold text-zinc-100">
                     {selectedSession?.title || "Session Transcript Inspector"}
                   </h3>
                   <span className="rounded bg-zinc-900 px-2 py-0.5 font-mono text-[11px] text-indigo-300 ring-1 ring-zinc-800">
@@ -1107,8 +1101,7 @@ export function HistoryView({
                 </>
               ) : null}
             </div>
-          </aside>
-        </div>
+        </Drawer>
       )}
     </div>
   );

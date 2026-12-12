@@ -2,7 +2,7 @@ import type React from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { api } from "./api";
-import { attachGateError, attachGateFields } from "./attachForm";
+import { GLOBAL_PRESET, attachGateError, attachGateFields, presetEffects } from "./attachForm";
 import { HistoryView } from "./pages/HistoryView";
 import {
   AgentStudioView as AgentStudioViewBase,
@@ -21,6 +21,8 @@ import type {
   TaskCheckpoint,
 } from "./types";
 import type { SettingsField } from "./taskOutcome";
+import { errorText, useFeedback } from "./components/feedback";
+import { modeQuestion } from "./components/projectMode";
 import { useModal } from "./useModal";
 import type { StreamSubscribe } from "./useStream";
 import { useStream, useStreamListener } from "./useStream";
@@ -96,6 +98,8 @@ export default function App() {
   const [liveNodeStatuses, setLiveNodeStatuses] = useState<
     Record<string, TaskCheckpoint["status"]>
   >({});
+
+  const { confirm, toast } = useFeedback();
 
   const [quotaGates, setQuotaGates] = useState<EngineQuotaGate[]>([]);
 
@@ -181,6 +185,10 @@ export default function App() {
           );
           return next;
         });
+      } else if (event.type === "project.paused") {
+        if (event.project_id === selectedId && typeof event.payload?.paused === "boolean") {
+          setPaused(event.payload.paused);
+        }
       } else if (event.type === "project.updated" || event.type === "workflow.evolved") {
         if (event.payload?.project) {
           const updated = event.payload.project as unknown as Project;
@@ -244,6 +252,25 @@ export default function App() {
     };
   }, [selectedId]);
 
+  // Below md the sidebar is a drawer: out of the tab order while closed, focus inside while
+  // open and back on the menu button when it closes.
+  const [narrow, setNarrow] = useState(() => window.matchMedia("(max-width: 767px)").matches);
+  useEffect(() => {
+    const query = window.matchMedia("(max-width: 767px)");
+    const onChange = () => setNarrow(query.matches);
+    query.addEventListener("change", onChange);
+    return () => query.removeEventListener("change", onChange);
+  }, []);
+  const menuButton = useRef<HTMLButtonElement | null>(null);
+  const closeButton = useRef<HTMLButtonElement | null>(null);
+  const drawerWasOpen = useRef(false);
+  useEffect(() => {
+    if (!narrow) return;
+    if (drawerOpen) closeButton.current?.focus();
+    else if (drawerWasOpen.current) menuButton.current?.focus();
+    drawerWasOpen.current = drawerOpen;
+  }, [drawerOpen, narrow]);
+
   useEffect(() => {
     if (!drawerOpen) return;
     function onKey(e: KeyboardEvent) {
@@ -269,8 +296,8 @@ export default function App() {
         await api.pause(selectedProject.id);
         setPaused(true);
       }
-    } catch {
-      /* ignore */
+    } catch (e) {
+      toast("error", `Could not ${paused ? "resume" : "pause"} ${selectedProject.name}: ${errorText(e)}`);
     }
   }
 
@@ -280,11 +307,12 @@ export default function App() {
       selectedProject.mode === "autonomous_bug_fixer"
         ? "task_queue"
         : "autonomous_bug_fixer";
+    if (!(await confirm(modeQuestion(nextMode)))) return;
     try {
       const updated = await api.setMode(selectedProject.id, nextMode);
       setProjects((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
-    } catch {
-      /* ignore */
+    } catch (e) {
+      toast("error", `Could not switch ${selectedProject.name}'s mode: ${errorText(e)}`);
     }
   }
 
@@ -331,9 +359,11 @@ export default function App() {
       {/* Mobile top bar */}
       <div className="flex items-center justify-between border-b border-zinc-800/80 bg-zinc-900/90 px-4 py-2.5 md:hidden">
         <button
+          ref={menuButton}
           type="button"
           onClick={() => setDrawerOpen(true)}
           aria-label="Open project menu"
+          aria-expanded={drawerOpen}
           className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-300 hover:bg-zinc-800"
         >
           <svg viewBox="0 0 20 20" fill="currentColor" className="h-5 w-5" aria-hidden="true">
@@ -358,6 +388,8 @@ export default function App() {
 
       {/* Minimalist Left Sidebar */}
       <aside
+        inert={narrow && !drawerOpen}
+        aria-label="Projects"
         className={`fixed inset-y-0 left-0 z-50 flex w-56 flex-col border-r border-zinc-800/80 bg-zinc-950 transition-transform duration-200 md:static md:z-auto md:translate-x-0 ${
           drawerOpen ? "translate-x-0" : "-translate-x-full"
         }`}
@@ -373,6 +405,7 @@ export default function App() {
             </div>
           </div>
           <button
+            ref={closeButton}
             type="button"
             onClick={() => setDrawerOpen(false)}
             aria-label="Close menu"
@@ -520,8 +553,12 @@ export default function App() {
 
                 <button
                   type="button"
-                  onClick={toggleMode}
-                  title="Switch execution mode between Task Queue and Autonomous Bug Sweep"
+                  onClick={() => void toggleMode()}
+                  title={
+                    selected.mode === "autonomous_bug_fixer"
+                      ? "Bug Sweep: Conclave hunts and fixes bugs on its own. Click to go back to the task queue."
+                      : "Task queue: Conclave runs the tasks you approve. Click to switch to Bug Sweep."
+                  }
                   className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
                     selected.mode === "autonomous_bug_fixer"
                       ? "border-amber-800/70 bg-amber-950/60 text-amber-300 hover:bg-amber-950"
@@ -536,22 +573,35 @@ export default function App() {
                   {selected.mode === "autonomous_bug_fixer" ? "Mode: Bug Sweep" : "Mode: Task Queue"}
                 </button>
 
-                <button
-                  type="button"
-                  onClick={togglePause}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                <div
+                  className={`inline-flex items-center gap-1 rounded-lg border py-0.5 pr-0.5 pl-2.5 text-xs font-medium ${
                     paused
-                      ? "border-amber-800/70 bg-amber-950/50 text-amber-300 hover:bg-amber-900/50"
-                      : "border-emerald-800/70 bg-emerald-950/40 text-emerald-300 hover:bg-emerald-900/40"
+                      ? "border-amber-800/70 bg-amber-950/50 text-amber-200"
+                      : "border-emerald-800/70 bg-emerald-950/40 text-emerald-200"
                   }`}
                 >
-                  <span
-                    className={`h-2 w-2 rounded-full ${
-                      paused ? "bg-amber-400" : "bg-emerald-400 animate-pulse"
-                    }`}
-                  />
-                  {paused ? "Paused · Resume" : "Active · Pause"}
-                </button>
+                  <span role="status" className="inline-flex items-center gap-1.5">
+                    <span
+                      aria-hidden="true"
+                      className={`h-2 w-2 rounded-full ${
+                        paused ? "bg-amber-400" : "bg-emerald-400 animate-pulse"
+                      }`}
+                    />
+                    {paused ? "Paused" : "Running"}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void togglePause()}
+                    title={
+                      paused
+                        ? "Resume: the worker takes the next approved task again"
+                        : "Pause: the worker takes no new task (one already running finishes)"
+                    }
+                    className="ml-1 rounded-md border border-zinc-700/80 bg-zinc-900 px-2 py-0.5 text-zinc-200 transition hover:bg-zinc-800"
+                  >
+                    {paused ? "Resume" : "Pause"}
+                  </button>
+                </div>
               </div>
             </header>
 
@@ -607,7 +657,9 @@ export default function App() {
             </div>
             <div className="text-sm font-semibold text-zinc-200">No repository attached</div>
             <div className="mt-1 max-w-xs text-xs text-zinc-500">
-              Attach a local git repository via the UI or MCP (`conclave_attach_project`), or open the Global Store to pre-configure agents and workflows.
+              Attach a local git repository to let Conclave's agents plan, build, review and test
+              changes on it, each task in its own worktree. Or open the Global Store to prepare
+              agents and flows first.
             </div>
             <div className="mt-4 flex items-center gap-2">
               <Button variant="default" onClick={() => setGlobalStudioOpen(true)}>
@@ -689,6 +741,9 @@ function AttachModal({ onClose, onDone }: { onClose: () => void; onDone: (id: st
   const [busy, setBusy] = useState(false);
   const dialogRef = useRef<HTMLFormElement | null>(null);
   useModal(dialogRef, onClose);
+  // Typed input is never lost to a stray click beside the dialog (Cancel and Escape still close).
+  const pristine =
+    !name && !path && branch === "main" && !testCommand && !setupCommand && !allowNoTests;
 
   useEffect(() => {
     api
@@ -700,7 +755,11 @@ function AttachModal({ onClose, onDone }: { onClose: () => void; onDone: (id: st
   }, []);
 
   const workflowChoices = storeItems.filter((i) => i.kind === "workflow");
-  const presetChoices = storeItems.filter((i) => i.kind === "config_preset");
+  const presetChoices = storeItems.filter(
+    (i) => i.kind === "config_preset" && i.name !== GLOBAL_PRESET,
+  );
+  const chosenFlow = workflowChoices.find((w) => w.name === workflowTemplate);
+  const chosenPreset = presetChoices.find((c) => c.name === configPreset);
 
   const gate = { testCommand, setupCommand, allowNoTestCommand: allowNoTests };
 
@@ -729,7 +788,7 @@ function AttachModal({ onClose, onDone }: { onClose: () => void; onDone: (id: st
       );
       onDone(project.id);
     } catch (err) {
-      setError(String(err));
+      setError(errorText(err));
       setBusy(false);
     }
   }
@@ -737,7 +796,9 @@ function AttachModal({ onClose, onDone }: { onClose: () => void; onDone: (id: st
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
-      onClick={onClose}
+      onClick={() => {
+        if (pristine) onClose();
+      }}
     >
       <form
         ref={dialogRef}
@@ -781,12 +842,13 @@ function AttachModal({ onClose, onDone }: { onClose: () => void; onDone: (id: st
               onChange={(e) => setBranch(e.target.value)}
             />
           </label>
-          <div className="grid grid-cols-2 gap-2.5">
+          <div className="space-y-3">
             <label className="block">
-              <span className="mb-1 block text-xs text-zinc-400">Workflow Blueprint</span>
+              <span className="mb-1 block text-xs text-zinc-400">Flow</span>
               <select
                 className={input}
                 value={workflowTemplate}
+                aria-describedby="attach-flow-help"
                 onChange={(e) => setWorkflowTemplate(e.target.value)}
               >
                 {workflowChoices.length > 0 ? (
@@ -799,12 +861,17 @@ function AttachModal({ onClose, onDone }: { onClose: () => void; onDone: (id: st
                   <option value="standard">standard</option>
                 )}
               </select>
+              <span id="attach-flow-help" className="mt-1 block text-[11px] text-zinc-400">
+                {chosenFlow?.description ||
+                  "The steps each task goes through; change it later in Agent Studio."}
+              </span>
             </label>
             <label className="block">
-              <span className="mb-1 block text-xs text-zinc-400">Config Preset</span>
+              <span className="mb-1 block text-xs text-zinc-400">Settings preset</span>
               <select
                 className={input}
                 value={configPreset}
+                aria-describedby="attach-preset-help"
                 onChange={(e) => setConfigPreset(e.target.value)}
               >
                 {presetChoices.length > 0 ? (
@@ -817,6 +884,17 @@ function AttachModal({ onClose, onDone }: { onClose: () => void; onDone: (id: st
                   <option value="default-balanced">default-balanced</option>
                 )}
               </select>
+              <span id="attach-preset-help" className="mt-1 block space-y-0.5 text-[11px] text-zinc-400">
+                {chosenPreset?.description && (
+                  <span className="block">{chosenPreset.description}</span>
+                )}
+                {chosenPreset && (
+                  <span className="block text-zinc-300">
+                    Sets {presetEffects(chosenPreset.payload).join(" · ")}. Everything else keeps
+                    the global settings.
+                  </span>
+                )}
+              </span>
             </label>
           </div>
           <fieldset className="space-y-2.5 rounded-lg border border-zinc-800 p-3">
