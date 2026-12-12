@@ -221,6 +221,19 @@ export function failureOutcome(
       detail = attemptWhy;
       break;
     }
+    case "developer_blocked":
+      // The developer's own BLOCKED line: what is missing and where it looked.
+      stage = stage ?? "developer";
+      title = "Developer blocked";
+      explanation =
+        "The developer stopped instead of guessing: the task needs something it cannot get " +
+        "here (a file or folder, a credential, a service, or a value only you have). Grant " +
+        "the developer agent access to it, or put the data in a new request.";
+      detail =
+        str(failed?.payload?.missing) ??
+        summary.match(/; last: developer blocked: (.*)$/)?.[1] ??
+        attemptWhy;
+      break;
     case "timeout":
       title = "Timed out";
       explanation = `The task ran past its time budget${

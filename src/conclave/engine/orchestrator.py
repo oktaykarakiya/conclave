@@ -40,6 +40,7 @@ from ..knowledge import propose_lessons
 from ..providers import AgentResult, Provider, QuotaGate, WaitTracker
 from ..providers.sandbox import task_sandbox
 from .baseline import build_baseline_preamble
+from .blocked import find_blocked
 from .context_limits import BulkBlock, BulkLimit, FitResult, fit_block, resolve_bulk_limit
 from .flow_changes import is_quality_failure
 from .flow_review import REVIEW_PATHS_KEPT, run_flow_review
@@ -86,6 +87,11 @@ _PLANNER_FAILURE_NOTE_CHARS = 300
 _ATTEMPT_REASON_CHARS = 300
 _REVIEWER_REASON_CHARS = 100
 
+# How a developer's BLOCKED line reads as its attempt's failure reason. The reason is cut to fit
+# the bound above, so attempt.failed and the task's summary hold all of it.
+_BLOCKED_PREFIX = "developer blocked: "
+_BLOCKED_REASON_CHARS = _ATTEMPT_REASON_CHARS - len(_BLOCKED_PREFIX)
+
 # Bound on git's combined output captured in the result summary when a task commit fails,
 # so a noisy hook cannot bloat the task row while its diagnostic tail stays visible.
 _COMMIT_OUTPUT_TAIL_CHARS = 500
@@ -99,6 +105,13 @@ _STEER_ROUND_FEEDBACK = (
     "below (OPERATOR STEER) arrived after you had started it, so the change does not follow it "
     "yet. Make the change again with that guidance applied, keeping everything the previous "
     "change did right (its diff is shown here)."
+)
+# The feedback of the developer round run for an operator steer that arrived while a developer
+# was stopping blocked: the steer (OPERATOR STEER) is taken as the input it said was missing.
+_BLOCKED_STEER_FEEDBACK = (
+    "Your previous attempt stopped with BLOCKED: {missing}. The operator's answer is below "
+    "(OPERATOR STEER): use it and do the task. If the task still needs something you cannot get "
+    "here, stop again with a BLOCKED line."
 )
 
 _NO_TEST_COMMAND_SUMMARY = (
@@ -115,6 +128,16 @@ _NECESSITY_YAGNI_RULE = (
     "NECESSITY & YAGNI CHECK: Verify that every change is strictly necessary to fix a "
     "real bug, close a parity gap, or satisfy an explicit requirement before adding files "
     "or abstractions. Reject redundant or speculative code."
+)
+
+# The developer persona's rule on missing input, repeated in every developer prompt (one line): a
+# persona seeded before the rule existed lacks it. engine/blocked.py reads the line it asks for.
+_MISSING_INPUT_RULE = (
+    "MISSING INPUT: if the task needs something you cannot get here (a file or folder, a "
+    "credential or token, a service, a value or decision only the requester has) or contradicts "
+    "itself, do not guess, invent, stub or work around it: stop, and end your answer with one "
+    "line `BLOCKED: <what is missing; where you looked>`. A non-interactive run is no reason to "
+    "guess."
 )
 
 # Every reviewer prompt ends with this (Conclave's own text, never the editable persona's): the
@@ -197,6 +220,14 @@ class _RetryBound:
 
     reason: str  # the failure summary's "failed (<reason>)": review_rounds_max | max_iterations
     detail: str  # the bound and its value, e.g. "execution.review_rounds_max=1"
+
+
+@dataclass(frozen=True)
+class _Blocked:
+    """A developer that stopped for input it cannot get (its answer's ``BLOCKED:`` line)."""
+
+    node_id: str  # the developer's workflow node
+    missing: str  # what it said is missing and where it looked (bounded, one line)
 
 
 
@@ -1097,8 +1128,12 @@ class Orchestrator:
             # The bound that ended the task, when not max_retries or the budget.
             stopped_by: _RetryBound | None = None
             # Developer rounds run for a steer that arrived after the developer's dispatch had
-            # begun: each adds an attempt beyond max_retries (a steer is never dropped).
+            # begun: each adds an attempt beyond max_retries (a steer is never dropped). A steer
+            # pending when a developer stops blocked adds one too, as the input it lacked.
             steer_rounds = 0
+            # Set when a developer stopped blocked and no steer could supply what it lacked: the
+            # task fails at once, since another attempt cannot get it either.
+            blocked: _Blocked | None = None
 
             while attempts < max_retries + steer_rounds:
                 config = await self._refresh_task_config(project.id, runner, config, task.flow)
@@ -1363,6 +1398,49 @@ class Orchestrator:
                         )
                         failed = True
                         continue
+
+                    # The developer stopped for input it cannot get here (its answer's BLOCKED
+                    # line): nothing it wrote is reviewed, tested or kept (the next attempt's
+                    # reset or the task's cleanup discards it, as after any failed attempt).
+                    missing = find_blocked(dev.text, limit=_BLOCKED_REASON_CHARS)
+                    if missing is not None:
+                        await repo.end_attempt(self._db, attempt_id)
+                        await repo.save_task_checkpoint(
+                            self._db,
+                            task_id=task.id,
+                            node_id=dev_node_id,
+                            attempt=attempts,
+                            status=CheckpointStatus.failed,
+                            artifact={"blocked": missing},
+                        )
+                        await self._bus.emit(
+                            type=EventType.node_completed,
+                            project_id=project.id,
+                            task_id=task.id,
+                            agent=dev_agent,
+                            payload={
+                                "node_id": dev_node_id,
+                                "attempt": attempts,
+                                "status": "failed",
+                                "blocked": True,
+                            },
+                        )
+                        if cancel_event is not None and cancel_event.is_set():
+                            return await self._finish_cancelled(task, wm, task_branch)
+                        last_reason = await self._attempt_failed(
+                            task, attempts, "developer", f"{_BLOCKED_PREFIX}{missing}",
+                            blocked=True,
+                        )
+                        failed = True
+                        # A steer the operator sent meanwhile is the missing input: the developer
+                        # runs once more with it, beyond max_retries.
+                        if self._pending_steers.get(task.id):
+                            steer_rounds += 1
+                            feedback = _BLOCKED_STEER_FEEDBACK.format(missing=missing)
+                            continue
+                        # Without one, no retry can get what it lacks: the task fails now.
+                        blocked = _Blocked(dev_node_id, missing)
+                        break
 
                     # Stage everything so new (untracked) files appear in the diff the
                     # reviewers and grounding see — not just modifications to tracked files.
@@ -1886,14 +1964,16 @@ class Orchestrator:
             if failed or attempts == 0:
                 # Best-effort post-mortem BEFORE cleanup, while the worktree + agent
                 # context still exist. Never lets a post-mortem failure crash the worker.
-                await self._maybe_post_mortem(
-                    runner, task, worktree, knowledge, rules, config, feedback, attempts,
-                    cancel_event=cancel_event,
-                )
+                # A blocked developer needs input, not a rewritten spec: there is nothing to learn.
+                if blocked is None:
+                    await self._maybe_post_mortem(
+                        runner, task, worktree, knowledge, rules, config, feedback, attempts,
+                        cancel_event=cancel_event,
+                    )
                 return await self._finish_failure(
                     task, wm, task_branch, timed_out, attempts,
                     integrity=integrity, integrity_mode=integrity_mode, planner_note=planner_note,
-                    last_reason=last_reason, bound=stopped_by,
+                    last_reason=last_reason, bound=stopped_by, blocked=blocked,
                 )
             return await self._finish_success(
                 task, wm, task_branch, repo_path, target_branch, worktree, config, attempts,
@@ -3405,13 +3485,22 @@ class Orchestrator:
         planner_note: str = "",
         last_reason: str | None = None,
         bound: _RetryBound | None = None,
+        blocked: _Blocked | None = None,
     ) -> bool:
         """Fail *task* after its attempts; the summary ends with why the last one failed.
 
-        Its reason is ``timeout``, the *bound* that allowed no further attempt (named with its
-        value in the summary), else ``max_retries``."""
-        reason = "timeout" if timed_out else bound.reason if bound else "max_retries"
-        note = f"; stopped by {bound.detail}" if bound and not timed_out else ""
+        Its reason is ``developer_blocked`` when the developer stopped *blocked* (``task.failed``
+        then also has its ``stage`` and what was ``missing``), ``timeout``, the *bound* that
+        allowed no further attempt (named with its value in the summary), else ``max_retries``.
+        """
+        reason = (
+            "developer_blocked"
+            if blocked is not None
+            else "timeout" if timed_out else bound.reason if bound else "max_retries"
+        )
+        note = (
+            f"; stopped by {bound.detail}" if bound and not timed_out and blocked is None else ""
+        )
         note += planner_note + _integrity_note(integrity, integrity_mode)
         if last_reason:
             note += f"; last: {last_reason}"
@@ -3419,17 +3508,20 @@ class Orchestrator:
         # a crash can't leave the task failed while children stay claimable. Announce only
         # once the transition is durably committed. The workflow evolver reads the summary's
         # "failed (<reason>) after" prefix (flow_changes._ATTEMPTS_RAN_OUT).
-        blocked = await repo.finalize_task(
+        descendants = await repo.finalize_task(
             self._db, task.id, state=TaskState.failed,
             result_summary=f"failed ({reason}) after {attempts} attempt(s){note}",
             block_children=True,
         )
+        payload: dict[str, Any] = {"reason": reason, "attempts": attempts}
+        if blocked is not None:
+            payload |= {"stage": blocked.node_id, "blocked": True, "missing": blocked.missing}
         await self._bus.emit(
             type=EventType.task_failed, project_id=task.project_id, task_id=task.id,
-            payload={"reason": reason, "attempts": attempts},
+            payload=payload,
         )
-        if blocked:
-            logger.info("blocked %d descendant tasks after %s failed", blocked, task.id)
+        if descendants:
+            logger.info("blocked %d descendant tasks after %s failed", descendants, task.id)
         await wm.cleanup(task.id, task_branch)
         return False
 
@@ -4032,9 +4124,13 @@ def _build_developer_prompt(
     feedback: str = "",
     previous_diff: str = "",
 ) -> str:
-    """Assemble the developer agent prompt including the mandatory Necessity & YAGNI check."""
+    """Assemble the developer agent prompt including the mandatory Necessity & YAGNI check and
+    the rule on missing input (stop with a ``BLOCKED:`` line, never invent it)."""
     request = task_or_request.request if isinstance(task_or_request, Task) else task_or_request
-    dev_prompt = f"{request}{plan_preamble}{baseline_preamble}\n\n{_NECESSITY_YAGNI_RULE}"
+    dev_prompt = (
+        f"{request}{plan_preamble}{baseline_preamble}\n\n{_NECESSITY_YAGNI_RULE}"
+        f"\n\n{_MISSING_INPUT_RULE}"
+    )
     all_cmds: list[str] = []
     if test_command:
         all_cmds.append(test_command)

@@ -434,7 +434,10 @@ A good request is a contract the reviewers and the gate can check:
 - **behaviour rules and edge cases**, numbered;
 - **constraints**: what must not change, what to reuse instead of duplicating, safety rules
   (e.g. read-only, never bypass hooks);
-- **tests to add** and the **quality gate** command that must stay green.
+- **tests to add** and the **quality gate** command that must stay green;
+- **what it needs from outside the repository** (a shared folder, a credential, a service),
+  granted to the developer agent first (§3, Agent grants): a developer that cannot get it stops
+  blocked rather than inventing it (§6).
 Long requests are fine. The planner runs for every task by default
 (`experimental.auto_planner_char_threshold: 0`); set `use_planner: false` on a task to skip it, or
 raise the threshold so that only longer requests are planned. Prefer several small dependent tasks
@@ -460,14 +463,15 @@ raise the threshold so that only longer requests are planned. Prefer several sma
   e.g. `rejected by SECURITY (fail): <its reason>`,
   `inconclusive: mandatory reviewer(s) SECURITY gave no usable verdict (...)`,
   `no reviewer returned a usable verdict`, `test gate not green (exit 1)`, the developer's
-  error, `infra_timed_out`, `no_test_command`, or `operator rejected: <your message>` when you
+  error, `developer blocked: <what is missing>` (with `blocked: true`), `infra_timed_out`,
+  `no_test_command`, or `operator rejected: <your message>` when you
   failed the attempt at a checkpoint (§7); a developer failure also has `error`, a gate
   failure `exit_code`), `agent.dispatched` (configured `model`,
   and `effort`: the level it runs with after auto and clamping, `null` when no flag is passed),
   `agent.result` (`ok`, `model_reported`, `cost_usd`, `error`), `agent.verdict`
   (`verdict`, `reason`), `pipeline.derived` (which reviewers will run), `node.started`,
   `node.waiting_for_approval`, `hitl.waiting`, `task.committed`, `task.merged`,
-  `task.failed` (payload `reason`, e.g. `no_test_command`), `task.done`,
+  `task.failed` (payload `reason`, e.g. `no_test_command` or `developer_blocked`), `task.done`,
   `test_integrity.flagged` (`findings` with `file`, `test`, `kind`; `attempt`; `mode`).
   `agent.output_chunk` (live output) is for debugging only. A `log` event with
   `stage: "gate_skipped_no_tests"` means the gate ran no tests (`allow_no_test_command`). A
@@ -523,6 +527,19 @@ raise the threshold so that only longer requests are planned. Prefer several sma
   `failed (max_retries) after 3 attempt(s); last: rejected by SECURITY (fail): <its reason>`.
   Read the `attempt.failed` events for every attempt's reason
   (`conclave_get_task_events` with `types: ["attempt.failed"]`).
+- **A developer that lacks something stops instead of guessing.** When the task needs what the
+  developer cannot get where it runs (a file or folder, a credential or token, a service, a value
+  or decision only the requester has) or contradicts itself, its persona and prompt tell it to
+  end its answer with one line `BLOCKED: <what is missing; where it looked>`. Conclave then fails
+  the attempt at stage `developer` (`attempt.failed` with `blocked: true` and reason
+  `developer blocked: <what>`), discards its changes and fails the task at once, with no
+  review, gate, retry or post-mortem: `failed (developer_blocked) after N attempt(s); last:
+  developer blocked: <what>`, its `task.failed` with reason `developer_blocked`, `stage` and
+  `missing`. It is not a quality failure, so no flow review runs on it, and the tasks after it
+  are blocked. A steer you send while that developer runs (`conclave_steer_task`) is taken as
+  the missing input instead: the developer runs once more with it, beyond `max_retries`. Only a
+  line that starts with `BLOCKED:` counts (after a list bullet, `>` or emphasis), never one in a
+  code block, so a report that merely mentions being blocked changes nothing.
 - **Three bounds limit the retries; the tightest ends the task.** The developer's `max_retries`
   (default 3) bounds the attempts in all. `execution.review_rounds_max` (default 20) bounds the
   attempts that reach review: once that many have, no further attempt starts. An `on_fail`
@@ -920,6 +937,11 @@ tasks' ids and creates nothing. Then:
   worker the operator's token in Settings → Claude Code login; for opencode Settings → Model
   providers and its connection check, `CONCLAVE_OPENCODE_BIN`, bubblewrap, passt), then approve it
   again: retries without a fix would fail the same way, so none are made.
+- A task that fails with reason `developer_blocked` lacked something only the user can give
+  (§6); its summary says what and where the developer looked. Tell the user exactly what is
+  missing and ask for it: a grant to the developer agent (a folder or credential, §3 Agent
+  grants) or the data itself in a new request. Never approve it again unchanged and never tell
+  the developer to guess or invent it; while such a task runs, a steer can supply it.
 - A task that fails with reason `no_test_command` had no test command: at once, before any agent
   ran, or at its gate when the command was removed while it ran (nothing was committed). Set
   `execution.baseline_test_command` (or `allow_no_test_command: true`) and approve it again

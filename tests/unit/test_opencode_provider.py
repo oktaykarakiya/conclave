@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from conclave.engine.blocked import find_blocked
 from conclave.providers import OpencodeTarget
 from conclave.providers.opencode_cli import (
     API_KEY_ENV,
@@ -78,6 +79,27 @@ def test_a_run_gives_its_text_usage_tools_and_session() -> None:
     assert result.tool_breakdown == {"read": 1, "shell": 1} and result.tool_calls_count == 2
     # Every cost is 0: the registry has no prices, so the cost is unknown, not free.
     assert result.cost_usd is None and result.error is None and not result.not_started
+
+
+def test_each_text_part_starts_a_line() -> None:
+    """A model's text parts often end without a newline (as deepseek's do): glued together, a
+    last part such as a developer's BLOCKED line would not start a line."""
+    raw = "\n".join(
+        _ev("text", part={"type": "text", "text": text})
+        for text in (
+            "I'll look for the rate table.",
+            "It is not at the stated path.",
+            "BLOCKED: the rate table is not readable here; looked in /srv/finance",
+        )
+    )
+    result = parse_events(raw, 0, now=_NOW)
+    assert result.text == (
+        "I'll look for the rate table.\nIt is not at the stated path.\n"
+        "BLOCKED: the rate table is not readable here; looked in /srv/finance"
+    )
+    assert find_blocked(result.text) == (
+        "the rate table is not readable here; looked in /srv/finance"
+    )
 
 
 def test_a_priced_run_sums_its_cost() -> None:

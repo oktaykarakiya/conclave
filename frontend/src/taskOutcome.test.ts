@@ -235,6 +235,44 @@ describe("failureOutcome", () => {
     expect(out.explanation).toBe("The developer's run failed on all 3 attempts.");
   });
 
+  it("says what a blocked developer lacked, from its event or its summary", () => {
+    const missing = "the rates file /srv/finance/rates.csv is not readable; looked in /srv";
+    const summary = `failed (developer_blocked) after 1 attempt(s); last: developer blocked: ${missing}`;
+    const out = failureOutcome(
+      { result_summary: summary },
+      [
+        ev("attempt.failed", {
+          n: 1,
+          stage: "developer",
+          blocked: true,
+          reason: `developer blocked: ${missing}`,
+        }),
+        ev("task.failed", {
+          reason: "developer_blocked",
+          attempts: 1,
+          stage: "developer",
+          blocked: true,
+          missing,
+        }),
+      ],
+      GRAPH,
+    );
+    expect(out).toMatchObject({
+      reason: "developer_blocked",
+      title: "Developer blocked",
+      stage: "developer",
+      stageText: "Developer",
+      detail: missing,
+      fix: null,
+    });
+    expect(out.explanation).toContain("instead of guessing");
+    expect(failureOutcome({ result_summary: summary }, [], GRAPH)).toMatchObject({
+      reason: "developer_blocked",
+      stageText: "Developer",
+      detail: missing,
+    });
+  });
+
   it("reads the reason from the summary once the events are gone", () => {
     expect(failureOutcome({ result_summary: "failed (timeout) after 2 attempt(s)" }, [], GRAPH).reason).toBe("timeout");
     expect(

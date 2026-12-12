@@ -165,25 +165,26 @@ Details: `conclave_get_pilot_guide(section="8")`.
 
 Inputs: task `<task_id>`.
 
-1. `conclave_get_task(task_id=<task_id>)`. `task.result_summary` ends with why the last
-   attempt failed. `blocked`: investigate the failed task before it
-   (`task.after_task_id` or `task.parent_task_id`).
+1. `conclave_get_task(task_id=<task_id>)`: `task.result_summary` ends with the last
+   attempt's failure; `verdicts`: each reviewer's `verdict`, `reason`. `blocked`:
+   investigate the task before it (`after_task_id`, `parent_task_id`).
 2. `conclave_get_task_events(task_id=<task_id>, types=["attempt.failed", "task.failed",
-   "agent.", "postmortem.draft"])` (max 500: repeat with `after_id` = the last `id`). Read
-   their `stage`, `reason`, `error` (an `agent.result` with `ok: false`) and `analysis` (the
-   `postmortem.draft`: cause and a rewritten spec).
-3. The `verdicts` of step 1: each reviewer's `verdict` and `reason`.
-4. Find the cause:
-   - `no_test_command` or `worktree setup failed`: fix the project's commands, not the code.
-   - Every attempt failed at `stage` `gate`: run the tests on the target branch; red there
-     too: fix the branch or the command.
-   - `engine_not_started`: the operator must fix the engine.
+   "agent.", "postmortem.draft"])` (max 500; page with `after_id`). Read `stage`, `reason`,
+   `error`, `analysis`.
+3. Find the cause:
+   - `no_test_command`, `worktree setup failed`: fix the project's commands, not the code.
+   - All attempts failed at `gate`: if the tests fail on the target branch too, fix it or
+     the command.
+   - `engine_not_started`: the operator fixes the engine.
+   - `developer blocked: <what>`: ask the user for exactly that: a folder or credential
+     grant to the developer agent, the data in a new request, or a steer while it runs.
    - Reviewers rejected: the spec missed what they asked for.
    - `model_reported` is not the configured model: stop.
-5. Tell the user what failed, with the evidence, in a few lines. Propose one next step: a new
-   task with a rewritten spec (`conclave_create_task`), a steer while it runs
-   (`conclave_steer_task`), or a fix, then `conclave_approve_task(task_id=<task_id>)`.
-6. Act only after the user agrees.
+4. Tell the user what failed and the evidence. Propose one next step: a new task with a
+   rewritten spec (`conclave_create_task`), a steer while it runs (`conclave_steer_task`),
+   or a fix, then `conclave_approve_task(task_id=<task_id>)`.
+5. Act only after the user agrees.
 
-Never: approve a failed task again unchanged; it fails the same way.
+Never: approve a failed task again unchanged (it fails the same way), or tell a developer
+to guess.
 Details: `conclave_get_pilot_guide(section="11")`.

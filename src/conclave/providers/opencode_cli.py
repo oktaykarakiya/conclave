@@ -542,10 +542,11 @@ def _failure(err: dict[str, Any], now: datetime) -> _Failure:
 def parse_events(raw: str, exit_code: int | None, now: datetime | None = None) -> AgentResult:
     """Parse opencode 2's JSON events (one per line) into an :class:`AgentResult` (pure).
 
-    The text is every ``text`` part's, the usage the sum of the ``step_finish`` parts' tokens and
-    cost (``None`` when every cost is 0: the registry has no prices). Lines that are no JSON are
-    the CLI's own messages: a failed run that streamed no event quotes them as ``not_started``. A
-    run is ok when it exited 0 without an ``error`` event.
+    The text is every ``text`` part's, each starting a line (a model's parts often end without a
+    newline, and a line such as a developer's ``BLOCKED:`` must start one), the usage the sum of
+    the ``step_finish`` parts' tokens and cost (``None`` when every cost is 0: the registry has no
+    prices). Lines that are no JSON are the CLI's own messages: a failed run that streamed no
+    event quotes them as ``not_started``. A run is ok when it exited 0 without an ``error`` event.
     """
     now = now if now is not None else datetime.now(UTC)
     texts: list[str] = []
@@ -606,7 +607,7 @@ def parse_events(raw: str, exit_code: int | None, now: datetime | None = None) -
                 failures.append(_failure(err, now))
             elif err is not None:
                 failures.append(_failure({"message": str(err)}, now))
-    text = "".join(texts).strip()
+    text = "\n".join(texts).strip()
     quota = next((f.quota for f in failures if f.quota is not None), None)
     ok = exit_code == 0 and not failures
     error: str | None = None

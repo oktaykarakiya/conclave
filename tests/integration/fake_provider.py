@@ -22,6 +22,19 @@ FLOW_REVIEW_KEEP = '```json\n{"decision": "keep", "summary": "the flow fits"}\n`
 # What the orchestrator's flow review prompt begins with (engine/flow_review.py build_prompt).
 _FLOW_REVIEW_PROMPT = "FLOW REVIEW of the flow"
 
+# A request with this marker needs input the developer cannot get: the developer writes its file,
+# then stops with a BLOCKED line (BLOCKED_ANSWER), unless its prompt carries an OPERATOR STEER,
+# which it takes as that input and answers as usual.
+NEEDS_INPUT_MARKER = "[needs-the-finance-rate-table]"
+BLOCKED_REASON = (
+    "the finance rate table /srv/finance/rates.csv is not readable here; looked in /srv/finance, "
+    "the repository and $HOME"
+)
+BLOCKED_ANSWER = (
+    "The rate table is not at the stated path, so I cannot copy its rates.\n\n"
+    f"**BLOCKED:** {BLOCKED_REASON}"
+)
+
 # Deterministic planning discussion responses for agent-ception tests
 _PLANNING_PLANNER_INITIAL = """Here is the initial task breakdown for this feature.
 
@@ -127,6 +140,10 @@ class FakeProvider:
     ``flow_review_answer`` is what the flow reviewer (a flow's last step) answers, by default
     ``FLOW_REVIEW_KEEP``; set the attribute between tasks to change it. ``flow_review_calls``
     counts its dispatches.
+
+    ``developer_text`` is what the developer answers after its work (else a short report). A
+    request with :data:`NEEDS_INPUT_MARKER` makes it answer :data:`BLOCKED_ANSWER` instead, until
+    a prompt of it carries an operator steer.
     """
 
     def __init__(
@@ -145,6 +162,7 @@ class FakeProvider:
         hunter_text: str | None = None,
         replies: Mapping[str, Sequence[AgentResult]] | None = None,
         flow_review_answer: str = FLOW_REVIEW_KEEP,
+        developer_text: str | None = None,
     ) -> None:
         self.developer_writes = developer_writes
         self.developer_content = developer_content
@@ -168,6 +186,7 @@ class FakeProvider:
         self._replied: dict[str, int] = {}  # role -> scripted replies given so far
         self.flow_review_answer = flow_review_answer
         self.flow_review_calls = 0
+        self.developer_text = developer_text
 
     @staticmethod
     def role_of(prompt: str) -> str:
@@ -327,6 +346,8 @@ class FakeProvider:
             (Path(cwd) / self.filename).write_text(content, encoding="utf-8")
         if self.developer_deletes and cwd is not None:
             (Path(cwd) / self.developer_deletes).unlink(missing_ok=True)
+        if NEEDS_INPUT_MARKER in prompt and "OPERATOR STEER" not in prompt:
+            return AgentResult(ok=True, text=BLOCKED_ANSWER, model_reported="fake", cost_usd=0.01)
         # Stream the result in chunks (with a newline) so on_chunk-driven live output is
         # exercised: this drives the runner's bounded agent_output emission.
         if on_chunk is not None:
@@ -334,7 +355,11 @@ class FakeProvider:
             await on_chunk("VERDICT: PASS")
         return AgentResult(
             ok=True,
-            text="Implemented the change. VERDICT: PASS",
+            text=(
+                self.developer_text
+                if self.developer_text is not None
+                else "Implemented the change. VERDICT: PASS"
+            ),
             model_reported="fake",
             cost_usd=0.01,
         )

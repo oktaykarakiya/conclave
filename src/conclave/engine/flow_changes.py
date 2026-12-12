@@ -51,7 +51,8 @@ REASON_MAX_CHARS = 2000
 
 # How a failed task's summary begins when its attempts ran out (max_retries, or the tighter
 # review_rounds_max or an on_fail edge's max_iterations) or its wall-clock budget did (timeout);
-# Orchestrator._finish_failure is its only writer.
+# Orchestrator._finish_failure is its only writer (and of "failed (developer_blocked) after",
+# which this leaves out).
 _ATTEMPTS_RAN_OUT = re.compile(
     r"failed \((?:max_retries|review_rounds_max|max_iterations|timeout)\) after "
 )
@@ -75,7 +76,8 @@ async def is_quality_failure(db: Database, task: Task) -> bool:
     because its attempts or its time ran out, and an attempt failed at review or at a red test
     gate. A task without a summary is judged by its checkpoints alone. Any other failure (no
     test command, a failed setup, an unhandled exception, a commit or merge failure, attempts
-    that failed only on infra gate runs or developer dispatch errors) is not."""
+    that failed only on infra gate runs or developer dispatch errors, a developer that stopped
+    blocked for input it lacked) is not."""
     if task.state != TaskState.failed:
         return False
     if task.result_summary and _ATTEMPTS_RAN_OUT.match(task.result_summary) is None:
