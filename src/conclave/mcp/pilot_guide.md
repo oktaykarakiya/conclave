@@ -20,6 +20,16 @@ lands. This guide is model-agnostic usage knowledge; read it once per session be
 - **Workflow** = a graph of nodes (agents, `gate`, `merge`) and edges (`always`, `on_pass`,
   `on_fail`, `on_diff_trigger`). Nodes/edges can pause for a human (`await_human_approval`,
   `pause_after`, `require_human`). `conclave_get_workflow` shows the effective graph.
+- **A flow runs exactly as drawn.** Nothing is added to or removed from a task's flow behind
+  your back. An optional step (`optional: true`, or reached by an `on_diff_trigger` edge) runs
+  when one of its `triggers` matches the change, never otherwise: a **path pattern** the change
+  touches (without `/` a file name in any folder, `*.sql`, `Dockerfile`; with `/` from the
+  repository root, `frontend/**`; `**` spans folders) or a **size rule** (`new_files`,
+  `files>5`, `lines>200`). Words in the diff never add a step. The old word triggers
+  (`api_change`, `db_change`, ...) are converted to path patterns wherever a flow is read
+  (`loop_operation` is dropped). `pipeline_derived` (and the review checkpoint's artifact) names
+  each optional reviewer that ran with the trigger and path or size that matched
+  (`triggered_by`).
 - **Workflow evolution**: after each task the evolver works out how the workflow should change
   (grow it after a quality failure, i.e. a failed review or a red test gate, or after grounded
   catches; make quiet non-core reviewers optional after 3 clean tasks). Configuration, infra and

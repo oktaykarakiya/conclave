@@ -8,6 +8,8 @@ from typing import TYPE_CHECKING, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from .triggers import normalize_triggers
+
 if TYPE_CHECKING:
     from .models import AgentsPolicy
 
@@ -109,14 +111,14 @@ class WorkflowNode(BaseModel):
     triggers: list[str] = Field(
         default_factory=list,
         description=(
-            "Diff triggers (structural or keyword) when this node is conditionally activated."
+            "When this optional step runs: path patterns the change touches ('frontend/**', "
+            "'*.sql', 'Dockerfile') or size rules ('new_files', 'files>5', 'lines>200'); see "
+            "config/triggers.py."
         ),
     )
     optional: bool = Field(
         default=False,
-        description=(
-            "If True, node only runs when its diff triggers match or use_planner is active."
-        ),
+        description="If True, the step runs only when one of its triggers matches the change.",
     )
     enabled: bool = Field(default=True)
     position_x: float = Field(default=0.0)
@@ -162,6 +164,11 @@ class WorkflowNode(BaseModel):
         default=False,
         description="Alias for pause_after: wait for human approval after this node finishes.",
     )
+
+    @field_validator("triggers", mode="before")
+    @classmethod
+    def _triggers(cls, value: object) -> object:
+        return normalize_triggers(value)
 
     @field_validator("model")
     @classmethod

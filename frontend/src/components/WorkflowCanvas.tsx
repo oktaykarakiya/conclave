@@ -770,7 +770,7 @@ export function WorkflowCanvas({
                     </span>
                   ) : node.triggers.length > 0 ? (
                     <span
-                      title={`Triggers: ${node.triggers.join(", ")}`}
+                      title={`Runs only when the change matches: ${node.triggers.join(", ")}`}
                       className="rounded border border-amber-800/60 bg-amber-950/70 px-1 py-0.5 text-[11px] font-medium text-amber-300"
                     >
                       ⚡ {node.triggers.length}{" "}

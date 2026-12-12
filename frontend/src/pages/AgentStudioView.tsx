@@ -31,7 +31,8 @@ import {
   grantsOf,
   grantsProblem,
 } from "../grants";
-import { type FlowList, MAIN_FLOW } from "../flows";
+import { type FlowList, flowErrorText, MAIN_FLOW } from "../flows";
+import { triggerProblem } from "../triggers";
 import { isOpencodeModel } from "../modelProviders";
 import { Badge, Button, NODE_KIND_COLORS, Spinner, fmtRelative, input } from "../ui";
 import type { StreamSubscribe } from "../useStream";
@@ -68,16 +69,18 @@ const EDGE_CONDITIONS: EdgeCondition[] = [
   "on_diff_trigger",
 ];
 
+/** Triggers offered with one click: size rules first, then common path patterns. */
 const COMMON_TRIGGERS: string[] = [
   "new_files",
-  "files_gt_5",
-  "complexity_medium_plus",
-  "api_change",
-  "db_change",
-  "auth_change",
-  "new_dependency",
-  "dockerfile",
-  "migration",
+  "files>5",
+  "lines>200",
+  "frontend/**",
+  "**/migrations/**",
+  "*.sql",
+  "**/api/**",
+  "package.json",
+  "Dockerfile",
+  ".github/workflows/**",
 ];
 
 const EFFORT_TIERS = ["low", "medium", "high", "xhigh", "max"] as const;
@@ -219,6 +222,7 @@ export function AgentStudioView({
 
   // Custom trigger input in Node Inspector
   const [customTriggerInput, setCustomTriggerInput] = useState<string>("");
+  const [triggerError, setTriggerError] = useState<string | null>(null);
 
   // Inline create persona inside Node Inspector
   const [showInlineNewPersona, setShowInlineNewPersona] =
@@ -675,6 +679,21 @@ export function AgentStudioView({
     setSaveStatus("saved");
   }
 
+  /** Add the typed trigger to *node* (making the step optional), or say why it cannot be. */
+  function addTrigger(node: WorkflowNode) {
+    const t = customTriggerInput.trim();
+    const problem = triggerProblem(t);
+    if (problem) {
+      setTriggerError(problem);
+      return;
+    }
+    if (!node.triggers.includes(t)) {
+      updateNode(node.id, { triggers: [...node.triggers, t], optional: true });
+    }
+    setCustomTriggerInput("");
+    setTriggerError(null);
+  }
+
   async function handleSaveWorkflow() {
     if (!graph) return;
     setSaveStatus("saving");
@@ -703,7 +722,7 @@ export function AgentStudioView({
       }
     } catch (e) {
       setSaveStatus("error");
-      setStatusMessage(e instanceof Error ? e.message : String(e));
+      setStatusMessage(flowErrorText(e instanceof Error ? e.message : String(e), graph));
     }
   }
 
@@ -1157,8 +1176,11 @@ export function AgentStudioView({
 
       {/* Error / Status Notification Banner */}
       {statusMessage && (
-        <div className="flex shrink-0 items-center justify-between gap-2 rounded-lg border border-rose-800/70 bg-rose-950/50 px-3 py-1.5 text-xs text-rose-200">
-          <span className="truncate font-mono">{statusMessage}</span>
+        <div
+          role="alert"
+          className="flex shrink-0 items-start justify-between gap-3 rounded-lg border border-rose-800/70 bg-rose-950/50 px-3 py-1.5 text-xs text-rose-200"
+        >
+          <span className="min-w-0 break-words">{statusMessage}</span>
           <button
             type="button"
             onClick={() => setStatusMessage(null)}
@@ -1540,13 +1562,41 @@ export function AgentStudioView({
                       selectedNode.triggers.length > 0) && (
                       <div className="space-y-2 rounded-lg border border-zinc-800 bg-zinc-950/60 p-2.5">
                         <div className="flex items-center justify-between">
-                          <span className="text-xs font-semibold text-zinc-300">
-                            Diff Triggers
+                          <span
+                            id="node-triggers-label"
+                            className="text-xs font-semibold text-zinc-300"
+                          >
+                            Runs only when the change…
                           </span>
                           <span className="text-[11px] text-zinc-500">
                             {selectedNode.triggers.length} active
                           </span>
                         </div>
+                        <p className="text-[11px] leading-relaxed text-zinc-500">
+                          …touches a matching path, or is big enough. A pattern without{" "}
+                          <code className="font-mono text-zinc-400">/</code> matches a file name
+                          in any folder (<code className="font-mono text-zinc-400">*.sql</code>
+                          ); with <code className="font-mono text-zinc-400">/</code> it starts at
+                          the repository root, and{" "}
+                          <code className="font-mono text-zinc-400">**</code> spans folders.{" "}
+                          <code className="font-mono text-zinc-400">new_files</code>,{" "}
+                          <code className="font-mono text-zinc-400">files&gt;N</code> and{" "}
+                          <code className="font-mono text-zinc-400">lines&gt;N</code> are size
+                          rules. Words in the diff never add a step.
+                        </p>
+                        {!selectedNode.optional && selectedNode.triggers.length > 0 && (
+                          <p className="text-[11px] text-amber-300">
+                            This step is not optional, so it runs on every change and these
+                            are not used.{" "}
+                            <button
+                              type="button"
+                              onClick={() => updateNode(selectedNode.id, { optional: true })}
+                              className="underline decoration-dotted underline-offset-2 hover:text-amber-200"
+                            >
+                              Make it optional
+                            </button>
+                          </p>
+                        )}
                         <div className="flex flex-wrap gap-1">
                           {COMMON_TRIGGERS.map((trig) => {
                             const active =
@@ -1598,6 +1648,8 @@ export function AgentStudioView({
                                       ),
                                     })
                                   }
+                                  aria-label={`Remove trigger ${trig}`}
+                                  title="Remove"
                                   className="rounded-md border border-indigo-700/70 bg-indigo-950/70 px-2 py-0.5 font-mono text-[11px] text-indigo-200"
                                 >
                                   {trig} ×
@@ -1607,48 +1659,33 @@ export function AgentStudioView({
                         )}
                         <div className="flex gap-1.5 pt-1">
                           <input
-                            aria-label="Custom trigger (keyword or regex)"
+                            aria-label="Add a path pattern or size rule"
+                            aria-invalid={triggerError ? true : undefined}
+                            aria-describedby={triggerError ? "node-trigger-error" : undefined}
                             type="text"
-                            placeholder="Custom keyword or regex trigger…"
+                            placeholder="e.g. src/api/**, *.sql, files>5"
                             className={`${input} text-xs`}
                             value={customTriggerInput}
-                            onChange={(e) =>
-                              setCustomTriggerInput(e.target.value)
-                            }
+                            onChange={(e) => {
+                              setCustomTriggerInput(e.target.value);
+                              setTriggerError(null);
+                            }}
                             onKeyDown={(e) => {
-                              if (
-                                e.key === "Enter" &&
-                                customTriggerInput.trim()
-                              ) {
+                              if (e.key === "Enter") {
                                 e.preventDefault();
-                                const t = customTriggerInput.trim();
-                                if (!selectedNode.triggers.includes(t)) {
-                                  updateNode(selectedNode.id, {
-                                    triggers: [...selectedNode.triggers, t],
-                                    optional: true,
-                                  });
-                                }
-                                setCustomTriggerInput("");
+                                addTrigger(selectedNode);
                               }
                             }}
                           />
-                          <Button
-                            size="sm"
-                            onClick={() => {
-                              const t = customTriggerInput.trim();
-                              if (!t) return;
-                              if (!selectedNode.triggers.includes(t)) {
-                                updateNode(selectedNode.id, {
-                                  triggers: [...selectedNode.triggers, t],
-                                  optional: true,
-                                });
-                              }
-                              setCustomTriggerInput("");
-                            }}
-                          >
+                          <Button size="sm" onClick={() => addTrigger(selectedNode)}>
                             Add
                           </Button>
                         </div>
+                        {triggerError && (
+                          <p id="node-trigger-error" role="alert" className="text-[11px] text-rose-300">
+                            {triggerError}
+                          </p>
+                        )}
                       </div>
                     )}
 

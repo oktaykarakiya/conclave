@@ -875,9 +875,16 @@ MCP_TOOLS: list[dict[str, Any]] = [
             "triggers": {
                 "type": "array",
                 "items": {"type": "string"},
-                "description": "Diff triggers (e.g. ['new_files', 'db_change', 'auth_change']).",
+                "description": (
+                    "When the optional step runs: path patterns the change touches "
+                    "('frontend/**', '**/migrations/**', '*.sql', 'Dockerfile'; without '/' a "
+                    "file name in any folder, '**' spans folders) or size rules ('new_files', "
+                    "'files>5', 'lines>200'). Never words in the diff."
+                ),
             },
-            "optional": _prop("boolean", "Whether node only runs on triggers.", default=False),
+            "optional": _prop(
+                "boolean", "Whether the step runs only when a trigger matches.", default=False
+            ),
             "enabled": _prop("boolean", "Whether node is active.", default=True),
             "position_x": _prop("number", "Canvas X position.", default=560.0),
             "position_y": _prop("number", "Canvas Y position.", default=220.0),

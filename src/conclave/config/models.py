@@ -25,6 +25,7 @@ from pydantic import (
 
 from ..home import conclave_home
 from .graph import WorkflowGraph, check_model
+from .triggers import normalize_triggers
 
 
 class Effort(StrEnum):
@@ -583,20 +584,32 @@ class PlanningSettings(BaseModel):
 class ConditionalAgent(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    # Path patterns or size rules (config/triggers.py); old word triggers are converted.
     triggers: list[str] = Field(default_factory=list)
 
+    @field_validator("triggers", mode="before")
+    @classmethod
+    def _triggers(cls, value: object) -> object:
+        return normalize_triggers(value)
 
+
+# When each conditional reviewer runs on the built-in policy: the paths a change touches or
+# its visible size, never words in the diff. Written as the old word triggers, converted to
+# path patterns by the one table that converts stored flows too (config/triggers.py).
 _DEFAULT_CONDITIONAL: dict[str, list[str]] = {
-    "architect": [
-        "new_files", "api_change", "db_schema", "new_dependency", "complexity_medium_plus",
-    ],
-    "legal": ["new_dependency", "user_data_change", "auth_change", "third_party_api"],
-    "risk": [
-        "complexity_medium_plus", "db_change", "auth_change", "payment_change",
-        "infra_change", "files_gt_5",
-    ],
-    "performance": ["db_change", "api_change", "loop_operation", "frontend_bundle"],
-    "devops": ["dockerfile", "env_var", "new_service", "deploy_config", "migration"],
+    name: normalize_triggers(words)
+    for name, words in {
+        "architect": [
+            "new_files", "api_change", "db_schema", "new_dependency", "complexity_medium_plus",
+        ],
+        "legal": ["new_dependency", "user_data_change", "auth_change", "third_party_api"],
+        "risk": [
+            "complexity_medium_plus", "db_change", "auth_change", "payment_change",
+            "infra_change", "files_gt_5",
+        ],
+        "performance": ["db_change", "api_change", "loop_operation", "frontend_bundle"],
+        "devops": ["dockerfile", "env_var", "new_service", "deploy_config", "migration"],
+    }.items()
 }
 
 

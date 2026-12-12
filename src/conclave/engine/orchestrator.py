@@ -49,6 +49,7 @@ from .graph_executor import (
     is_parallel_review,
     is_pass_through_review,
     resolve_workflow,
+    review_triggered_by,
 )
 from .memory import AttemptMemory
 from .project_rules import ProjectRules, read_project_rules
@@ -2658,9 +2659,11 @@ class Orchestrator:
         pass_through = is_pass_through_review(config)
         review_nodes = derive_review_nodes(effective_diff, config)
         pipeline = [n.agent or n.id for n in review_nodes]
+        # Why each optional reviewer runs: the trigger that matched and the path or size.
+        triggered_by = review_triggered_by(review_nodes, effective_diff)
         await self._bus.emit(
             type=EventType.pipeline_derived, project_id=project_id, task_id=task.id,
-            payload={"pipeline": pipeline},
+            payload={"pipeline": pipeline, "triggered_by": triggered_by},
         )
         await repo.save_task_checkpoint(
             self._db,
@@ -2668,7 +2671,7 @@ class Orchestrator:
             node_id="review",
             attempt=attempt,
             status=CheckpointStatus.running,
-            artifact={"pipeline": pipeline},
+            artifact={"pipeline": pipeline, "triggered_by": triggered_by},
         )
         await self._bus.emit(
             type=EventType.node_started,

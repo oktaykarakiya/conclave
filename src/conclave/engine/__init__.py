@@ -18,7 +18,7 @@ from .graph_executor import (
     derive_review_nodes,
     is_parallel_review,
     resolve_workflow,
-    scale_workflow_for_task,
+    review_triggered_by,
 )
 from .hunter import HunterCandidate, parse_hunter_candidate
 from .memory import AttemptMemory
@@ -80,10 +80,10 @@ __all__ = [
     "reproduce_bug",
     "resolve_repro_test_path",
     "resolve_workflow",
+    "review_triggered_by",
     "run_git",
     "run_shell",
     "run_tests",
-    "scale_workflow_for_task",
     "select_hunt_region",
     "trim_output",
 ]

@@ -11,7 +11,6 @@ import pytest
 from httpx import ASGITransport
 
 from conclave.config import (
-    ConclaveConfig,
     EdgeCondition,
     NodeKind,
     WorkflowEdge,
@@ -32,10 +31,7 @@ from conclave.db import (
 )
 from conclave.db import repositories as repo
 from conclave.engine import (
-    derive_planner_nodes,
-    derive_review_nodes,
     evolve_project_workflow,
-    scale_workflow_for_task,
     workflow_evolver,
 )
 from conclave.engine.orchestrator import _NO_TEST_COMMAND_SUMMARY
@@ -61,79 +57,6 @@ class _StubProvider(Provider):
         cancel_event: asyncio.Event | None = None,
     ) -> AgentResult:
         return AgentResult(ok=True, text='```json\n{"verdict": "pass", "reason": "ok"}\n```')
-
-
-def test_scale_workflow_for_task_shrinks_trivial_scope() -> None:
-    """Short request (<= 80 chars) + small single-file diff (<= 25 changed lines) with no
-    high-risk triggers shrinks reviewers to ['reviewer'] and skips optional planner."""
-    cfg = ConclaveConfig()
-    trivial_request = "Fix typo in README heading"
-    trivial_diff = (
-        "diff --git a/README.md b/README.md\n"
-        "index 1111111..2222222 100644\n"
-        "--- a/README.md\n"
-        "+++ b/README.md\n"
-        "@@ -1 +1 @@\n"
-        "-# Conclve\n"
-        "+# Conclave\n"
-    )
-
-    scaled = scale_workflow_for_task(trivial_request, trivial_diff, cfg)
-    enabled_reviewers = [
-        n.id for n in scaled.nodes if n.enabled and n.kind.value == "reviewer"
-    ]
-    assert enabled_reviewers == ["reviewer"]
-
-    derived_rev = derive_review_nodes(trivial_diff, cfg, request=trivial_request)
-    assert [n.id for n in derived_rev] == ["reviewer"]
-
-    derived_plan = derive_planner_nodes(cfg, request=trivial_request, diff=trivial_diff)
-    assert derived_plan == []
-
-
-def test_scale_workflow_for_task_grows_complex_and_high_risk_scope() -> None:
-    """Complex/high-risk scope grafts specialist reviewers and planner even onto fast_track."""
-    fast_track_wf = workflow_templates()["fast_track"]
-    cfg = load_project_config({"workflow": fast_track_wf.model_dump(mode="json")})
-
-    complex_request = (
-        "Implement database migration for JWT authentication tokens, update API routes, "
-        "and add new dependencies in package.json and Dockerfile."
-    )
-    complex_diff = (
-        "diff --git a/src/db/migration.sql b/src/db/migration.sql\n"
-        "new file mode 100644\n"
-        "+CREATE TABLE auth_tokens (id TEXT PRIMARY KEY, jwt TEXT);\n"
-        "diff --git a/src/api/routes.py b/src/api/routes.py\n"
-        "+def login_endpoint(password: str):\n"
-        "+    for item in items:\n"
-        "+        pass\n"
-        "diff --git a/Dockerfile b/Dockerfile\n"
-        "+FROM python:3.12\n"
-        "diff --git a/package.json b/package.json\n"
-        '+{"dependencies": {"vite": "^6.0.0"}}\n'
-    )
-
-    scaled = scale_workflow_for_task(complex_request, complex_diff, cfg)
-    reviewer_ids = {
-        n.id for n in scaled.nodes if n.enabled and n.kind.value == "reviewer"
-    }
-    assert {
-        "reviewer",
-        "tester",
-        "security",
-        "architect",
-        "performance",
-        "risk",
-        "devops",
-    } <= reviewer_ids
-
-    derived_rev = derive_review_nodes(complex_diff, cfg, request=complex_request)
-    derived_ids = {n.id for n in derived_rev}
-    assert {"reviewer", "tester", "security", "architect", "performance", "devops"} <= derived_ids
-
-    derived_plan = derive_planner_nodes(cfg, request=complex_request, diff=complex_diff)
-    assert [n.id for n in derived_plan] == ["planner"]
 
 
 async def test_evolve_project_workflow_grows_on_gate_failure_and_grounded_catches(
