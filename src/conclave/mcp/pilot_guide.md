@@ -775,6 +775,13 @@ add guidance with `conclave_interject_planning_message`, then `conclave_approve_
   project. With `not auto-merged` in the summary, `test_integrity: block` held it even though
   `auto_merge` is on (§8). The autonomous bug-fixer follows the same setting: with it off, a
   candidate whose fix task ends `done` is marked fixed while the fix waits on its branch.
+- The bug fixer proves each candidate with a test in a fresh worktree, which it sets up with
+  `execution.setup_command` first, as a task's. A proof that cannot run (setup or test command
+  failing or missing, a timeout) parks the candidate at `deferred` with
+  `repro inconclusive (...), try N of 3`; a later cycle tries it again after 15 minutes, and
+  after the third try its reason says `given up` and names the commands to check. A sweep that
+  only ever parks candidates means the project's setup or test command does not run in a fresh
+  worktree. The hunter is told the region's known candidates, so it looks for another bug.
 - If a model's `model_reported` differs from the configured one, stop and investigate before
   trusting results (wrong engine, wrong model string, or routing problem).
 - Settings saved under the first opencode engine (before it was removed, and opencode came back

@@ -60,6 +60,7 @@ import re
 import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 
@@ -99,12 +100,34 @@ class CycleOutcome(StrEnum):
     deferred = "deferred"  # reproduced → fix failed (or no usable repro) → candidate deferred
     dismissed = "dismissed"  # repro passed on unfixed code → false positive (gate transitioned)
     declined = "declined"  # covered-behaviour change → needs a human (gate transitioned)
-    skipped = "skipped"  # infra / rejected / ineligible — nothing changed, try again later
+    skipped = "skipped"  # cancelled / ineligible at the gate — nothing changed
 
     @property
     def did_work(self) -> bool:
         """True when the cycle acted on a candidate (anything but a no-candidate idle turn)."""
         return self != CycleOutcome.idle
+
+
+# A reproduction the gate could not run (its setup or command missing, a timeout) or refused is no
+# evidence: the candidate is parked with a reason that counts its tries, and a later cycle tries it
+# again so long after, so many times in all (an infrastructure fix such as the setup command needs
+# no new candidate). Before, it stayed `discovered` and no cycle ever took it up again.
+_INCONCLUSIVE_TRIES = 3
+_RETRY_AFTER = timedelta(minutes=15)
+_RETRY_SCAN = 500
+_INCONCLUSIVE_RE = re.compile(r"^repro inconclusive \((?P<outcome>[a-z_]+)\), try (?P<tries>\d+) ")
+
+
+def _inconclusive_reason(outcome: ReproOutcome, tries: int) -> str:
+    """The deferral reason of an inconclusive reproduction (its try count is read back)."""
+    head = f"repro inconclusive ({outcome.value}), try {tries} of {_INCONCLUSIVE_TRIES}: "
+    if tries < _INCONCLUSIVE_TRIES:
+        minutes = int(_RETRY_AFTER.total_seconds() // 60)
+        return head + f"tried again in {minutes} minutes"
+    return head + (
+        "given up; check that the project's setup and test commands run in a fresh worktree "
+        "(execution.setup_command, execution.baseline_test_command)"
+    )
 
 
 @dataclass(frozen=True)
@@ -144,20 +167,24 @@ class BugFixerController:
 
         Read-only-then-act: discovery and the reproduction gate never advance a candidate the
         controller would not, and the gate owns its own dismissed / declined / infra handling, so
-        the controller only ever drives the discovered → fixing → {fixed, deferred} edges itself —
+        the controller only ever drives the discovered → fixing → {fixed, deferred} edges itself
+        (and parks an inconclusive reproduction at deferred, to take it up again later) —
         always through the guarded :func:`transition_bug_status`. ``cancel_event`` is forwarded to
         discovery, the ``repro`` dispatch, the reproduction gate (which stops its running test
         command) and (via the task's own registration) the fix, so a stop request is honoured
         between and within stages. Every dispatch of the cycle, the fix task's included, counts
         the time it waits for a usage limit in ``waits`` (the worker's session tracker).
         """
-        # (a) Discover — a genuinely new `discovered` candidate, or nothing to hunt this turn.
-        candidate = await discover_bug(
-            self._db, self._bus, self._provider, project, config, cancel_event=cancel_event,
-            quota_gate=self._quota_gate, waits=waits, home=self._home,
-        )
+        # (a) A candidate whose reproduction was inconclusive and is due again, else discover a
+        # genuinely new `discovered` candidate, or nothing to hunt this turn.
+        candidate, tries = await self._due_retry(project)
         if candidate is None:
-            return CycleResult(CycleOutcome.idle)
+            candidate = await discover_bug(
+                self._db, self._bus, self._provider, project, config, cancel_event=cancel_event,
+                quota_gate=self._quota_gate, waits=waits, home=self._home,
+            )
+            if candidate is None:
+                return CycleResult(CycleOutcome.idle)
 
         # (b) Synthesize + parse the repro test. No usable repro → defer (a legal discovered edge),
         # never a forced illegal transition.
@@ -196,7 +223,13 @@ class BugFixerController:
         if result.outcome == ReproOutcome.declined:
             await self._log(project.id, result.candidate, "declined → needs human (gate)")
             return CycleResult(CycleOutcome.declined, result.candidate)
-        # infra / rejected / ineligible — the gate changed nothing; skip and retry a later cycle.
+        cancelled = cancel_event is not None and cancel_event.is_set()
+        if result.outcome in (ReproOutcome.infra, ReproOutcome.rejected) and not cancelled:
+            # The gate could not run (its setup or command missing, a timeout) or refused the
+            # test: no evidence either way. Park it; a later cycle tries again (_due_retry).
+            reason = _inconclusive_reason(result.outcome, tries + 1)
+            return CycleResult(CycleOutcome.deferred, await self._defer(result.candidate, reason))
+        # cancelled / ineligible — the gate changed nothing; skip.
         await self._log(
             project.id, result.candidate, f"repro inconclusive ({result.outcome.value}) — skipping"
         )
@@ -459,6 +492,36 @@ class BugFixerController:
         return parse_repro_test(result.text)
 
     # --- status helpers (always guarded) ------------------------------------
+
+    async def _due_retry(self, project: Project) -> tuple[BugCandidate | None, int]:
+        """The oldest candidate parked for an inconclusive reproduction that is due again (its
+        last try at least :data:`_RETRY_AFTER` ago, fewer than :data:`_INCONCLUSIVE_TRIES`),
+        moved back to ``discovered``, with the tries it had; else ``(None, 0)``."""
+        parked = await repo.list_bug_candidates(
+            self._db, project.id, status=BugStatus.deferred, limit=_RETRY_SCAN
+        )
+        due_before = datetime.now(UTC) - _RETRY_AFTER
+        for candidate in sorted(parked, key=lambda c: c.last_examined_at):
+            match = _INCONCLUSIVE_RE.match(candidate.decline_reason or "")
+            if match is None or int(match["tries"]) >= _INCONCLUSIVE_TRIES:
+                continue
+            try:
+                examined = datetime.fromisoformat(candidate.last_examined_at)
+            except ValueError:
+                continue
+            if examined.tzinfo is None:
+                examined = examined.replace(tzinfo=UTC)
+            if examined > due_before:
+                continue
+            tries = int(match["tries"])
+            back = await repo.transition_bug_status(self._db, candidate.id, BugStatus.discovered)
+            await self._log(
+                project.id, back,
+                f"trying an inconclusive reproduction again (try {tries + 1} of "
+                f"{_INCONCLUSIVE_TRIES})",
+            )
+            return back, tries
+        return None, 0
 
     async def _defer(self, candidate: BugCandidate, reason: str) -> BugCandidate:
         """Park a candidate at ``deferred`` (a legal discovered/reproduced edge) with a reason."""

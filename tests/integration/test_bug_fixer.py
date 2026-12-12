@@ -578,3 +578,83 @@ async def test_decline_consensus_skipped_when_disabled(
     stored = await repo.get_bug_candidate(db, candidate.id)
     assert stored is not None
     assert stored.status is BugStatus.fixed
+
+
+# --- an inconclusive reproduction is parked, then tried again ---------------
+
+
+async def test_an_inconclusive_reproduction_is_parked_then_tried_again(
+    db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A gate that cannot run (here: its setup fails) parks the candidate with its try count;
+    once due, a later cycle takes it up again before hunting (once the setup works, it is fixed),
+    and after three inconclusive tries it is given up with the fix to make. Before, it stayed
+    `discovered` and no cycle took it up again."""
+    provider = _BugFixerProvider(fix_succeeds=True)
+    project, config, controller = await _make(db, tmp_path, provider)
+    candidate = await _seed_candidate(db, project)
+    _patch_discovery(monkeypatch, candidate)
+    broken = config.model_copy(deep=True)
+    broken.execution.setup_command = "exit 7"
+
+    first = await controller.run_cycle(project, broken)
+    assert first.outcome is CycleOutcome.deferred
+    stored = await repo.get_bug_candidate(db, candidate.id)
+    assert stored is not None and stored.status is BugStatus.deferred
+    assert (stored.decline_reason or "").startswith("repro inconclusive (infra), try 1 of 3")
+
+    # Not due yet: the cycle hunts instead (nothing new here) and leaves it parked.
+    _patch_discovery(monkeypatch, None)
+    assert (await controller.run_cycle(project, config)).outcome is CycleOutcome.idle
+
+    async def _age() -> None:
+        await db.execute(
+            "UPDATE bug_candidates SET last_examined_at = ? WHERE id = ?",
+            ("2000-01-01T00:00:00+00:00", candidate.id),
+        )
+
+    await _age()
+    second = await controller.run_cycle(project, broken)
+    assert second.outcome is CycleOutcome.deferred
+    stored = await repo.get_bug_candidate(db, candidate.id)
+    assert stored is not None and "try 2 of 3" in (stored.decline_reason or "")
+
+    # The setup is fixed: the next due try reproduces and fixes it, with no new discovery.
+    await _age()
+    fixed = await controller.run_cycle(project, config)
+    assert fixed.outcome is CycleOutcome.fixed
+    stored = await repo.get_bug_candidate(db, candidate.id)
+    assert stored is not None and stored.status is BugStatus.fixed
+
+
+async def test_three_inconclusive_tries_give_up_and_say_what_to_fix(
+    db: Database, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    provider = _BugFixerProvider(fix_succeeds=True)
+    project, config, controller = await _make(db, tmp_path, provider)
+    candidate = await _seed_candidate(db, project)
+    _patch_discovery(monkeypatch, candidate)
+    broken = config.model_copy(deep=True)
+    broken.execution.setup_command = "exit 7"
+
+    await controller.run_cycle(project, broken)
+    _patch_discovery(monkeypatch, None)
+    for _ in range(2):
+        await db.execute(
+            "UPDATE bug_candidates SET last_examined_at = ? WHERE id = ?",
+            ("2000-01-01T00:00:00+00:00", candidate.id),
+        )
+        assert (await controller.run_cycle(project, broken)).outcome is CycleOutcome.deferred
+    stored = await repo.get_bug_candidate(db, candidate.id)
+    assert stored is not None and stored.status is BugStatus.deferred
+    assert "try 3 of 3: given up" in (stored.decline_reason or "")
+    assert "execution.setup_command" in (stored.decline_reason or "")
+
+    # Given up: never taken up again, however old.
+    await db.execute(
+        "UPDATE bug_candidates SET last_examined_at = ? WHERE id = ?",
+        ("2000-01-01T00:00:00+00:00", candidate.id),
+    )
+    assert (await controller.run_cycle(project, config)).outcome is CycleOutcome.idle
+    stored = await repo.get_bug_candidate(db, candidate.id)
+    assert stored is not None and stored.status is BugStatus.deferred
