@@ -495,6 +495,14 @@ async def test_offline_answers_match_the_daemon_and_refuse_what_needs_it(
         {"jsonrpc": "2.0", "id": 4, "method": "tools/list"},
         {"jsonrpc": "2.0", "id": 5, "method": "resources/list"},
         {"jsonrpc": "2.0", "id": 6, "method": "resources/read", "params": {"uri": PILOT_GUIDE_URI}},
+        {"jsonrpc": "2.0", "id": 11, "method": "prompts/list"},
+        {
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "prompts/get",
+            "params": {"name": "investigate_failure", "arguments": {"task_id": "t1"}},
+        },
+        {"jsonrpc": "2.0", "id": 13, "method": "prompts/get", "params": {"name": "nope"}},
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
         {"jsonrpc": "2.0", "id": None, "method": "notifications/cancelled"},
     ):

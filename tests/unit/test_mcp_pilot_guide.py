@@ -14,6 +14,7 @@ import pytest
 from conclave import __version__
 from conclave.db import Database
 from conclave.db import repositories as repo
+from conclave.mcp.recipes import load_pilot_recipes
 from conclave.mcp.server import handle_mcp_message
 from conclave.mcp.tools import (
     MCP_TOOLS,
@@ -80,9 +81,16 @@ def test_pilot_files_load_from_package_not_cwd(
         .joinpath("pilot_brief.md")
         .read_text(encoding="utf-8")
     )
+    recipes = (
+        importlib.resources.files("conclave.mcp")
+        .joinpath("pilot_recipes.md")
+        .read_text(encoding="utf-8")
+    )
     assert load_pilot_guide() == guide
     assert load_pilot_brief() == brief
+    assert load_pilot_recipes() == recipes
     assert guide.startswith("# Conclave Pilot Guide")
+    assert recipes.startswith("# Conclave Pilot Recipes")
 
 
 async def test_initialize_returns_condensed_model_agnostic_instructions(
@@ -98,6 +106,9 @@ async def test_initialize_returns_condensed_model_agnostic_instructions(
     assert len(instructions) <= 2500
     assert "conclave://guide/pilot" in instructions
     assert "conclave_get_pilot_guide" in instructions
+    # The entry point of the recipes, which a small model fetches before any job.
+    assert 'conclave_get_pilot_guide(section="recipes")' in instructions
+    assert 'section="recipe: start"' in instructions
     denied = re.search(
         r"claude|anthropic|deepseek|openai|gpt|gemini|opus|sonnet|haiku|opencode",
         instructions,
@@ -216,9 +227,8 @@ async def test_get_pilot_guide_live_footer(
 
 def test_drift_guard_every_mentioned_tool_exists() -> None:
     names = {t["name"] for t in MCP_TOOLS}
-    mentioned = set(
-        re.findall(r"\bconclave_[a-z_]+\b", load_pilot_guide() + "\n" + load_pilot_brief())
-    )
+    docs = "\n".join((load_pilot_guide(), load_pilot_brief(), load_pilot_recipes()))
+    mentioned = set(re.findall(r"\bconclave_[a-z_]+\b", docs))
     assert mentioned <= names, f"unknown tools mentioned: {sorted(mentioned - names)}"
 
 

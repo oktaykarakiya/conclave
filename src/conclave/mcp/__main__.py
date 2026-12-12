@@ -4,9 +4,10 @@ Forwards JSON-RPC 2.0 MCP messages over stdin/stdout to the running Conclave dae
 (`CONCLAVE_URL`, default `http://127.0.0.1:8700`). The bridge never opens Conclave's
 database or runs a tool itself: only the daemon, which holds the data-dir lock, does. While
 the daemon is unreachable (stopped, or restarting during a deploy), `initialize`, `ping`,
-`tools/list` and the pilot guide resource are answered from the same packaged definitions
-the daemon serves, and a tool call (or any other request) gets an error naming the URL and
-the reason. Every message tries the daemon first, so the bridge recovers once it is back.
+`tools/list`, the prompts (the pilot's recipes) and the pilot guide resource are answered from
+the same packaged definitions the daemon serves, and a tool call (or any other request) gets
+an error naming the URL and the reason. Every message tries the daemon first, so the bridge
+recovers once it is back.
 A notification (or a batch of nothing else) is never answered, as JSON-RPC requires, not even
 with the error the bridge writes itself when the daemon errors or times out.
 """

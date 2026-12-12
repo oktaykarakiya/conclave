@@ -13,6 +13,7 @@ from .. import __version__
 from ..db import repositories as repo
 from ..events import EventType
 from ..runtime import Daemon
+from .recipes import PromptError, get_prompt, prompt_definitions
 from .tools import (
     MCP_TOOLS,
     PILOT_GUIDE_URI,
@@ -94,13 +95,15 @@ def _pilot_guide_resource() -> dict[str, Any]:
 
 def _static_result(method: str, params: dict[str, Any]) -> dict[str, Any] | None:
     """The result of a request answered from the packaged definitions alone (no daemon state),
-    or ``None`` when the request needs the daemon."""
+    or ``None`` when the request needs the daemon. A ``prompts/get`` it refuses raises
+    :class:`~conclave.mcp.recipes.PromptError` (a JSON-RPC error)."""
     if method == "initialize":
         return {
             "protocolVersion": str(params.get("protocolVersion") or _DEFAULT_PROTOCOL_VERSION),
             "capabilities": {
                 "tools": {"listChanged": False},
                 "resources": {"subscribe": False, "listChanged": False},
+                "prompts": {"listChanged": False},
             },
             "serverInfo": {
                 "name": "conclave-mcp",
@@ -112,6 +115,11 @@ def _static_result(method: str, params: dict[str, Any]) -> dict[str, Any] | None
         return {}
     if method == "tools/list":
         return {"tools": MCP_TOOLS}
+    # The pilot's recipes as MCP prompts: each the recipe with its arguments filled in.
+    if method == "prompts/list":
+        return {"prompts": prompt_definitions()}
+    if method == "prompts/get":
+        return get_prompt(params)
     if method == "resources/read" and str(params.get("uri", "")) == PILOT_GUIDE_URI:
         return {
             "contents": [
@@ -131,15 +139,18 @@ def handle_offline_mcp_message(
     """Answer one JSON-RPC 2.0 MCP message while the daemon cannot be reached.
 
     Used by the stdio bridge (``conclave-mcp``), which never opens Conclave's database:
-    ``initialize``, ``ping``, ``tools/list``, ``resources/list`` (the pilot guide only) and
-    ``resources/read`` of the pilot guide get the daemon's own answers. A tool call gets an
-    ``isError`` result and every other request a JSON-RPC error, both with the *unreachable*
-    text; notifications get no response.
+    ``initialize``, ``ping``, ``tools/list``, ``prompts/list``, ``prompts/get`` (its errors
+    included), ``resources/list`` (the pilot guide only) and ``resources/read`` of the pilot
+    guide get the daemon's own answers. A tool call gets an ``isError`` result and every other
+    request a JSON-RPC error, both with the *unreachable* text; notifications get no response.
     """
     method, msg_id, params, notification = _parse_message(payload)
     if notification:
         return None
-    result = _static_result(method, params)
+    try:
+        result = _static_result(method, params)
+    except PromptError as exc:
+        return _jsonrpc_error(msg_id, exc.code, str(exc))
     if result is not None:
         return _jsonrpc_result(msg_id, result)
     if method == "resources/list":
@@ -159,7 +170,10 @@ async def handle_mcp_message(
     if notification:
         return None
 
-    result = _static_result(method, params)
+    try:
+        result = _static_result(method, params)
+    except PromptError as exc:
+        return _jsonrpc_error(msg_id, exc.code, str(exc))
     if result is not None:
         return _jsonrpc_result(msg_id, result)
 

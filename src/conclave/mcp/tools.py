@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import re
 from dataclasses import asdict
 from datetime import date
 from importlib import resources
@@ -100,10 +99,9 @@ from ..runtime import (
     reload_status_report,
 )
 from ..verification import quarantine_integrity
+from .recipes import markdown_sections, recipe_sections
 
 PILOT_GUIDE_URI = "conclave://guide/pilot"
-
-_SECTION_RE = re.compile(r"^## (\d+)\.\s+(.+)$")
 
 
 def load_pilot_guide() -> str:
@@ -118,18 +116,7 @@ def load_pilot_brief() -> str:
 
 def _guide_sections(guide: str) -> list[tuple[str | None, str, str]]:
     """Split the guide into ``(number, title, text)`` for every ``## `` heading."""
-    lines = guide.splitlines(keepends=True)
-    starts = [idx for idx, line in enumerate(lines) if line.startswith("## ")]
-    sections: list[tuple[str | None, str, str]] = []
-    for pos, start in enumerate(starts):
-        end = starts[pos + 1] if pos + 1 < len(starts) else len(lines)
-        text = "".join(lines[start:end]).rstrip()
-        heading = lines[start].rstrip("\n")
-        match = _SECTION_RE.match(heading)
-        number = match.group(1) if match else None
-        title = match.group(2) if match else heading.removeprefix("## ").strip()
-        sections.append((number, title, text))
-    return sections
+    return markdown_sections(guide)
 
 
 def _match_guide_section(
@@ -1663,14 +1650,19 @@ MCP_TOOLS: list[dict[str, Any]] = [
     # --- Pilot Guide ---
     _tool(
         "conclave_get_pilot_guide",
-        "Read the Conclave pilot guide (markdown): operating flows, review/merge, model "
-        "strategy, pitfalls, and the full tool index. Optionally return one section by its "
-        "number or a substring of its title.",
+        "Read a step-by-step recipe for a pilot's job, or the Conclave pilot guide (markdown). "
+        'Before any job, call it with section="recipes": it lists the recipes (start, attach a '
+        "repository, run a task, review and merge, plan a goal, flow proposals, investigate a "
+        'failure); then fetch the one you need, e.g. section="recipe: run a task", and follow '
+        "its steps. A guide section (operating flows, review/merge, model strategy, pitfalls, "
+        "the full tool index) by its number or a substring of its title; no section: the "
+        "whole guide (large, recipes not included).",
         {
             "section": _prop(
                 "string",
-                'Optional section selector: its number (e.g. "6") or a substring of its title '
-                '(e.g. "monitoring"). Omit for the whole guide.',
+                '"recipes" for the list of recipes, "recipe: <job>" for one (e.g. "recipe: run '
+                'a task"), or a guide section: its number (e.g. "6") or a substring of its '
+                'title (e.g. "monitoring"). Omit for the whole guide.',
             )
         },
     ),
@@ -3590,7 +3582,8 @@ async def call_mcp_tool(daemon: Daemon, name: str, args: dict[str, Any]) -> Any:
         section = _opt_str(args, "section")
         guide = load_pilot_guide()
         if section:
-            sections = _guide_sections(guide)
+            # The guide's sections first, then the recipes' index and each recipe.
+            sections = _guide_sections(guide) + recipe_sections()
             matched = _match_guide_section(sections, section)
             if matched is None:
                 headings = [

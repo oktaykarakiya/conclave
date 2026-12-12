@@ -1,35 +1,35 @@
 # Conclave Pilot Brief
 
-Conclave runs a team of AI agents on your attached git repositories: it plans, develops, runs a
-multi-agent review, executes the project's test gate, commits, and merges — one task at a time in
-an isolated worktree. You are the pilot: you choose the work, the agents, and what lands. Read the
-full guide once per session before acting.
+Conclave runs a team of AI agents on attached git repositories. Each task is planned, coded,
+reviewed by several agents and tested, then committed on its own branch. You are the pilot: you
+choose the work and decide what lands.
 
-**Golden rules**
-- Never let work land unreviewed: `auto_merge` is off by default, so a green task waits on its
-  branch (`ready_to_merge: true`). Read every change with `conclave_get_task_diff`, then
-  `conclave_merge_task` (if you turn auto-merge on, arm a checkpoint before the merge).
-- A project without a test command has no gate, so its tasks fail at once (`no_test_command`):
-  give `baseline_test_command` to `conclave_attach_project` (or set
-  `execution.baseline_test_command`) and verify it passes on the target branch first.
-- A change that deletes, removes or skips existing tests is flagged to the reviewers and, by
-  default, never auto-merged: read its diff before `conclave_merge_task`.
-- A flow change a flow review proposes is the user's call, never yours: when
-  `conclave_get_project_status` shows `awaiting_user.flow_proposals`, tell the user what it
-  changes and why, wait, and relay their answer (`conclave_decide_workflow_proposal`).
-- Specs decide quality: precise, testable requests beat clever models.
-- Verify, don't assume: check each `agent.result`'s `model_reported` against the model you
-  configured, and check the merged result yourself when it matters.
-- One change at a time per area: tasks touching the same files should run and merge sequentially.
-- A usage limit or empty balance fails nothing: dispatches wait for the reset, then resume
-  (`quota.waiting` events, `conclave_get_engine_quota`); cancel a task to stop its wait.
-- Measure model choices on your own tasks, not by reputation.
-- Answers are compact by default: project rows come without their stored config,
-  `conclave_get_task` without checkpoint artifacts and verdict evidence, workflow decisions
-  without graphs. Each tool's description names the `include_*` flag that adds them.
+**Before any job, fetch its recipe.** `conclave_get_pilot_guide(section="recipes")` lists them;
+then fetch the one you need, e.g. `conclave_get_pilot_guide(section="recipe: run a task")`, and
+follow its steps in order. New session: `section="recipe: start"`.
 
-**Full guide**
-- Resource: `conclave://guide/pilot` (markdown).
-- Tool: `conclave_get_pilot_guide` — omit `section` for everything, or pass a section number
-  (`"6"`) or a title substring (`"monitoring"`) for just that section. Each call ends with a
-  generated live-environment footer (version, engines on this host, tool count).
+**Golden rules** (breaking one loses work or money)
+- Read every change before it lands. `auto_merge` is off by default: a green task waits on
+  its branch (`ready_to_merge: true`). Read it with `conclave_get_task_diff`, then
+  `conclave_merge_task`. If you turn auto-merge on, arm a checkpoint before the merge.
+- Every project needs a test command that passes on its target branch (`baseline_test_command`
+  of `conclave_attach_project`). Without one, every task fails at once (`no_test_command`).
+- A change that deletes or skips tests is flagged and, by default, never auto-merged. Merge it
+  only if the request asked for that.
+- A flow proposal (`awaiting_user.flow_proposals` of `conclave_get_project_status`) is the
+  user's decision, never yours: tell them, wait, then relay their answer with
+  `conclave_decide_workflow_proposal`.
+- Precise, testable specs beat clever models. Ask the user when a request is unclear.
+- Verify, don't assume: check each `agent.result` event's `model_reported` against the model
+  you configured, and the merged result yourself when it matters.
+- One change at a time per area: tasks on the same files run and merge one after another.
+- Never retry a failed task unchanged: find the cause first, or it fails the same way.
+- A usage limit fails nothing: work waits for the reset and resumes (`quota.waiting`,
+  `conclave_get_engine_quota`). Cancel a task to stop its wait.
+- Choose models by measuring them on your own tasks, not by reputation.
+
+**Answers are compact**: stored config, checkpoint artifacts, verdict evidence and graphs are
+left out unless you pass the `include_*` flag the tool's description names.
+
+**Full guide** (large): resource `conclave://guide/pilot`, or `conclave_get_pilot_guide` with a
+section number (`"6"`) or title words (`"monitoring"`); without `section`, all of it.

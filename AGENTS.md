@@ -14,7 +14,7 @@ Conclave — a portable, web-driven autonomous AI coding team that drives the Cl
 ## Quality gate (always run before declaring done)
 
 ```bash
-ruff check src tests && mypy && pytest -q         # Python: 1892 tests (deterministic, zero LLM cost)
+ruff check src tests && mypy && pytest -q         # Python: 1927 tests (deterministic, zero LLM cost)
 cd frontend && npx tsc --noEmit && npm run build  # TypeScript strict + rebuild SPA
 cd frontend && npx vitest run                     # SPA unit tests (pure modules, no DOM)
 ```
@@ -75,7 +75,7 @@ cd frontend && npm run build       # build SPA into src/conclave/web/static/
 - **Env vars**: `CONCLAVE_HOST` (default `0.0.0.0`), `CONCLAVE_PORT` (default `8700`), `CONCLAVE_HOME` (default `~/.local/share/conclave`), `CONCLAVE_CLAUDE_BIN` (binary override; the launcher autodiscovers), `CONCLAVE_OPENCODE_BIN` (else `$CONCLAVE_HOME/engines/opencode/current/opencode`, else `opencode` on `PATH`), `CONCLAVE_BWRAP_BIN` (else `bwrap`), `CONCLAVE_PASTA_BIN` (else `pasta`), `PYTHON` (override interpreter for venv bootstrap). `CONCLAVE_ENGINE` is no longer read: a daemon started with it set logs one warning naming it and starts normally (`startup_cleanup.py`, which also deletes `$CONCLAVE_HOME/opencode-homes`, the first opencode engine's credential copies, at each start; migration 15 cleaned that engine's stored settings).
 - **Branch `conclave-selftest`** exists unmerged — contains BMad scale-adaptive planning. Do not accidentally work on it unless that feature is explicitly requested.
 - **The live event stream** (`/ws/stream`, SSE `/api/events/stream`; `events/stream.py`) replays the persisted events after the client's `after_id` before the live ones and sends a gap frame, `{"type": "stream.gap", "reason": ...}` without an `id`, where events were lost. In the SPA, react to events with `useStreamListener` (`useStream.ts`): it calls `onEvent` once per event in arrival order, and `onResync` on a gap frame or a reconnect that cannot resume, where the component refetches what it derives from events (coalesce refetches with `useCoalesced`). Never react through an effect over React state holding the latest event: events that arrive before a render are skipped.
-- **Keep the MCP pilot docs current**: when MCP tools or pilot-relevant behaviour/defaults change, update `src/conclave/mcp/pilot_guide.md` (and `pilot_brief.md`) in the same change; the drift tests enforce tool coverage.
+- **Keep the MCP pilot docs current**: when MCP tools or pilot-relevant behaviour/defaults change, update `src/conclave/mcp/pilot_guide.md`, its recipes (`pilot_recipes.md`: one `## Recipe: <job>` section per job, the only copy of its text, served by `conclave_get_pilot_guide(section="recipes")` / `section="recipe: <job>"` and as the MCP prompt `recipes.py`'s `RECIPE_PROMPTS` names, which fills in its arguments) and `pilot_brief.md` in the same change; the drift tests enforce tool coverage and every tool and argument name a recipe calls.
 
 ## Testing
 

@@ -3,7 +3,16 @@
 You are a **pilot**: a model (or person) operating Conclave through its MCP tools. Conclave runs a
 team of AI agents on a git repository: plan → develop → multi-agent review → test gate → commit →
 merge. Your job is to give it good work, pick the right agents, watch every run, and decide what
-lands. This guide is model-agnostic usage knowledge; read it once per session before acting.
+lands. This guide is model-agnostic usage knowledge.
+
+**Recipes**: each common job has a short step-by-step recipe with the exact tool calls (start a
+session, attach a repository, run a task, review and merge, plan a goal, flow proposals,
+investigate a failure). `conclave_get_pilot_guide(section="recipes")` lists them and
+`section="recipe: run a task"` returns one; fetch the recipe before the job, and read the guide
+section it names when you need the details. MCP clients that support prompts also offer each
+recipe as a prompt that fills in its inputs: `start`, `attach_repository`, `run_task`,
+`review_and_merge`, `plan_goal`, `flow_proposals` and `investigate_failure` (`prompts/list`,
+`prompts/get`; in Claude Code `/mcp__conclave__run_task` and so on).
 
 ## 1. Mental model
 
@@ -863,8 +872,8 @@ tasks' ids and creates nothing. Then:
   other list tools return one bounded page with no cursor: each tool's description gives its
   cap and order.
 - Tool errors come back with `isError: true` and a text message; they are not exceptions.
-- Over the stdio bridge (`conclave-mcp`) with the daemon down, `initialize`, the tool list and
-  this guide still answer, but every tool call returns `isError` with
+- Over the stdio bridge (`conclave-mcp`) with the daemon down, `initialize`, the tool list, the
+  prompts and this guide still answer, but every tool call returns `isError` with
   `Conclave daemon unreachable at <url>: <reason>`. The bridge never runs a tool itself: start
   the daemon (`./conclave` or `systemctl --user start conclave`) and call again. When the daemon
   errors or times out, a request gets a JSON-RPC error from the bridge; a notification (a
@@ -1091,4 +1100,5 @@ group for the first time.
 - `conclave_get_engine_quota` — see which engine accounts wait for a usage limit, and until when.
 - `conclave_get_reload_status` — check hot-reload state without triggering one.
 - `conclave_reload_system` — hot-reload Conclave in place (defers while tasks run).
-- `conclave_get_pilot_guide` — re-read this guide, one section or all of it.
+- `conclave_get_pilot_guide` — fetch a recipe (`section="recipes"` lists them) or re-read this
+  guide, one section or all of it.
