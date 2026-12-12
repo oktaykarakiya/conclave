@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import type { MergeResult } from "../api";
 import { ApiError, api } from "../api";
+import { BugCandidateActions } from "../components/BugCandidateActions";
 import { MergeDialog } from "../components/MergeDialog";
 import type { DiffState } from "../components/TaskChanges";
 import { TaskChanges, nothingToMerge } from "../components/TaskChanges";
@@ -1543,17 +1544,24 @@ export function WorkspaceView({
                       </p>
                     )}
 
-                    {needsHuman && (
-                      <div className="mt-2 flex items-center justify-end">
+                    <div className="mt-2 flex flex-wrap items-center justify-end gap-2 empty:hidden">
+                      <BugCandidateActions
+                        c={bug}
+                        label={loc}
+                        onDone={() => void reloadAll()}
+                        className=""
+                      />
+                      {needsHuman && (
                         <Button
                           size="sm"
                           variant="primary"
+                          className="min-h-[32px]"
                           onClick={() => void handleQueueBugFixTask(bug)}
                         >
                           Queue Fix Task
                         </Button>
-                      </div>
-                    )}
+                      )}
+                    </div>
                   </div>
                 );
               })

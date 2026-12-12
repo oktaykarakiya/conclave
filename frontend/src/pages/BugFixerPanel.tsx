@@ -2,9 +2,9 @@ import type React from "react";
 import { useCallback, useEffect, useState } from "react";
 
 import { api } from "../api";
-import { BUG_ACTION_HINT, BUG_ACTION_LABEL, type BugAction, bugActions } from "../bugActions";
+import { BugCandidateActions } from "../components/BugCandidateActions";
 import type { BugCandidate, BugStatus, Project, ProjectMode } from "../types";
-import { Button, Spinner } from "../ui";
+import { Spinner } from "../ui";
 
 // The ledger polls on this cadence (ms) — same rhythm as the Tasks list.
 const POLL_MS = 4000;
@@ -458,56 +458,8 @@ function CandidateReason({ c }: { c: BugCandidate }) {
   );
 }
 
-/** The operator's actions on one candidate: try again, close (none while a fix runs). */
 function CandidateActions({ c, onDone }: { c: BugCandidate; onDone: () => void }) {
-  const actions = bugActions(c.status);
-  const [busy, setBusy] = useState<BugAction | null>(null);
-  const [error, setError] = useState("");
-  if (actions.length === 0) return null;
-
-  async function run(action: BugAction) {
-    setBusy(action);
-    setError("");
-    try {
-      await api.bugCandidateAction(c.id, action);
-      onDone();
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  return (
-    <div
-      role="group"
-      aria-label={`Actions for ${locationLabel(c)}`}
-      className="mt-2 flex flex-wrap items-center gap-2"
-    >
-      {actions.map((action) => (
-        <Button
-          key={action}
-          size="sm"
-          variant={action === "retry" ? "default" : "ghost"}
-          disabled={busy !== null}
-          title={BUG_ACTION_HINT[action]}
-          className="min-h-[32px]"
-          onClick={(e) => {
-            e.stopPropagation();
-            void run(action);
-          }}
-        >
-          {busy === action && <Spinner size={12} />}
-          {BUG_ACTION_LABEL[action]}
-        </Button>
-      ))}
-      {error && (
-        <span role="alert" className="text-xs text-rose-300">
-          {error}
-        </span>
-      )}
-    </div>
-  );
+  return <BugCandidateActions c={c} label={locationLabel(c)} onDone={onDone} />;
 }
 
 /**
