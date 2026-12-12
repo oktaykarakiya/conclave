@@ -14,7 +14,7 @@ from pydantic import ValidationError
 
 from .. import __version__
 from ..agents import DEFAULT_PERSONAS
-from ..conclave_dir import export_files, export_hash, import_project
+from ..conclave_dir import folder_state, import_project
 from ..config import (
     EdgeCondition,
     NodeKind,
@@ -1399,9 +1399,13 @@ MCP_TOOLS: list[dict[str, Any]] = [
     ),
     _tool(
         "conclave_conclave_dir",
-        "The repository's .conclave/ folder (knowledge, named flows, project agents, settings): "
-        "'status' says whether the project keeps it and whether it is in step, 'sync' commits a "
-        "change now, 'import' restores the project from it (after a reinstall).",
+        "The repository's .conclave/ folder (knowledge, named flows, project agents, the shared "
+        "settings): 'status' says whether the project keeps it, whether it is in step and "
+        "whether it is foreign (a folder this project never synced: an automatic sync leaves "
+        "it), 'sync' commits the project's copy now (replacing a foreign folder: the operator's "
+        "word), 'import' restores the project from it (after a reinstall; commands, sandbox, "
+        "grants, auto-merge, the gate's rules, the target branch and notifications are never "
+        "read from it: held_back names them).",
         {
             "project_id": _prop("string", "Project ID."),
             "action": _prop("string", "status, sync or import.",
@@ -1871,17 +1875,12 @@ async def _knowledge_tool(daemon: Daemon, name: str, args: dict[str, Any]) -> An
             return item.model_dump(mode="json")
         action = _opt_str(args, "action")
         if action == "sync":
-            return asdict(await daemon.sync_conclave_dir(project.id, "sync"))
+            return asdict(await daemon.sync_conclave_dir(project.id, "sync", replace=True))
         if action == "import":
             return asdict(await import_project(daemon.db, project))
         if action != "status":
             raise McpToolError("action is status, sync or import")
-        config = await resolve_project_config(daemon.db, project)
-        stored = await daemon.db.fetchval(
-            "SELECT conclave_dir_hash FROM projects WHERE id = ?", (project.id,)
-        )
-        digest = export_hash(await export_files(daemon.db, project))
-        return {"enabled": config.execution.sync_conclave_dir, "in_step": stored == digest}
+        return await folder_state(daemon.db, project)
     except KnowledgeError as exc:
         raise McpToolError(str(exc)) from exc
 

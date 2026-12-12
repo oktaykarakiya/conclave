@@ -432,15 +432,20 @@ class Daemon:
                 self._bg_tasks.add(bg_task)
                 bg_task.add_done_callback(self._bg_tasks.discard)
 
-    async def sync_conclave_dir(self, project_id: str, message: str = "update") -> SyncResult:
-        """Commit the project's ``.conclave/`` export when it changed (:mod:`conclave_dir`),
-        with a ``log`` event (stage ``repository_folder``) when it committed or failed."""
+    async def sync_conclave_dir(
+        self, project_id: str, message: str = "update", *, replace: bool = False
+    ) -> SyncResult:
+        """Commit the project's ``.conclave/`` export when the folder differs from it
+        (:mod:`conclave_dir`; *replace* only on the operator's word), with a ``log`` event
+        (stage ``repository_folder``) when it committed or failed."""
         from .conclave_dir import sync_project
 
         project = await repo.get_project(self.db, project_id)
         if project is None:
             return SyncResult("off")
-        result = await sync_project(self.db, self.orchestrator, project, message)
+        result = await sync_project(
+            self.db, self.orchestrator, project, message, replace=replace
+        )
         if result.status in ("committed", "error"):
             await self.bus.emit(
                 type=EventType.log,

