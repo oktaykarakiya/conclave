@@ -319,6 +319,8 @@ export const api = {
       `/api/tasks/${tid}/cascade-approve`,
     ),
   taskEvents: (tid: string) => req<EventRow[]>("GET", `/api/tasks/${tid}/events`),
+  recentEvents: (pid: string, limit = 200) =>
+    req<EventRow[]>("GET", `/api/projects/${pid}/events/recent?limit=${limit}`),
   /** The task's change against its target (live worktree, else its branch); 404 when gone. */
   taskDiff: (tid: string, opts: { statOnly?: boolean } = {}) =>
     req<TaskDiff>(

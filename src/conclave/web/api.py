@@ -1302,6 +1302,18 @@ async def delete_task(task_id: str, daemon: Daemon = Depends(get_daemon)) -> dic
     return {"deleted": task_id}
 
 
+@router.get("/projects/{project_id}/events/recent")
+async def list_recent_project_events(
+    project_id: str,
+    limit: int = Query(200, ge=1, le=500),
+    daemon: Daemon = Depends(get_daemon),
+) -> list[EventRow]:
+    """The project's newest events, oldest first: what a page shows of its live stream when it
+    opens (the stream then resumes after the last of them, ``after_id``)."""
+    await _require_project(daemon, project_id)
+    return await repo.list_recent_events(daemon.db, project_id, limit)
+
+
 @router.get("/tasks/{task_id}/events")
 async def list_task_events(
     task_id: str,

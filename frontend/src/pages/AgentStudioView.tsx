@@ -193,7 +193,11 @@ export function AgentStudioView({
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [connectingFromId, setConnectingFromId] = useState<string | null>(null);
 
-  const [drawerOpen, setDrawerOpen] = useState<boolean>(true);
+  // Beside the canvas from md up; on a phone it would leave the canvas no room, so there it
+  // starts closed and opens over the canvas.
+  const [drawerOpen, setDrawerOpen] = useState<boolean>(
+    () => !window.matchMedia("(max-width: 767px)").matches,
+  );
   const [inspectorTab, setInspectorTab] = useState<
     "inspector" | "personas" | "store" | "knowledge" | "history"
   >("inspector");
@@ -1172,13 +1176,16 @@ export function AgentStudioView({
         />
 
         {drawerOpen && (
-          <aside className="flex h-full w-80 shrink-0 flex-col overflow-hidden rounded-xl border border-zinc-800/90 bg-zinc-900/90 lg:w-96">
+          <aside
+            aria-label="Inspector"
+            className="fixed inset-x-2 top-28 bottom-2 z-30 flex flex-col overflow-hidden rounded-xl border border-zinc-800/90 bg-zinc-900 shadow-2xl md:static md:inset-auto md:z-auto md:h-full md:w-80 md:shrink-0 md:bg-zinc-900/90 md:shadow-none lg:w-96"
+          >
             {/* Inspector Sub-Tabs Header */}
-            <div className="flex shrink-0 items-center border-b border-zinc-800 px-2 pt-1.5">
+            <div className="flex shrink-0 items-center gap-0.5 overflow-x-auto border-b border-zinc-800 px-2 pt-1.5">
               <button
                 type="button"
                 onClick={() => setInspectorTab("inspector")}
-                className={`flex-1 border-b-2 py-2 text-xs font-semibold transition-colors ${
+                className={`flex-1 whitespace-nowrap border-b-2 px-1.5 py-2 text-xs font-semibold transition-colors ${
                   inspectorTab === "inspector"
                     ? "border-indigo-500 text-white"
                     : "border-transparent text-zinc-400 hover:text-zinc-200"
@@ -1189,7 +1196,7 @@ export function AgentStudioView({
               <button
                 type="button"
                 onClick={() => setInspectorTab("personas")}
-                className={`flex-1 border-b-2 py-2 text-xs font-semibold transition-colors ${
+                className={`flex-1 whitespace-nowrap border-b-2 px-1.5 py-2 text-xs font-semibold transition-colors ${
                   inspectorTab === "personas"
                     ? "border-indigo-500 text-white"
                     : "border-transparent text-zinc-400 hover:text-zinc-200"
@@ -1200,7 +1207,7 @@ export function AgentStudioView({
               <button
                 type="button"
                 onClick={() => setInspectorTab("store")}
-                className={`flex-1 border-b-2 py-2 text-xs font-semibold transition-colors ${
+                className={`flex-1 whitespace-nowrap border-b-2 px-1.5 py-2 text-xs font-semibold transition-colors ${
                   inspectorTab === "store"
                     ? "border-indigo-500 text-white"
                     : "border-transparent text-zinc-400 hover:text-zinc-200"
@@ -1213,7 +1220,7 @@ export function AgentStudioView({
                   type="button"
                   onClick={() => setInspectorTab("knowledge")}
                   title="What the project's agents know"
-                  className={`flex-1 border-b-2 py-2 text-xs font-semibold transition-colors ${
+                  className={`flex-1 whitespace-nowrap border-b-2 px-1.5 py-2 text-xs font-semibold transition-colors ${
                     inspectorTab === "knowledge"
                       ? "border-indigo-500 text-white"
                       : "border-transparent text-zinc-400 hover:text-zinc-200"
@@ -1227,7 +1234,7 @@ export function AgentStudioView({
                   type="button"
                   onClick={() => setInspectorTab("history")}
                   title="Evolver proposals and the workflow's version history"
-                  className={`flex-1 border-b-2 py-2 text-xs font-semibold transition-colors ${
+                  className={`flex-1 whitespace-nowrap border-b-2 px-1.5 py-2 text-xs font-semibold transition-colors ${
                     inspectorTab === "history"
                       ? "border-indigo-500 text-white"
                       : "border-transparent text-zinc-400 hover:text-zinc-200"
@@ -1236,6 +1243,14 @@ export function AgentStudioView({
                   History{proposals.length > 0 ? ` (${proposals.length})` : ""}
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => setDrawerOpen(false)}
+                aria-label="Close the inspector"
+                className="ml-1 shrink-0 rounded px-2 py-1.5 text-xs text-zinc-300 hover:bg-zinc-800 md:hidden"
+              >
+                Close
+              </button>
             </div>
 
             {/* Drawer Body */}

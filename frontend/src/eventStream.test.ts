@@ -89,6 +89,17 @@ describe("parseFrame", () => {
 });
 
 describe("StreamCursor", () => {
+  it("resumes after the events a page loaded before it connected", () => {
+    const cursor = new StreamCursor();
+    cursor.seed(41);
+    expect(cursor.nextUrl(HTTP, "p1")).toBe(
+      "ws://127.0.0.1:8700/ws/stream?project_id=p1&after_id=41",
+    );
+    cursor.receive(message(event(50)), []);
+    cursor.seed(45); // never back
+    expect(cursor.nextUrl(HTTP, "p1")).toContain("after_id=50");
+  });
+
   it("passes each event of a burst once, in arrival order, to every listener", () => {
     const cursor = new StreamCursor();
     const first = recorder();

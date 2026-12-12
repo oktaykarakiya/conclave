@@ -25,7 +25,7 @@ export interface WorkflowCanvasProps {
 const NODE_WIDTH = 190;
 const PORT_OFFSET_Y = 36;
 const NODE_BOTTOM_Y = 74;
-const MIN_ZOOM = 0.5;
+const MIN_ZOOM = 0.35;
 const MAX_ZOOM = 1.6;
 
 /**
@@ -206,11 +206,12 @@ export function WorkflowCanvas({
     const graphH = Math.max(120, maxY - minY);
     const padX = 28;
     const padTop = 24;
-    const padBottom = 38;
+    const padBottom = 52; // the zoom bar and the legend sit there
     const availW = Math.max(200, cw - padX * 2);
     const availH = Math.max(110, ch - padTop - padBottom);
     const rawScale = Math.min(1, availW / graphW, availH / graphH);
-    const scale = Math.min(MAX_ZOOM, Math.max(0.62, Number(rawScale.toFixed(2))));
+    // The whole flow fits, however wide: zoom in from there to read a node.
+    const scale = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Number(rawScale.toFixed(2))));
     const nextPanX = Math.max(12, Math.round((cw - graphW * scale) / 2 - minX * scale));
     const nextPanY = Math.max(
       10,
@@ -574,15 +575,22 @@ export function WorkflowCanvas({
           const isHitlArmed = Boolean(
             edge.require_human || armedHitlIds?.includes(edge.id),
           );
+          // A plain connector (always, or on pass) carries no words: a small handle to
+          // select it. Only what changes the run is labelled.
+          const plain =
+            !isHitlWaiting &&
+            !isHitlArmed &&
+            !edge.label &&
+            edge.condition !== "on_fail" &&
+            edge.condition !== "on_diff_trigger";
           const baseBadge =
             edge.condition === "on_fail"
               ? edge.label || `retry ≤${edge.max_iterations}x`
-              : edge.label ||
-                (edge.condition === "on_diff_trigger" ? "diff trigger" : "HITL");
+              : edge.label || (edge.condition === "on_diff_trigger" ? "diff trigger" : "");
           const badgeText = isHitlWaiting
-            ? "⏸ Awaiting Human"
+            ? "⏸ Waiting for you"
             : isHitlArmed
-              ? `👤 ${edge.label || "HITL"}`
+              ? `👤 ${edge.label || "you approve"}`
               : baseBadge;
 
           return (
@@ -592,6 +600,9 @@ export function WorkflowCanvas({
               data-canvas-interactive="true"
               data-edge-id={edge.id}
               title={`Connector ${edge.source} → ${edge.target} (${edge.condition}) — click to inspect, participate, or pause`}
+              aria-label={
+                plain ? `Connector ${edge.source} to ${edge.target}` : undefined
+              }
               onPointerDown={(e) => {
                 e.stopPropagation();
               }}
@@ -604,7 +615,9 @@ export function WorkflowCanvas({
                 top: geom.labelY,
                 transform: "translate(-50%, -50%)",
               }}
-              className={`pointer-events-auto absolute z-10 inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[9.5px] font-medium whitespace-nowrap shadow-sm transition-all ${
+              className={`pointer-events-auto absolute z-10 inline-flex items-center gap-1 rounded-full border font-mono text-[10px] font-medium whitespace-nowrap shadow-sm transition-all ${
+                plain ? "h-3.5 w-3.5 justify-center p-0" : "px-2 py-0.5"
+              } ${
                 isSelected
                   ? "border-indigo-400 bg-indigo-950 text-indigo-200 ring-2 ring-indigo-400/60"
                   : isHitlWaiting
@@ -616,7 +629,11 @@ export function WorkflowCanvas({
                         : "border-zinc-700 bg-zinc-900/95 text-zinc-300 hover:border-indigo-400 hover:text-white"
               }`}
             >
-              {badgeText}
+              {plain ? (
+                <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-zinc-400" />
+              ) : (
+                badgeText
+              )}
             </button>
           );
         })}
@@ -719,10 +736,10 @@ export function WorkflowCanvas({
                       node.await_human_approval ||
                       armedHitlIds?.includes(node.id)) && (
                       <span
-                        title="Human-in-the-Loop pause enabled after this node"
-                        className="rounded border border-sky-800/70 bg-sky-950/70 px-1 py-0.5 text-[9px] font-medium text-sky-300"
+                        title="The flow pauses after this step until you approve"
+                        className="rounded border border-sky-800/70 bg-sky-950/70 px-1 py-0.5 text-[10px] font-medium text-sky-300"
                       >
-                        👤 HITL
+                        👤 you approve
                       </span>
                     )}
                   {statusStyle && (
@@ -779,6 +796,7 @@ export function WorkflowCanvas({
           type="button"
           onClick={() => setZoom((z) => clampZoom(z - 0.15))}
           title="Zoom out"
+          aria-label="Zoom out"
           className="flex h-6 w-6 items-center justify-center rounded text-xs font-semibold text-zinc-300 transition-colors hover:bg-zinc-800"
         >
           −
@@ -786,7 +804,8 @@ export function WorkflowCanvas({
         <button
           type="button"
           onClick={fitToView}
-          title="Fit workflow to canvas"
+          title="Fit the whole flow on the canvas"
+          aria-label={`Fit to view (now ${Math.round(zoom * 100)}%)`}
           className="px-2 py-0.5 font-mono text-[11px] text-zinc-300 transition-colors hover:bg-zinc-800 rounded"
         >
           {Math.round(zoom * 100)}% · Fit
@@ -795,6 +814,7 @@ export function WorkflowCanvas({
           type="button"
           onClick={() => setZoom((z) => clampZoom(z + 0.15))}
           title="Zoom in"
+          aria-label="Zoom in"
           className="flex h-6 w-6 items-center justify-center rounded text-xs font-semibold text-zinc-300 transition-colors hover:bg-zinc-800"
         >
           +

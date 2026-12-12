@@ -9,7 +9,17 @@ import type {
   Project,
   SqlQueryResult,
 } from "../types";
-import { Badge, Button, Card, Spinner, input } from "../ui";
+import {
+  Badge,
+  Button,
+  Card,
+  Spinner,
+  fmtDuration,
+  fmtRelative,
+  fmtTokens,
+  fmtUsd,
+  input,
+} from "../ui";
 import type { StreamSubscribe } from "../useStream";
 import { useCoalesced, useStreamListener } from "../useStream";
 
@@ -291,7 +301,8 @@ export function HistoryView({
   subscribe?: StreamSubscribe;
 }) {
   // Scope: All Workspace History (false) vs Current Repo Only (true)
-  const [scopeProject, setScopeProject] = useState<boolean>(false);
+  // Opens on the project at hand; "all projects" is one click away.
+  const [scopeProject, setScopeProject] = useState<boolean>(project !== null);
 
   // Filters
   const [search, setSearch] = useState("");
@@ -441,6 +452,8 @@ export function HistoryView({
       const res = await api.observabilityQuery(trimmed);
       setSqlResult(res);
     } catch (e) {
+      // The old result must not read as this query's.
+      setSqlResult(null);
       setSqlError(String(e));
     } finally {
       setSqlRunning(false);
@@ -564,7 +577,7 @@ export function HistoryView({
             Total Cost
           </div>
           <div className="mt-1 font-mono text-lg font-semibold text-emerald-400">
-            ${(stats?.total_cost ?? 0).toFixed(4)}
+            {fmtUsd(stats?.total_cost ?? 0)}
           </div>
           <div className="mt-0.5 text-[11px] text-zinc-500">
             Cumulative USD spend
@@ -575,9 +588,12 @@ export function HistoryView({
           <div className="text-[10px] font-semibold tracking-wider text-zinc-500 uppercase">
             Input / Output Tokens
           </div>
-          <div className="mt-1 truncate font-mono text-sm font-semibold text-sky-300">
-            {(stats?.total_input_tokens ?? 0).toLocaleString()} /{" "}
-            {(stats?.total_output_tokens ?? 0).toLocaleString()}
+          <div
+            className="mt-1 font-mono text-sm font-semibold text-sky-300"
+            title={`${(stats?.total_input_tokens ?? 0).toLocaleString()} in / ${(stats?.total_output_tokens ?? 0).toLocaleString()} out`}
+          >
+            {fmtTokens(stats?.total_input_tokens ?? 0)} /{" "}
+            {fmtTokens(stats?.total_output_tokens ?? 0)}
           </div>
           <div className="mt-0.5 text-[11px] text-zinc-500">
             Prompt in / completion out
@@ -588,9 +604,12 @@ export function HistoryView({
           <div className="text-[10px] font-semibold tracking-wider text-zinc-500 uppercase">
             Reasoning / Cache Read
           </div>
-          <div className="mt-1 truncate font-mono text-sm font-semibold text-violet-300">
-            {(stats?.total_reasoning_tokens ?? 0).toLocaleString()} /{" "}
-            {(stats?.total_cache_read_tokens ?? 0).toLocaleString()}
+          <div
+            className="mt-1 font-mono text-sm font-semibold text-violet-300"
+            title={`${(stats?.total_reasoning_tokens ?? 0).toLocaleString()} reasoning / ${(stats?.total_cache_read_tokens ?? 0).toLocaleString()} cache read`}
+          >
+            {fmtTokens(stats?.total_reasoning_tokens ?? 0)} /{" "}
+            {fmtTokens(stats?.total_cache_read_tokens ?? 0)}
           </div>
           <div className="mt-0.5 text-[11px] text-zinc-500">
             Thinking / cached tokens
@@ -614,7 +633,7 @@ export function HistoryView({
             Avg Duration
           </div>
           <div className="mt-1 font-mono text-lg font-semibold text-zinc-100">
-            {(stats?.avg_duration ?? 0).toFixed(1)}s
+            {fmtDuration(stats?.avg_duration ?? 0)}
           </div>
           <div className="mt-0.5 text-[11px] text-zinc-500">
             Mean turn latency
@@ -831,13 +850,13 @@ export function HistoryView({
               <tr>
                 <th className="px-3 py-2.5 whitespace-nowrap">Timestamp</th>
                 <th className="px-3 py-2.5">Title & Session</th>
-                <th className="px-3 py-2.5 whitespace-nowrap">Source & Agent</th>
-                <th className="px-3 py-2.5 whitespace-nowrap">Model</th>
-                <th className="px-3 py-2.5 whitespace-nowrap">
+                <th className="hidden px-3 py-2.5 whitespace-nowrap sm:table-cell">Source & Agent</th>
+                <th className="hidden px-3 py-2.5 whitespace-nowrap lg:table-cell">Model</th>
+                <th className="hidden px-3 py-2.5 whitespace-nowrap md:table-cell">
                   Tokens (In / Out / Rsn)
                 </th>
-                <th className="px-3 py-2.5 text-right whitespace-nowrap">Tools</th>
-                <th className="px-3 py-2.5 text-right whitespace-nowrap">Duration</th>
+                <th className="hidden px-3 py-2.5 text-right whitespace-nowrap lg:table-cell">Tools</th>
+                <th className="hidden px-3 py-2.5 text-right whitespace-nowrap sm:table-cell">Duration</th>
                 <th className="px-3 py-2.5 text-right whitespace-nowrap">Cost</th>
               </tr>
             </thead>
@@ -848,15 +867,27 @@ export function HistoryView({
                 return (
                   <tr
                     key={row.session_id}
+                    tabIndex={0}
+                    aria-label={`Open the transcript of ${row.title || "this session"}`}
                     onClick={() => void openTranscriptDrawer(row.session_id)}
-                    className={`cursor-pointer transition-colors ${
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        void openTranscriptDrawer(row.session_id);
+                      }
+                    }}
+                    className={`cursor-pointer transition-colors outline-none focus-visible:bg-indigo-950/40 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-indigo-500/60 ${
                       isSelected
                         ? "bg-indigo-950/40"
                         : "hover:bg-zinc-800/50"
                     }`}
                   >
                     <td className="px-3 py-2.5 font-mono text-[11px] whitespace-nowrap text-zinc-400">
-                      {formatTimestamp(row)}
+                      <span title={formatTimestamp(row)}>
+                        {row.time_updated > 0
+                          ? fmtRelative(new Date(row.time_updated).toISOString())
+                          : formatTimestamp(row)}
+                      </span>
                     </td>
                     <td className="max-w-xs px-3 py-2.5">
                       <div className="flex items-center gap-2">
@@ -873,7 +904,7 @@ export function HistoryView({
                         </div>
                       )}
                     </td>
-                    <td className="px-3 py-2.5 whitespace-nowrap">
+                    <td className="hidden px-3 py-2.5 whitespace-nowrap sm:table-cell">
                       <div className="flex items-center gap-1.5">
                         <Badge
                           text={row.source || "conclave"}
@@ -889,13 +920,13 @@ export function HistoryView({
                         />
                       </div>
                     </td>
-                    <td className="px-3 py-2.5 whitespace-nowrap">
+                    <td className="hidden px-3 py-2.5 whitespace-nowrap lg:table-cell">
                       <Badge
                         text={row.model || "default"}
                         color="bg-zinc-900 text-zinc-300 border border-zinc-800 font-mono"
                       />
                     </td>
-                    <td className="px-3 py-2.5 font-mono text-[11px] whitespace-nowrap text-zinc-300">
+                    <td className="hidden px-3 py-2.5 font-mono text-[11px] whitespace-nowrap text-zinc-300 md:table-cell">
                       <span className="text-sky-300">
                         {row.tokens_input.toLocaleString()}
                       </span>{" "}
@@ -909,14 +940,14 @@ export function HistoryView({
                       </span>{" "}
                       rsn
                     </td>
-                    <td className="px-3 py-2.5 text-right font-mono text-[11px] whitespace-nowrap text-amber-300">
+                    <td className="hidden px-3 py-2.5 text-right font-mono text-[11px] whitespace-nowrap text-amber-300 lg:table-cell">
                       {row.tool_calls_count}
                     </td>
-                    <td className="px-3 py-2.5 text-right font-mono text-[11px] whitespace-nowrap text-zinc-300">
-                      {row.duration.toFixed(1)}s
+                    <td className="hidden px-3 py-2.5 text-right font-mono text-[11px] whitespace-nowrap text-zinc-300 sm:table-cell">
+                      {fmtDuration(row.duration)}
                     </td>
                     <td className="px-3 py-2.5 text-right font-mono text-[11px] font-semibold whitespace-nowrap text-emerald-400">
-                      ${row.cost.toFixed(5)}
+                      {fmtUsd(row.cost)}
                     </td>
                   </tr>
                 );
@@ -1016,8 +1047,8 @@ export function HistoryView({
                         Duration & Cost
                       </div>
                       <div className="mt-0.5 font-mono text-emerald-400">
-                        {selectedSession.duration.toFixed(1)}s · $
-                        {selectedSession.cost.toFixed(5)}
+                        {fmtDuration(selectedSession.duration)} ·{" "}
+                        {fmtUsd(selectedSession.cost)}
                       </div>
                     </div>
                     <div>

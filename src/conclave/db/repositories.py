@@ -1050,6 +1050,16 @@ async def list_events(
     return [EventRow.from_row(r) for r in rows]
 
 
+async def list_recent_events(db: Database, project_id: str, limit: int) -> list[EventRow]:
+    """The newest *limit* events of *project_id*, oldest first."""
+    rows = await db.fetchall(
+        "SELECT * FROM (SELECT * FROM events WHERE project_id = ? ORDER BY id DESC LIMIT ?)"
+        " ORDER BY id",
+        (project_id, limit),
+    )
+    return [EventRow.from_row(r) for r in rows]
+
+
 async def list_missed_events(
     db: Database,
     *,

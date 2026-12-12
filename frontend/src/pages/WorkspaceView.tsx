@@ -4,6 +4,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { MergeResult } from "../api";
 import { ApiError, api } from "../api";
 import { BugCandidateActions } from "../components/BugCandidateActions";
+import { readableOutput } from "../agentOutput";
+import { Markdown } from "../components/Markdown";
 import { MergeDialog } from "../components/MergeDialog";
 import { type ConfirmOptions, errorText, useFeedback } from "../components/feedback";
 import { modeQuestion } from "../components/projectMode";
@@ -44,7 +46,6 @@ import {
   Spinner,
   StatusDot,
   STATE_COLORS,
-  VERDICT_COLORS,
   fmtRelative,
   fmtTime,
   fmtTokens,
@@ -52,7 +53,8 @@ import {
   scrollToEnd,
 } from "../ui";
 import type { StreamStatus } from "../useStream";
-import { useCoalesced, useStream, useStreamListener } from "../useStream";
+import type { StreamState } from "../useStream";
+import { useCoalesced, useStreamListener } from "../useStream";
 
 // ============================================================================
 // Constants & Types
@@ -126,7 +128,24 @@ const PLAN_STATUS_COLORS: Record<string, string> = {
   active: "bg-amber-950/70 text-amber-300 border border-amber-700/70",
   stable: "bg-sky-950/70 text-sky-300 border border-sky-700/70",
   completed: "bg-emerald-950/70 text-emerald-300 border border-emerald-800/70",
-  cancelled: "bg-zinc-900 text-zinc-500 border border-zinc-800",
+  cancelled: "bg-zinc-900 text-zinc-400 border border-zinc-800",
+};
+
+const PLAN_STATUS_LABELS: Record<string, string> = {
+  active: "Debating",
+  stable: "Ready to approve",
+  completed: "Approved",
+  cancelled: "Cancelled",
+};
+
+const BUG_STATUS_LABELS: Record<BugStatus, string> = {
+  discovered: "Found",
+  reproduced: "Reproduced",
+  fixing: "Fixing",
+  fixed: "Fixed",
+  dismissed_false_positive: "Not a bug",
+  declined_needs_human: "Needs you",
+  deferred: "Deferred",
 };
 
 const PLAN_NODE_COLORS: Record<string, string> = {
@@ -140,7 +159,7 @@ const BUG_STATUS_COLORS: Record<BugStatus, string> = {
   reproduced: "bg-sky-950/70 text-sky-300 border border-sky-800/70",
   fixing: "bg-amber-950/70 text-amber-300 border border-amber-700/70",
   fixed: "bg-emerald-950/70 text-emerald-300 border border-emerald-800/70",
-  dismissed_false_positive: "bg-zinc-900 text-zinc-500 border border-zinc-800",
+  dismissed_false_positive: "bg-zinc-900 text-zinc-400 border border-zinc-800",
   declined_needs_human: "bg-rose-950/80 text-rose-300 border border-rose-700/80",
   deferred: "bg-violet-950/70 text-violet-300 border border-violet-800/70",
 };
@@ -170,6 +189,8 @@ const TASK_LIFECYCLE_EVENTS = new Set([
 
 export interface Props {
   project: Project;
+  /** The app's live stream of this project's events (one connection per page). */
+  stream: StreamState;
   liveNodeStatuses?: Record<string, TaskCheckpoint["status"]>;
   /** Open another view: Agent Studio, or Settings with *focus* (a field) focused. */
   onOpenView?: (view: "studio" | "settings", focus?: SettingsField) => void;
@@ -178,6 +199,9 @@ export interface Props {
 // ============================================================================
 // WorkspaceView
 // ============================================================================
+
+/** States a task never leaves on its own (only an operator's Retry or Approve moves it). */
+const FINISHED_TASK_STATES = new Set(["done", "failed", "cancelled", "blocked"]);
 
 /** The confirmation before a task is cancelled (its agents stopped). */
 function cancelQuestion(task: Task): ConfirmOptions {
@@ -216,6 +240,7 @@ function deleteQuestion(task: Task): ConfirmOptions {
 
 export function WorkspaceView({
   project,
+  stream,
   liveNodeStatuses,
   onOpenView,
 }: Props) {
@@ -310,12 +335,11 @@ export function WorkspaceView({
   // --- Global stream filter (when nothing selected or in trace) ---
   const [streamFilter, setStreamFilter] = useState("");
 
-  // --- Real-time WebSocket stream ---
-  const {
-    events: streamEvents,
-    status: streamStatus,
-    subscribe,
-  } = useStream(projectId);
+  // --- Real-time stream (the app's one connection for this project) ---
+  const { events: streamEvents, status: streamStatus, subscribe } = stream;
+  // While the stream is live it drives every refresh; the polls below are a slow safety net
+  // then, and the fast way only while it is down.
+  const live = streamStatus === "live";
 
   // Load the project's effective settings (re-read each time this view mounts, e.g. after
   // the developer's model was changed in Agent Studio).
@@ -383,11 +407,14 @@ export function WorkspaceView({
 
   useEffect(() => {
     void reloadAll();
-    const id = setInterval(() => {
-      void reloadAll();
-    }, 3500);
+    const id = setInterval(
+      () => {
+        void reloadAll();
+      },
+      live ? 20_000 : 3500,
+    );
     return () => clearInterval(id);
-  }, [reloadAll]);
+  }, [reloadAll, live]);
 
   // --- Selected Task & Planning Session identifiers ---
   const selectedTaskId = selected?.kind === "task" ? selected.id : null;
@@ -404,6 +431,11 @@ export function WorkspaceView({
     [plans, selectedPlanId],
   );
   const activePlanning = selectedPlan;
+  const selectedTaskFinished =
+    selectedTask !== null && FINISHED_TASK_STATES.has(selectedTask.state);
+  const selectedPlanFinished =
+    selectedPlan !== null &&
+    (selectedPlan.status === "completed" || selectedPlan.status === "cancelled");
 
   const loadSelectedTaskDetails = useCallback(async (tid: string) => {
     try {
@@ -440,11 +472,16 @@ export function WorkspaceView({
       return;
     }
     void loadSelectedTaskDetails(selectedTaskId);
-    const id = setInterval(() => {
-      void loadSelectedTaskDetails(selectedTaskId);
-    }, 2500);
+    // A finished task changes no more: its events (a merge, a retry) refresh it.
+    if (selectedTaskFinished) return;
+    const id = setInterval(
+      () => {
+        void loadSelectedTaskDetails(selectedTaskId);
+      },
+      live ? 10_000 : 2500,
+    );
     return () => clearInterval(id);
-  }, [selectedTaskId, loadSelectedTaskDetails]);
+  }, [selectedTaskId, selectedTaskFinished, loadSelectedTaskDetails, live]);
 
   // --- The selected task's change and its merge ---
   const loadDiff = useCallback(async (tid: string) => {
@@ -545,11 +582,15 @@ export function WorkspaceView({
       return;
     }
     void loadSelectedPlanDetails(selectedPlanId);
-    const id = setInterval(() => {
-      void loadSelectedPlanDetails(selectedPlanId);
-    }, 3000);
+    if (selectedPlanFinished) return;
+    const id = setInterval(
+      () => {
+        void loadSelectedPlanDetails(selectedPlanId);
+      },
+      live ? 10_000 : 3000,
+    );
     return () => clearInterval(id);
-  }, [selectedPlanId, loadSelectedPlanDetails]);
+  }, [selectedPlanId, selectedPlanFinished, loadSelectedPlanDetails, live]);
 
   // --- Surgical In-Place Live Event Patching (each event once, in arrival order) ---
   // The refetches are coalesced: a burst of events, or the replay after a reconnect, runs
@@ -1576,13 +1617,13 @@ export function WorkspaceView({
                           {session.title || session.prompt}
                         </span>
                         <Badge
-                          text={session.status}
+                          text={PLAN_STATUS_LABELS[session.status] ?? session.status}
                           color={PLAN_STATUS_COLORS[session.status]}
                         />
                       </div>
                       <div className="mt-1.5 flex items-center justify-between text-[11px] text-zinc-500 tabular-nums">
                         <span>
-                          turn {session.turn_number}/{session.max_rounds}
+                          round {session.turn_number} of {session.max_rounds}
                         </span>
                         <span>{fmtRelative(session.created_at)}</span>
                       </div>
@@ -1614,7 +1655,7 @@ export function WorkspaceView({
                     <div className="flex flex-wrap items-center justify-between gap-1.5">
                       <div className="flex items-center gap-1.5">
                         <Badge
-                          text={bug.status}
+                          text={BUG_STATUS_LABELS[bug.status] ?? bug.status}
                           color={BUG_STATUS_COLORS[bug.status]}
                         />
                         {bug.severity && (
@@ -2117,21 +2158,20 @@ export function WorkspaceView({
                                 </span>
                               </div>
                               <div className="flex items-center gap-2">
-                                <Badge
-                                  text={`grounded: ${v.grounded_count}`}
-                                  color="bg-zinc-900 text-zinc-400 border border-zinc-800"
-                                />
+                                <span
+                                  title="Evidence items in this verdict that point at a file the change touches"
+                                  className="text-[11px] text-zinc-400 tabular-nums"
+                                >
+                                  {v.grounded_count} cited in the change
+                                </span>
                                 <Badge text={v.verdict} color={badgeColor} />
                               </div>
                             </div>
                             {v.reason && (
-                              <p
-                                className={`mt-2 whitespace-pre-wrap break-words text-xs leading-relaxed ${
-                                  VERDICT_COLORS[vKey] ?? "text-zinc-300"
-                                }`}
-                              >
-                                {v.reason}
-                              </p>
+                              <Markdown
+                                text={v.reason}
+                                className="mt-2 text-xs leading-relaxed text-zinc-300"
+                              />
                             )}
                           </div>
                         );
@@ -2182,7 +2222,7 @@ export function WorkspaceView({
                           <div className="rounded border border-zinc-800/80 bg-zinc-900/60 p-2">
                             <div className="text-[10px] text-zinc-500">Turns / Agents</div>
                             <div className="mt-0.5 font-mono text-sm font-semibold text-zinc-200">
-                              {usage.total_turns}t · {usage.agent_count}a
+                              {usage.total_turns} turns · {usage.agent_count} agents
                             </div>
                           </div>
                           <div className="rounded border border-zinc-800/80 bg-zinc-900/60 p-2">
@@ -2259,11 +2299,11 @@ export function WorkspaceView({
                       {selectedPlan.title || selectedPlan.prompt}
                     </h2>
                     <Badge
-                      text={selectedPlan.status}
+                      text={PLAN_STATUS_LABELS[selectedPlan.status] ?? selectedPlan.status}
                       color={PLAN_STATUS_COLORS[selectedPlan.status]}
                     />
                     <span className="text-xs text-zinc-500 tabular-nums">
-                      turn {selectedPlan.turn_number}/{selectedPlan.max_rounds}
+                      round {selectedPlan.turn_number} of {selectedPlan.max_rounds}
                     </span>
                   </div>
 
@@ -2346,28 +2386,49 @@ export function WorkspaceView({
                         subtitle="Planner, Architect, Tester, Security, and Senior Reviewer turns will stream here."
                       />
                     ) : (
-                      planMessages.map((msg) => (
-                        <div
-                          key={msg.id}
-                          className={`rounded-lg border p-2.5 text-xs ${
-                            msg.role === "human"
-                              ? "border-indigo-500/40 bg-indigo-950/30"
-                              : "border-zinc-800 bg-zinc-950/50"
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2 text-[11px]">
-                            <span className="font-semibold text-indigo-300">
-                              {msg.role === "human" ? "You (Operator)" : msg.agent}
-                            </span>
-                            <span className="text-zinc-500 tabular-nums">
-                              turn {msg.turn_number} · {fmtRelative(msg.created_at)}
-                            </span>
+                      planMessages.map((msg) => {
+                        // A turn that failed is stored as its text ("[Error: ...]"): it is not
+                        // what the agent said.
+                        const failed =
+                          msg.role !== "human" && /^\[Error[: ]/.test(msg.content.trim());
+                        return (
+                          <div
+                            key={msg.id}
+                            className={`rounded-lg border p-2.5 text-xs ${
+                              msg.role === "human"
+                                ? "border-indigo-500/40 bg-indigo-950/30"
+                                : failed
+                                  ? "border-rose-900/70 bg-rose-950/20"
+                                  : "border-zinc-800 bg-zinc-950/50"
+                            }`}
+                          >
+                            <div className="flex items-center justify-between gap-2 text-[11px]">
+                              <span
+                                className={`font-semibold ${failed ? "text-rose-200" : "text-indigo-300"}`}
+                              >
+                                {msg.role === "human"
+                                  ? "You (Operator)"
+                                  : failed
+                                    ? `${msg.agent} could not answer`
+                                    : msg.agent}
+                              </span>
+                              <span className="text-zinc-400 tabular-nums">
+                                round {msg.turn_number} · {fmtRelative(msg.created_at)}
+                              </span>
+                            </div>
+                            {failed ? (
+                              <p className="mt-1.5 break-words font-mono text-[11px] text-rose-200">
+                                {msg.content.trim().replace(/^\[|\]$/g, "")}
+                              </p>
+                            ) : (
+                              <Markdown
+                                text={msg.content}
+                                className="mt-1.5 leading-relaxed text-zinc-200"
+                              />
+                            )}
                           </div>
-                          <p className="mt-1.5 whitespace-pre-wrap break-words text-zinc-200 leading-relaxed">
-                            {msg.content}
-                          </p>
-                        </div>
-                      ))
+                        );
+                      })
                     )}
                   </div>
 
@@ -3617,7 +3678,8 @@ function coalesceOutputChunks(events: EventRow[]): EventRow[] {
         ts: ev.ts,
         payload: {
           ...prev.payload,
-          text: prevText + (prevText && nextText ? "\n" : "") + nextText,
+          // Each chunk carries its own newline (a line, or a piece of a long one).
+          text: prevText + nextText,
         },
       };
     } else {
@@ -3641,7 +3703,23 @@ function summarizeEvent(ev: EventRow): string {
         p.reason ? ` — ${String(p.reason)}` : ""
       }`;
     case "agent.output_chunk":
-      return String(p.text ?? p.chunk ?? "");
+      return readableOutput(String(p.text ?? p.chunk ?? ""));
+    case "agent.result":
+      return p.ok === false
+        ? `failed: ${String(p.error ?? "unknown")}`
+        : `finished${p.model_reported ? ` (${String(p.model_reported)})` : ""}`;
+    case "project.created":
+      return `attached ${String(obj(p.project).name ?? "")}`.trim();
+    case "project.updated":
+      return "project settings changed";
+    case "workflow.updated":
+      return "main flow saved";
+    case "agent.upserted":
+      return `agent ${String(obj(p.agent).name ?? p.name ?? "")} saved`.trim();
+    case "agent.deleted":
+      return `agent ${String(p.name ?? "")} deleted`.trim();
+    case "interaction.logged":
+      return `${String(p.agent ?? ev.agent ?? "agent")} logged a session`;
     case "attempt.started":
       return `attempt #${String(p.n ?? "?")} started`;
     case "attempt.failed": {
@@ -3681,9 +3759,47 @@ function summarizeEvent(ev: EventRow): string {
       return `${String(p.agent ?? ev.agent ?? "agent")}: resumed after ${Math.round(
         Number(p.waited_seconds ?? 0),
       )}s${p.resumed_session ? " (same session)" : ""}`;
+    case "log": {
+      const head = [p.stage, p.status].filter((v) => typeof v === "string").join(" ");
+      const message = typeof p.message === "string" ? p.message : "";
+      return [head, message].filter(Boolean).join(": ") || describePayload(p) || "log";
+    }
+    case "project.paused":
+      return p.paused ? "paused: no new task starts" : "resumed";
+    case "task.approved":
+      return "approved";
+    case "task.started":
+      return "started";
+    case "task.cancelled":
+      return "cancelled";
     default:
-      return Object.keys(p).length > 0 ? JSON.stringify(p) : ev.type;
+      return describePayload(p) || ev.type.replace(/[._]/g, " ");
   }
+}
+
+function obj(value: unknown): Record<string, unknown> {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+/** An event's payload in words: its plain fields as "key: value", never raw JSON. */
+function describePayload(p: Record<string, unknown>): string {
+  const parts: string[] = [];
+  for (const [key, value] of Object.entries(p)) {
+    if (value === null || value === undefined || value === "") continue;
+    const shown =
+      typeof value === "string"
+        ? value
+        : typeof value === "number" || typeof value === "boolean"
+          ? String(value)
+          : Array.isArray(value)
+            ? `${value.length} item${value.length === 1 ? "" : "s"}`
+            : "…";
+    parts.push(`${key.replace(/_/g, " ")}: ${shown.length > 160 ? `${shown.slice(0, 160)}…` : shown}`);
+    if (parts.length === 5) break;
+  }
+  return parts.join(" · ");
 }
 
 function eventColorClass(ev: EventRow): string {
@@ -3725,6 +3841,12 @@ function LiveStreamTerminal({
   emptyHint: string;
 }) {
   const endRef = useRef<HTMLDivElement>(null);
+  const feedRef = useRef<HTMLDivElement>(null);
+  // Follows the newest event only while the reader is at the bottom: scrolled up to read, the
+  // feed stays put and counts what arrived meanwhile.
+  const following = useRef(true);
+  const [unseen, setUnseen] = useState(0);
+  const seenNewest = useRef(0);
 
   const filtered = useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -3736,12 +3858,47 @@ function LiveStreamTerminal({
             summarizeEvent(e).toLowerCase().includes(q),
         )
       : events;
-    return list.slice(-MAX_STREAM_ROWS);
+    // An output row that held only bookkeeping (a step started) says nothing: not shown.
+    return list
+      .filter((e) => e.type !== "agent.output_chunk" || summarizeEvent(e).trim() !== "")
+      .slice(-MAX_STREAM_ROWS);
   }, [events, filter]);
 
+  const newest = filtered.length > 0 ? filtered[filtered.length - 1].id : 0;
   useEffect(() => {
+    if (filtered.length === 0) {
+      // Empty (another project, a filter that matches nothing): start over at the bottom.
+      seenNewest.current = 0;
+      following.current = true;
+      setUnseen(0);
+      return;
+    }
+    // Counted by id: the feed is a window of the newest rows, so its length stops growing.
+    // What the feed opened on (the recent events) is not "new".
+    const first = seenNewest.current === 0;
+    const added = first ? 0 : filtered.filter((e) => e.id > seenNewest.current).length;
+    seenNewest.current = newest;
+    if (first) following.current = true;
+    if (following.current) {
+      scrollToEnd(endRef.current);
+      setUnseen(0);
+    } else if (added > 0) {
+      setUnseen((n) => n + added);
+    }
+  }, [newest, filtered]);
+
+  function onScroll() {
+    const feed = feedRef.current;
+    if (!feed) return;
+    following.current = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 48;
+    if (following.current) setUnseen(0);
+  }
+
+  function jumpToLatest() {
+    following.current = true;
+    setUnseen(0);
     scrollToEnd(endRef.current);
-  }, [filtered.length]);
+  }
 
   const isLive = status === "live";
 
@@ -3763,16 +3920,24 @@ function LiveStreamTerminal({
         </span>
 
         <input
-          type="text"
+          type="search"
           value={filter}
           onChange={(e) => onFilterChange(e.target.value)}
-          placeholder="Filter stream by event, agent, or text…"
+          aria-label="Filter the stream"
+          placeholder="Filter by event, agent or text…"
           className={`${input} max-w-xs py-1 text-xs`}
         />
       </div>
 
       {/* Monospace Terminal Feed */}
-      <div className="min-h-0 flex-1 space-y-1 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 font-mono text-xs">
+      <div className="relative flex min-h-0 flex-1 flex-col">
+      <div
+        ref={feedRef}
+        onScroll={onScroll}
+        role="log"
+        aria-label="Live stream"
+        className="min-h-0 flex-1 space-y-1 overflow-y-auto rounded-lg border border-zinc-800 bg-zinc-950 p-2.5 font-mono text-xs"
+      >
         {filtered.length === 0 ? (
           <div className="flex h-full items-center justify-center py-12 text-center font-sans text-xs text-zinc-500">
             {emptyHint}
@@ -3783,10 +3948,13 @@ function LiveStreamTerminal({
               key={ev.id}
               className="flex items-start gap-2 rounded px-1.5 py-0.5 hover:bg-zinc-900/70"
             >
-              <span className="shrink-0 text-zinc-600 tabular-nums">
+              <span className="hidden shrink-0 text-zinc-500 tabular-nums sm:inline">
                 {fmtTime(ev.ts)}
               </span>
-              <span className="w-36 shrink-0 truncate font-semibold text-indigo-300/90">
+              <span
+                title={ev.type}
+                className="w-24 shrink-0 truncate font-semibold text-indigo-300/90 sm:w-36"
+              >
                 {ev.type}
               </span>
               {ev.agent && (
@@ -3803,6 +3971,16 @@ function LiveStreamTerminal({
           ))
         )}
         <div ref={endRef} />
+      </div>
+      {unseen > 0 && (
+        <button
+          type="button"
+          onClick={jumpToLatest}
+          className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full border border-indigo-500/50 bg-indigo-950/95 px-3 py-1 font-sans text-xs font-medium text-indigo-100 shadow-lg hover:bg-indigo-900"
+        >
+          {unseen} new ↓
+        </button>
+      )}
       </div>
     </div>
   );

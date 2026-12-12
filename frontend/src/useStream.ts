@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
+import { api } from "./api";
 import type { StreamListener } from "./eventStream";
 import { StreamCursor, coalesce } from "./eventStream";
 import type { EventRow } from "./types";
@@ -40,6 +41,9 @@ export function useStream(projectId: string | null, max = 400): StreamState {
     let delay = 500; // backoff start
     const MAX_DELAY = 10_000;
     const cursor = new StreamCursor();
+    // Another project's events never stay on screen.
+    setEvents([]);
+    setStatus("connecting");
 
     const connect = () => {
       if (!alive) return;
@@ -77,7 +81,24 @@ export function useStream(projectId: string | null, max = 400): StreamState {
       };
     };
 
-    connect();
+    // A project's stream opens on its recent events (shown, not passed to listeners: they
+    // load their own state), then resumes after the last of them, so none is lost between.
+    if (projectId) {
+      api
+        .recentEvents(projectId, Math.min(max, 200))
+        .then((recent) => {
+          if (!alive) return;
+          setEvents(recent.slice(-max));
+          const last = recent[recent.length - 1];
+          if (last) cursor.seed(last.id);
+        })
+        .catch(() => {
+          /* the stream still shows what comes next */
+        })
+        .finally(connect);
+    } else {
+      connect();
+    }
 
     return () => {
       alive = false;

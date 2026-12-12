@@ -4,14 +4,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "./api";
 import { GLOBAL_PRESET, attachGateError, attachGateFields, presetEffects } from "./attachForm";
 import { HistoryView } from "./pages/HistoryView";
-import {
-  AgentStudioView as AgentStudioViewBase,
-  Button,
-  SettingsView,
-  Spinner,
-  WorkspaceView,
-  input,
-} from "./panels";
+import { AgentStudioView as AgentStudioViewBase } from "./pages/AgentStudioView";
+import { SettingsView } from "./pages/SettingsView";
+import { WorkspaceView } from "./pages/WorkspaceView";
+import { Button, Spinner, input } from "./ui";
 import type {
   EngineQuotaGate,
   EventRow,
@@ -286,6 +282,10 @@ export default function App() {
   const selectedProject = projects.find((p) => p.id === selectedId) ?? null;
   const selected = selectedProject;
 
+  useEffect(() => {
+    document.title = selectedProject ? `${selectedProject.name} · Conclave` : "Conclave";
+  }, [selectedProject]);
+
   async function togglePause() {
     if (!selectedProject) return;
     try {
@@ -323,6 +323,7 @@ export default function App() {
         return (
           <WorkspaceView
             project={selectedProject}
+            stream={stream}
             liveNodeStatuses={liveNodeStatuses}
             onOpenView={(view, focus) => {
               setSettingsFocus(view === "settings" ? (focus ?? null) : null);
@@ -444,6 +445,8 @@ export default function App() {
                 <button
                   key={p.id}
                   type="button"
+                  title={p.path}
+                  aria-current={active ? "page" : undefined}
                   onClick={() => {
                     setSelectedId(p.id);
                     setDrawerOpen(false);
@@ -477,7 +480,10 @@ export default function App() {
             <Button
               variant={globalStudioOpen ? "primary" : "ghost"}
               className="w-full"
-              onClick={() => setGlobalStudioOpen((o) => !o)}
+              onClick={() => {
+                setGlobalStudioOpen((o) => !o);
+                setDrawerOpen(false);
+              }}
             >
               {globalStudioOpen ? "Close Global Studio" : "◈ Global Agent Store"}
             </Button>

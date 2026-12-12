@@ -71,6 +71,12 @@ export class StreamCursor {
   private lastId: number | null = null;
   private attempts = 0;
 
+  /** Resume after *id*: the first connection replays what came after it (the events a page
+   * loaded before it connected). */
+  seed(id: number): void {
+    if (this.lastId === null || id > this.lastId) this.lastId = id;
+  }
+
   /** The URL of the next connection attempt (call it once per attempt). */
   nextUrl(location: StreamLocation, projectId: string | null): string {
     this.attempts += 1;

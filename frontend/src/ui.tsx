@@ -35,13 +35,6 @@ export const STATE_DOTS: Record<string, string> = {
   merged: "bg-emerald-400",
 };
 
-export const VERDICT_COLORS: Record<string, string> = {
-  pass: "text-emerald-400",
-  fail: "text-rose-400",
-  block: "text-rose-400",
-  decline: "text-amber-400",
-  unknown: "text-zinc-400",
-};
 
 export const NODE_KIND_COLORS: Record<string, { border: string; badge: string; dot: string }> = {
   planner: {
@@ -86,6 +79,24 @@ export function fmtTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
   return String(n);
+}
+
+/** A duration in seconds, readable: 12.3s, 4m 05s, 1h 02m. */
+export function fmtDuration(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 0) return "—";
+  if (seconds < 60) return `${seconds.toFixed(1)}s`;
+  const s = Math.round(seconds);
+  if (s < 3600) return `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, "0")}s`;
+  return `${Math.floor(s / 3600)}h ${String(Math.floor((s % 3600) / 60)).padStart(2, "0")}m`;
+}
+
+/** US dollars with the precision a value needs: $12.34, $0.123, $0.0004. */
+export function fmtUsd(n: number): string {
+  if (!Number.isFinite(n)) return "—";
+  if (n === 0) return "$0.00";
+  if (n >= 1) return `$${n.toFixed(2)}`;
+  if (n >= 0.01) return `$${n.toFixed(3)}`;
+  return `$${n.toFixed(4)}`;
 }
 
 export function fmtTime(iso: string): string {

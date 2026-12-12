@@ -1,1 +1,6 @@
 @import "tailwindcss";
+
+/* The app is dark: native controls (selects, date fields, scrollbars) follow. */
+:root {
+  color-scheme: dark;
+}

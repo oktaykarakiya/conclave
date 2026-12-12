@@ -451,6 +451,22 @@ async def test_a_pause_and_a_resume_reach_every_open_page(
         daemon._workers.pop(project.id, None)
 
 
+async def test_a_page_opens_on_the_projects_recent_events(
+    client: httpx.AsyncClient, daemon: Daemon, db: Database, tmp_path: Path
+) -> None:
+    project = await repo.create_project(db, name="p", path=str(tmp_path), default_branch="main")
+    other = await repo.create_project(db, name="q", path=str(tmp_path), default_branch="main")
+    for i in range(5):
+        await daemon.bus.emit(type="log", project_id=project.id, payload={"n": i})
+    await daemon.bus.emit(type="log", project_id=other.id, payload={"n": 99})
+    recent = await client.get(f"/api/projects/{project.id}/events/recent", params={"limit": 3})
+    assert recent.status_code == 200
+    assert [e["payload"]["n"] for e in recent.json()] == [2, 3, 4]  # newest, oldest first
+    zero = await client.get(f"/api/projects/{project.id}/events/recent?limit=0")
+    assert zero.status_code == 422
+    assert (await client.get("/api/projects/nope/events/recent")).status_code == 404
+
+
 # --- tools/list -----------------------------------------------------------------
 
 
